@@ -4,8 +4,8 @@
 // Two concrete models are provided:
 //
 //   1. BernoulliInfiniteAlleles  – per-site independent Bernoulli trial with
-//      probability μ.  Each new mutation receives a globally unique AlleleID
-//      from the AlleleTable (infinite-alleles model).
+//      probability μ.  Each new mutation receives an AlleleID distinct from
+//      every allele still tracked (infinite-alleles model).
 //
 //   2. BernoulliFiniteAlleles   – same Bernoulli process, but alleles are drawn
 //      uniformly from {0, 1, …, K-1} (finite-alleles / K-alleles model).
@@ -64,7 +64,7 @@ struct BernoulliInfiniteAlleles {
 
             for (std::size_t m = 0; m < n_mut; ++m) {
                 std::size_t site = site_dist(rng);
-                AlleleID new_id = table.new_allele(
+                AlleleID new_id = table.new_mutation(
                     AlleleInfo{gen, 0.0, 0.5, {}});
                 row[site] = new_id;
             }
@@ -86,7 +86,7 @@ struct BernoulliInfiniteAlleles {
             std::size_t n_mut = pois(rng);
             for (std::size_t m = 0; m < n_mut; ++m) {
                 SiteIndex site = site_dist(rng);
-                AlleleID new_id = table.new_allele(
+                AlleleID new_id = table.new_mutation(
                     AlleleInfo{gen, 0.0, 0.5, {}});
                 storage.offspring_set(h, site, new_id);
             }
@@ -104,9 +104,10 @@ struct BernoulliFiniteAlleles {
     double      mu = 1e-5;
     AlleleID    K  = 4;        // number of possible alleles (0..K-1)
 
-    void operator()(DenseHaplotypes& storage, AlleleTable& /* unused */,
+    void operator()(DenseHaplotypes& storage, AlleleTable& table,
                     Generation /* gen */, std::mt19937_64& rng) const
     {
+        table.ensure_permanent(K);  // allele states need table entries
         const std::size_t H = storage.num_haplotypes();
         const std::size_t L = storage.num_sites();
         const double lambda = mu * static_cast<double>(L);
@@ -128,9 +129,10 @@ struct BernoulliFiniteAlleles {
         }
     }
 
-    void operator()(SparseVariants& storage, AlleleTable& /* unused */,
+    void operator()(SparseVariants& storage, AlleleTable& table,
                     Generation /* gen */, std::mt19937_64& rng) const
     {
+        table.ensure_permanent(K);  // allele states need table entries
         const std::size_t H = storage.num_haplotypes();
         const std::size_t L = storage.num_sites();
         const double lambda = mu * static_cast<double>(L);
@@ -185,7 +187,7 @@ struct DFEMutation {
             for (std::size_t m = 0; m < n_mut; ++m) {
                 std::size_t site = site_dist(rng);
                 double s = draw_s(local_dfe, rng);
-                AlleleID new_id = table.new_allele(
+                AlleleID new_id = table.new_mutation(
                     AlleleInfo{gen, s, default_h, {}});
                 row[site] = new_id;
             }
@@ -209,7 +211,7 @@ struct DFEMutation {
             for (std::size_t m = 0; m < n_mut; ++m) {
                 SiteIndex site = site_dist(rng);
                 double s = draw_s(local_dfe, rng);
-                AlleleID new_id = table.new_allele(
+                AlleleID new_id = table.new_mutation(
                     AlleleInfo{gen, s, default_h, {}});
                 storage.offspring_set(h, site, new_id);
             }

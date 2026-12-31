@@ -153,7 +153,7 @@ struct MappedMutation {
                     std::distance(cw.begin(), it));
                 if (site >= storage.num_sites()) site = storage.num_sites() - 1;
 
-                AlleleID new_id = table.new_allele(
+                AlleleID new_id = table.new_mutation(
                     AlleleInfo{gen, 0.0, 0.5, {}});
                 row[site] = new_id;
             }
@@ -179,7 +179,7 @@ struct MappedMutation {
                     std::distance(cw.begin(), it));
                 if (site >= storage.num_sites()) site = storage.num_sites() - 1;
 
-                AlleleID new_id = table.new_allele(
+                AlleleID new_id = table.new_mutation(
                     AlleleInfo{gen, 0.0, 0.5, {}});
                 storage.offspring_set(h, site, new_id);
             }
@@ -229,7 +229,7 @@ struct RegionalDFEMutation {
                     h_val = region->dominance_h;
                 }
 
-                AlleleID new_id = table.new_allele(
+                AlleleID new_id = table.new_mutation(
                     AlleleInfo{gen, s_val, h_val, {}});
                 row[site] = new_id;
             }
@@ -264,7 +264,7 @@ struct RegionalDFEMutation {
                     h_val = region->dominance_h;
                 }
 
-                AlleleID new_id = table.new_allele(
+                AlleleID new_id = table.new_mutation(
                     AlleleInfo{gen, s_val, h_val, {}});
                 storage.offspring_set(h, site, new_id);
             }

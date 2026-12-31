@@ -338,7 +338,7 @@ The library is single-threaded by default.  The code is annotated with `Thread-s
 - **Fitness evaluation**: read-only, trivially parallel.
 - **Offspring production**: per-individual, needs per-thread RNG.
 - **Mutation**: per-haplotype, independent if `AlleleTable::new_allele()` is made atomic or thread-local.
-- **AlleleTable**: append-only; protect with `std::mutex` or use a lock-free concurrent vector for parallel mutation.
+- **AlleleTable**: registering alleles modifies it, and GC frees slots for reuse; protect with `std::mutex` or use a lock-free concurrent vector for parallel mutation.
 
 ---
 

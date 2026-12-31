@@ -266,6 +266,7 @@ public:
         if (gc_interval_ > 0 && (g + 1) % gc_interval_ == 0) {
             auto result = gc_sweep(pop_.storage(), pop_.alleles(), g + 1);
             fitness_offset_ += result.fitness_offset;
+            total_lost_ += result.lost_count;
             total_substitutions_.insert(total_substitutions_.end(),
                 result.substitutions.begin(), result.substitutions.end());
         }
@@ -288,6 +289,12 @@ public:
     [[nodiscard]] std::mt19937_64& rng() noexcept { return rng_; }
     [[nodiscard]] const std::mt19937_64& rng() const noexcept { return rng_; }
 
+    /// Lost alleles freed by GC so far (stays 0 if the AlleleTable is shared
+    /// with another Population; see gc_sweep_shared()).
+    [[nodiscard]] std::size_t lost_count() const noexcept { return total_lost_; }
+
+    /// Summed sel_coeff of fixed alleles.  Informational: those alleles are
+    /// still in the genotypes, so do not add this to fitness.
     [[nodiscard]] double fitness_offset() const noexcept { return fitness_offset_; }
     [[nodiscard]] const std::vector<Substitution>& substitutions() const noexcept {
         return total_substitutions_;
@@ -315,6 +322,7 @@ private:
     std::optional<AncestryTracker> tracker_;
     Generation                     gc_interval_ = 0;
     double                         fitness_offset_ = 0.0;
+    std::size_t                    total_lost_ = 0;
     std::vector<Substitution>      total_substitutions_;
 };
 

@@ -72,7 +72,7 @@ gensim is a **header-only C++20 library** that uses **compile-time polymorphism*
        └───────┬────────┘
                │
        ┌───────▼────────┐
-       │  AlleleTable   │     Shared, append-only allele registry
+       │  AlleleTable   │     Shared allele registry
        └────────────────┘
 ```
 
@@ -313,14 +313,18 @@ class AlleleTable {
 public:
     AlleleTable(size_t reserve_hint = 4096);
 
-    AlleleID new_allele(AlleleInfo info);     // append-only, returns new ID
+    AlleleID new_allele(AlleleInfo info);     // permanent ID, never reused
+    AlleleID new_mutation(AlleleInfo info);   // ID may be reused once GC finds it lost
+    void ensure_permanent(size_t count);      // make IDs [0, count) valid and permanent
     AlleleInfo&       operator[](AlleleID);   // O(1) lookup (mutable)
     const AlleleInfo& operator[](AlleleID) const;
     size_t size() const noexcept;
 };
 ```
 
-**Important**: `AlleleID 0` is pre-inserted as the reference allele with `sel_coeff = 0`. All new alleles get successive IDs starting from 1.
+**Important**: `AlleleID 0` is pre-inserted as the reference allele with `sel_coeff = 0`. New alleles get successive IDs starting from 1, except that `new_mutation()` first reuses slots freed by GC. `size()` counts slots, including free ones.
+
+**ID reuse**: with GC enabled, an ID from `new_mutation()` (used by the built-in infinite-alleles policies) can refer to a different mutation after the original is lost. Use `new_allele()` for alleles you track by ID or key external data by, such as `MultiTraitAdditiveModel::set_effects()`.
 
 **Thread-safety**: Not thread-safe by default. For parallel mutation, either use a mutex or give each thread a local table and merge afterward.
 
@@ -1006,7 +1010,8 @@ public:
     SelectionPolicy& selection_policy();
     MatingSystem& mating_system();
     mt19937_64& rng();
-    double fitness_offset() const;
+    double fitness_offset() const;   // informational, do not add to fitness
+    size_t lost_count() const;       // lost alleles freed by GC
     const std::vector<Substitution>& substitutions() const;
     AncestryTracker* ancestry();
     SimulationEvents<PopType>& events();
@@ -1286,26 +1291,40 @@ All functions require `ElementAccessStorage`.
 
 **Header:** `gc.hpp`
 
-Scans the storage for alleles that have either been **fixed** (all haplotypes carry the same non-ref allele) or **lost** (all haplotypes are reference). Fixed alleles are recorded as substitutions and their fitness contribution is accumulated into an offset.
+Scans the storage for alleles that have either been **fixed** (all haplotypes carry the same non-ref allele) or **lost** (present in no haplotype).
+
+- **Lost** alleles are counted and their `AlleleTable` slots are freed for reuse.
+- **Fixed** alleles are recorded once as substitutions and keep their table entry. Neutral ones are reset to reference. Those with `sel_coeff != 0` stay in the genotypes, so they still count in `count_segregating_sites()`, because removing them would change fitness and trait values.
+
+Only alleles from `new_mutation()` are freed or reset. With the built-in fitness and trait models, GC does not change simulation results. `fitness_offset` is informational: do not add it to fitness.
+
+Sweep after `advance()`, not between mutation and `advance()`.
 
 ### Types
 
 ```cpp
 struct Substitution { AlleleID allele_id; SiteIndex site; Generation fixation_gen; };
 struct GCResult    { size_t lost_count; size_t fixed_count;
-                     double fitness_offset; std::vector<Substitution> substitutions; };
+                     double fitness_offset; std::vector<Substitution> substitutions;
+                     bool lost_checked; };
 ```
 
 ### Functions
 
 ```cpp
-GCResult gc_sweep_dense(DenseHaplotypes& s, const AlleleTable& t, Generation g);
-GCResult gc_sweep_sparse(SparseVariants& s, const AlleleTable& t, Generation g);
+GCResult gc_sweep_dense(DenseHaplotypes& s, AlleleTable& t, Generation g);
+GCResult gc_sweep_sparse(SparseVariants& s, AlleleTable& t, Generation g);
 
 // Generic (concept-constrained):
-template <HaplotypeStorage S>
-GCResult gc_sweep(S& s, const AlleleTable& t, Generation g);
+template <ElementAccessStorage S>
+GCResult gc_sweep(S& s, AlleleTable& t, Generation g);
+
+// All storages that share one table:
+template <ElementAccessStorage S>
+GCResult gc_sweep_shared(const std::vector<S*>& storages, AlleleTable& t, Generation g);
 ```
+
+**Shared tables**: if several `Population`s use one `AlleleTable`, `gc_sweep()` (and `set_gc_interval()`) handles fixations but frees nothing and sets `lost_checked = false`. Call `gc_sweep_shared()` with every storage instead. Storages used without a `Population` are not detected, so pass those to `gc_sweep_shared()` too.
 
 **Integration with AdvancedSimulation**: Enable via `sim.set_gc_interval(20)`. The driver accumulates `fitness_offset()` and `substitutions()`.
 
@@ -1357,13 +1376,14 @@ public:
 
 **Header:** `serialization.hpp`
 
-Binary checkpoint / restore for simulation state. Architecture-specific format (not portable across platforms).
+Binary checkpoint / restore for simulation state. Version 1 checkpoints still load, with all alleles treated as permanent. Architecture-specific format (not portable across platforms).
 
 ### Checkpoint format
 
 ```
 [CheckpointHeader: magic(4) version(4) gen(8) backend(4)]
-[AlleleTable: count(8) + entries×(gen + sel_coeff + dominance + label)]
+[AlleleTable: count(8) + entries×(gen + sel_coeff + dominance + label + state)
+              + free ID list + retained fixations]
 [Storage data: Dense(row-by-row) or Sparse(length-prefixed variant list)]
 [RNG state: mt19937_64 << operator]
 ```
@@ -1500,6 +1520,7 @@ struct MyMutation {
                     Generation gen, std::mt19937_64& rng) const {
         // Add mutations to the back (offspring) buffer
         // Use storage.offspring_set() or storage.offspring_hap_ptr()
+        // Register alleles with table.new_mutation() so that GC can reclaim them
     }
 
     // Optionally provide SparseVariants overload
@@ -1594,7 +1615,7 @@ All mutation policies use Poisson-scattered placement:
 
 ### GC scheduling
 
-Without GC, the `AlleleTable` grows monotonically. Enable periodic GC via `sim.set_gc_interval(interval)`. Typical intervals: 10–50 generations. GC cost is proportional to L (Dense) or V (Sparse).
+Without GC, the `AlleleTable` grows monotonically. Enable periodic GC via `sim.set_gc_interval(interval)`. Typical intervals: 10–50 generations. GC cost is proportional to 2N·L (Dense) or 2N·V (Sparse). The table then levels off at roughly the live alleles plus the mutations arising between sweeps; each fixation also keeps one entry permanently.
 
 ### `thread_local` usage
 
@@ -1723,7 +1744,7 @@ for (int t = 0; t < num_threads; ++t)
 | `statistics.hpp` | `SummaryStats`, SFS, π, θ_W, Tajima's D, heterozygosity | ~300 |
 | `ld.hpp` | `PairwiseLD`, `LDDecayPoint`, `compute_ld`, `compute_ld_decay` | ~220 |
 | `fst.hpp` | `nei_gst`, `hudson_fst`, `pairwise_fst_matrix`, `individual_fis` | ~180 |
-| `gc.hpp` | `Substitution`, `GCResult`, `gc_sweep` | ~150 |
+| `gc.hpp` | `Substitution`, `GCResult`, `gc_sweep`, `gc_sweep_shared` | ~150 |
 | `ancestry.hpp` | `AncestryTracker`, `BirthRecord`, `IndividualID` | ~180 |
 | `serialization.hpp` | `save_checkpoint`, `load_checkpoint_dense/sparse` | ~250 |
 | `gensim.hpp` | Single-include header | ~60 |

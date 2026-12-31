@@ -28,15 +28,17 @@
 #include <fstream>
 #include <iostream>
 #include <random>
+#include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace gensim {
 
 // ── Magic number and version for file identification ────────────────────────
 inline constexpr std::uint32_t kCheckpointMagic   = 0x47454E53;  // "GENS"
-inline constexpr std::uint32_t kCheckpointVersion = 1;
+inline constexpr std::uint32_t kCheckpointVersion = 2;  // 2: allele slot states
 
 // ── Low-level binary I/O helpers ────────────────────────────────────────────
 
@@ -79,27 +81,73 @@ inline void save_allele_table(std::ostream& os, const AlleleTable& table) {
         detail::write_pod(os, info.sel_coeff);
         detail::write_pod(os, info.dominance_h);
         detail::write_string(os, info.label);
+        detail::write_pod(os, table.state(static_cast<AlleleID>(i)));
+    }
+
+    std::uint64_t nfree = table.free_ids().size();
+    detail::write_pod(os, nfree);
+    for (AlleleID id : table.free_ids()) detail::write_pod(os, id);
+
+    std::uint64_t nret = table.retained_fixations().size();
+    detail::write_pod(os, nret);
+    for (const auto& [site, id] : table.retained_fixations()) {
+        detail::write_pod(os, site);
+        detail::write_pod(os, id);
     }
 }
 
-inline void load_allele_table(std::istream& is, AlleleTable& table) {
-    // The table starts with ID 0 (ref) already inserted.
-    // We overwrite it and add the rest.
-    std::uint64_t n;
+/// Replaces the contents of `table`.  Version 1 data has no slot states, so
+/// its alleles are all loaded as permanent.
+inline void load_allele_table(std::istream& is, AlleleTable& table,
+                              std::uint32_t version = kCheckpointVersion) {
+    auto check = [&is] {
+        if (!is) throw std::runtime_error("Truncated allele table data");
+    };
+    std::vector<AlleleInfo>  entries;
+    std::vector<AlleleState> states;
+    std::vector<AlleleID>    free_ids;
+    std::set<std::pair<SiteIndex, AlleleID>> retained;
+
+    std::uint64_t n = 0;
     detail::read_pod(is, n);
+    check();
     for (std::uint64_t i = 0; i < n; ++i) {
-        AlleleInfo info;
+        AlleleInfo  info;
+        AlleleState state = AlleleState::Permanent;
         detail::read_pod(is, info.origin_gen);
         detail::read_pod(is, info.sel_coeff);
         detail::read_pod(is, info.dominance_h);
+        check();
         info.label = detail::read_string(is);
-        if (i == 0) {
-            // Overwrite the ref allele.
-            table[kRefAllele] = info;
-        } else {
-            table.new_allele(std::move(info));
+        if (version >= 2) detail::read_pod(is, state);
+        check();
+        entries.push_back(std::move(info));
+        states.push_back(state);
+    }
+
+    if (version >= 2) {
+        std::uint64_t count = 0;
+        detail::read_pod(is, count);
+        check();
+        for (std::uint64_t i = 0; i < count; ++i) {
+            AlleleID id;
+            detail::read_pod(is, id);
+            check();
+            free_ids.push_back(id);
+        }
+        detail::read_pod(is, count);
+        check();
+        for (std::uint64_t i = 0; i < count; ++i) {
+            SiteIndex site;
+            AlleleID  id;
+            detail::read_pod(is, site);
+            detail::read_pod(is, id);
+            check();
+            retained.emplace(site, id);
         }
     }
+    table.restore(std::move(entries), std::move(states),
+                  std::move(free_ids), std::move(retained));
 }
 
 // ── DenseHaplotypes serialization ───────────────────────────────────────────
@@ -246,7 +294,7 @@ inline CheckpointHeader read_checkpoint_header(const std::string& path) {
     detail::read_pod(ifs, hdr);
     if (hdr.magic != kCheckpointMagic)
         throw std::runtime_error("Invalid checkpoint file (bad magic)");
-    if (hdr.version != kCheckpointVersion)
+    if (hdr.version < 1 || hdr.version > kCheckpointVersion)
         throw std::runtime_error("Unsupported checkpoint version");
     return hdr;
 }
@@ -268,10 +316,12 @@ inline DenseCheckpoint load_checkpoint_dense(const std::string& path,
     detail::read_pod(ifs, hdr);
     if (hdr.magic != kCheckpointMagic)
         throw std::runtime_error("Invalid checkpoint file");
+    if (hdr.version < 1 || hdr.version > kCheckpointVersion)
+        throw std::runtime_error("Unsupported checkpoint version");
     if (hdr.backend != 0)
         throw std::runtime_error("Checkpoint is not Dense backend");
 
-    load_allele_table(ifs, table);
+    load_allele_table(ifs, table, hdr.version);
     auto storage = load_dense(ifs);
     std::mt19937_64 rng;
     load_rng(ifs, rng);
@@ -296,10 +346,12 @@ inline SparseCheckpoint load_checkpoint_sparse(const std::string& path,
     detail::read_pod(ifs, hdr);
     if (hdr.magic != kCheckpointMagic)
         throw std::runtime_error("Invalid checkpoint file");
+    if (hdr.version < 1 || hdr.version > kCheckpointVersion)
+        throw std::runtime_error("Unsupported checkpoint version");
     if (hdr.backend != 1)
         throw std::runtime_error("Checkpoint is not Sparse backend");
 
-    load_allele_table(ifs, table);
+    load_allele_table(ifs, table, hdr.version);
     auto storage = load_sparse(ifs);
     std::mt19937_64 rng;
     load_rng(ifs, rng);

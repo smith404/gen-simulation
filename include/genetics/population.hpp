@@ -23,6 +23,7 @@
 #include "types.hpp"
 
 #include <cassert>
+#include <memory>
 #include <numeric>
 #include <random>
 #include <vector>
@@ -47,6 +48,7 @@ public:
         , rec_policy_{std::move(rec_policy)}
         , fit_policy_{std::move(fit_policy)}
         , allele_table_{allele_table}
+        , table_usage_{allele_table.usage_token()}
     {
         individuals_.resize(N);
         for (std::size_t i = 0; i < N; ++i) individuals_[i].index = i;
@@ -164,6 +166,7 @@ private:
     RecombPolicy            rec_policy_;
     FitnessPolicy           fit_policy_;
     AlleleTable&            allele_table_;
+    std::shared_ptr<const int> table_usage_;  // lets GC detect shared tables
     std::vector<Individual> individuals_;
     std::vector<Fitness>    fitness_cache_;
 };
