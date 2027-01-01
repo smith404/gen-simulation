@@ -26,10 +26,14 @@ inline constexpr const char* kUsage =
     "  gensim serve [--port 8080] [--web FILE]\n"
     "      Start the interactive web page on this computer.\n"
     "  gensim run SETTINGS.json [--generations G] [--every K] [--genotypes FILE]\n"
+    "             [--set NAME=VALUE,VALUE,...]...\n"
     "      Run settings saved from the web page and print the results as CSV.\n"
     "      --genotypes saves the final genotypes.  The format follows from the\n"
     "      name: .vcf, .ms, .ped (PLINK) or .geno (EIGENSTRAT).  With several\n"
     "      replicates there is a file for each: out.vcf becomes out-1.vcf, ...\n"
+    "      --set changes a setting, such as N, mu or mating.  With several values\n"
+    "      every one is run; with several --set, every combination.  The values\n"
+    "      are added to the results as columns.\n"
     "  gensim [N L G mu seed]\n"
     "      Run the demo of the library.\n"
     "  gensim help\n";
@@ -48,12 +52,32 @@ inline std::filesystem::path find_page(const char* program) {
                              "; run gensim from the repository or give its path with --web");
 }
 
-/// One row per replicate and sampled generation.
-inline void write_csv(std::ostream& os, const Json& sample) {
+/// A setting and the values to run it with.
+using Variation = std::pair<std::string, std::vector<Json>>;
+
+/// "N=100,200" or "mating=random,selfing".
+inline Variation parse_variation(const std::string& text) {
+    const auto eq = text.find('=');
+    Variation v{text.substr(0, eq), {}};
+    for (std::size_t begin = eq; begin != text.npos;) {
+        const auto end = text.find(',', begin + 1);
+        const auto word = text.substr(begin + 1, end == text.npos ? end : end - begin - 1);
+        if (word.empty()) { v.second.clear(); break; }
+        try { v.second.push_back(Json::parse(word)); }
+        catch (const std::invalid_argument&) { v.second.emplace_back(word); }   // not a number
+        begin = end;
+    }
+    if (v.first.empty() || v.second.empty())
+        throw std::invalid_argument("Write --set as NAME=VALUE or NAME=VALUE,VALUE, not " + text);
+    return v;
+}
+
+/// One row per replicate and sampled generation, each starting with `prefix`.
+inline void write_csv(std::ostream& os, const Json& sample, const std::string& prefix = {}) {
     auto cell = [&](const Json& x) { os << ',' << (x.is_null() ? std::string{} : x.dump()); };
     const auto& pi = sample["pi"].array("pi");
     for (std::size_t r = 0; r < pi.size(); ++r) {
-        os << sample["g"].dump() << ',' << r + 1;
+        os << prefix << sample["g"].dump() << ',' << r + 1;
         cell(sample["n"]);
         for (const char* key : {"pi", "seg", "w", "fis", "fst", "track"})
             cell(sample[key].is_null() ? Json{} : sample[key].array(key)[r]);
@@ -62,7 +86,8 @@ inline void write_csv(std::ostream& os, const Json& sample) {
 }
 
 inline int run_settings(const std::string& file, double generations, double every,
-                        const std::filesystem::path& genotypes = {}) {
+                        const std::filesystem::path& genotypes = {},
+                        const std::vector<Variation>& variations = {}) {
     if (!genotypes.empty()) Engine::check_genotype_file(genotypes);     // before the long part
     std::ifstream in(file, std::ios::binary);
     if (!in) throw std::runtime_error("Cannot open " + file);
@@ -74,15 +99,60 @@ inline int run_settings(const std::string& file, double generations, double ever
     };
     const std::size_t G = choose(generations, "generations", 1000), K = choose(every, "every", 10);
 
-    Engine engine(setup);
-    std::cout << "generation,replicate,individuals,pi,segregating_sites,mean_fitness,fis,fst,tracked_frequency\n";
-    write_csv(std::cout, engine.sample());
-    while (engine.generation() < G && !engine.extinct()) {
-        for (const Json& s : engine.advance(std::min<std::size_t>(K, G - engine.generation()), K))
-            write_csv(std::cout, s);
+    // All combinations; the last variation changes fastest.
+    struct Case { Json setup; std::string prefix, name; };
+    std::vector<Case> cases{{setup, "", ""}};
+    std::string header;
+    for (std::size_t v = 0; v < variations.size(); ++v) {
+        const auto& [key, values] = variations[v];
+        for (std::size_t u = 0; u < v; ++u)
+            if (variations[u].first == key) throw std::invalid_argument("--set " + key + " is given twice");
+        header += key + ",";
+        if (cases.size() * values.size() > 10000)
+            throw std::invalid_argument("More than 10,000 combinations of settings");
+        std::vector<Case> next;
+        for (const Case& c : cases)
+            for (const Json& x : values) {
+                Json::Object changed = c.setup.object("settings file"), settings;
+                if (!c.setup["settings"].is_null()) settings = c.setup["settings"].object("settings");
+                settings[key] = x;
+                changed["settings"] = std::move(settings);
+                const std::string text = x.is_string() ? x.string(key) : x.dump();
+                next.push_back({std::move(changed), c.prefix + text + ",",
+                                c.name + (c.name.empty() ? "" : ", ") + key + "=" + text});
+            }
+        cases = std::move(next);
     }
-    if (engine.extinct())
-        std::cerr << "All replicates were extinct by generation " << engine.generation() << "\n";
+    auto explain = [](const Case& c, const std::exception& e) {
+        return std::string(e.what()) + (c.name.empty() ? "" : " (with " + c.name + ")");
+    };
+    if (cases.size() > 1 && !genotypes.empty())
+        throw std::invalid_argument("--genotypes needs a single combination of settings");
+    for (const Case& c : cases) {                      // find mistakes before the long part
+        try {
+            Settings s;
+            if (!c.setup["settings"].is_null()) s.assign(c.setup["settings"], false);
+            if (!c.setup["events"].is_null()) Engine{c.setup};
+        } catch (const std::invalid_argument& e) { throw std::invalid_argument(explain(c, e)); }
+    }
+
+    std::cout << header
+              << "generation,replicate,individuals,pi,segregating_sites,mean_fitness,fis,fst,tracked_frequency\n";
+    std::unique_ptr<Engine> last;
+    for (std::size_t k = 0; k < cases.size(); ++k) {
+        const Case& c = cases[k];
+        if (cases.size() > 1) std::cerr << "[" << k + 1 << "/" << cases.size() << "] " << c.name << "\n";
+        try {
+            last = std::make_unique<Engine>(c.setup);
+            write_csv(std::cout, last->sample(), c.prefix);
+            while (last->generation() < G && !last->extinct())
+                for (const Json& s : last->advance(std::min<std::size_t>(K, G - last->generation()), K))
+                    write_csv(std::cout, s, c.prefix);
+        } catch (const std::invalid_argument& e) { throw std::invalid_argument(explain(c, e)); }
+        if (last->extinct())
+            std::cerr << "All replicates were extinct by generation " << last->generation() << "\n";
+    }
+    const Engine& engine = *last;
     if (!genotypes.empty()) {
         const auto R = std::size_t(engine.settings().replicates);
         for (std::size_t r = 0; r < R; ++r) {
@@ -113,6 +183,7 @@ inline int command_line(int argc, char* argv[]) {
         const std::vector<std::string> args(argv + 1, argv + argc);
         const std::string& command = args[0];
         std::string file, web, genotypes;
+        std::vector<Variation> variations;
         double port = 8080, generations = 0, every = 0;
         auto bad = [](const std::string& why) { throw std::invalid_argument(why + "\n\n" + kUsage); };
 
@@ -138,6 +209,7 @@ inline int command_line(int argc, char* argv[]) {
             else if (command == "serve" && a == "--web")       web = value();
             else if (command == "run" && a == "--generations") generations = number(1, 1e9);
             else if (command == "run" && a == "--every")       every = number(1, 1e9);
+            else if (command == "run" && a == "--set")         variations.push_back(parse_variation(value()));
             else if (command == "run" && a == "--genotypes")   genotypes = value();
             else if (command == "run" && file.empty() && a[0] != '-') file = a;
             else bad("Unexpected argument: " + a);
@@ -145,7 +217,7 @@ inline int command_line(int argc, char* argv[]) {
         if (command == "serve")
             return serve(static_cast<std::uint16_t>(port), web.empty() ? find_page(argv[0]) : std::filesystem::path(web));
         if (file.empty()) bad("Which settings file?");
-        return run_settings(file, generations, every, genotypes);
+        return run_settings(file, generations, every, genotypes, variations);
     } catch (const std::exception& e) {
         std::cerr << "gensim: " << e.what() << "\n";
         return 1;

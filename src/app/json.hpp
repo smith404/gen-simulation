@@ -35,6 +35,7 @@ public:
 
     [[nodiscard]] bool is_null()   const { return std::holds_alternative<std::monostate>(v_); }
     [[nodiscard]] bool is_number() const { return std::holds_alternative<double>(v_); }
+    [[nodiscard]] bool is_string() const { return std::holds_alternative<std::string>(v_); }
 
     // Typed access; throws std::invalid_argument with `what` in the message.
     [[nodiscard]] double number(const std::string& what) const { return get<double>(what, "a number"); }
