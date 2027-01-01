@@ -14,6 +14,10 @@
 //   void operator()(const Storage& parents, Storage& offspring,
 //                   size_t parent_hap0, size_t parent_hap1,
 //                   size_t offspring_hap, RNG& rng) const;
+//
+// Policies copy from parent_hap0 up to the first crossover.  The caller must
+// randomise which parental haplotype is passed first (Population::recombine()
+// and MultiChromGenome::meiosis() do), or transmission is not Mendelian.
 // =============================================================================
 #pragma once
 
@@ -97,7 +101,7 @@ draw_mapped_breakpoints(const RecombinationMap& rmap,
                          std::mt19937_64& rng)
 {
     double total = rmap.total_map_length();
-    if (total <= 0.0) return {};
+    if (total <= 0.0 || rmap.endpoints.back() < 2) return {};
 
     // Number of crossovers is Poisson with mean = total map length.
     std::poisson_distribution<std::size_t> ndist(total);
@@ -138,6 +142,10 @@ struct SingleCrossover {
                     std::mt19937_64& rng) const
     {
         const std::size_t L = parents.num_sites();
+        if (L < 2) {                       // nowhere to cross over
+            offspring.copy_segment(phap0, ohap, 0, L);
+            return;
+        }
         // Crossover point in [1, L-1] so both segments are non-empty.
         std::uniform_int_distribution<std::size_t> xdist(1, L - 1);
         std::size_t xp = xdist(rng);
@@ -166,6 +174,10 @@ struct SingleCrossover {
         // copy_segment reads from the front (parent) buffer and writes
         // to the back (offspring) buffer.
         const std::size_t L = offspring.num_sites();
+        if (L < 2) {
+            offspring.copy_segment(phap0, ohap, 0, L);
+            return;
+        }
         std::uniform_int_distribution<SiteIndex> xdist(1, L - 1);
         SiteIndex xp = xdist(rng);
 
@@ -231,6 +243,7 @@ private:
     // Draw sorted breakpoints in [1, L-1].
     [[nodiscard]] std::vector<SiteIndex>
     draw_breakpoints(std::size_t L, std::mt19937_64& rng) const {
+        if (expected_breakpoints <= 0.0 || L < 2) return {};
         std::poisson_distribution<std::size_t> ndist(expected_breakpoints);
         std::uniform_int_distribution<SiteIndex> pos_dist(1, L - 1);
 

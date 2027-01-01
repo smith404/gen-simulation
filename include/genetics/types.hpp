@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <stdexcept>
 #include <vector>
 
 namespace gensim {
@@ -61,6 +62,13 @@ enum class ChromosomeType : std::uint8_t {
 struct Position2D {
     double x = 0.0;
     double y = 0.0;
+};
+
+// ── Extinction ──────────────────────────────────────────────────────────────
+/// Thrown when no individual can reproduce: every candidate parent has fitness
+/// 0, or one sex is missing.  The population is left as it was before the step.
+struct ExtinctionError : std::runtime_error {
+    using std::runtime_error::runtime_error;
 };
 
 // ── Trait value (for quantitative genetics) ─────────────────────────────────

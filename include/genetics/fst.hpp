@@ -5,7 +5,6 @@
 // between subpopulations (demes):
 //
 //   - Nei's Gst            (Nei 1973, extended to multiple alleles)
-//   - Weir & Cockerham θ   (Weir & Cockerham 1984, unbiased estimator)
 //   - Hudson's Fst         (Hudson, Slatkin, Maddison 1992)
 //
 // All estimators work with DemeAssignment (from migration.hpp) to partition
@@ -13,13 +12,15 @@
 //
 // Also provides:
 //   - Per-site Fst
-//   - Genome-wide (mean) Fst
+//   - Genome-wide Fst (ratio of averages, so sites without variation do not
+//     dilute it)
 //   - Pairwise Fst matrix between all deme pairs
 // =============================================================================
 #pragma once
 
 #include "concepts.hpp"
 #include "migration.hpp"
+#include "statistics.hpp"
 #include "types.hpp"
 
 #include <algorithm>
@@ -27,7 +28,7 @@
 #include <cmath>
 #include <cstddef>
 #include <numeric>
-#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace gensim {
@@ -36,28 +37,89 @@ namespace gensim {
 
 namespace detail {
 
-/// Compute allele frequencies at a single site for a subset of individuals.
-/// Returns a map: AlleleID → frequency.
+using AlleleFreqs = std::vector<std::pair<AlleleID, double>>;
+
+/// Entry for `allele`, added with value 0 if missing.  Linear search: sites
+/// rarely carry more than a few alleles.
+inline double& freq_entry(AlleleFreqs& freqs, AlleleID allele) {
+    for (auto& [a, p] : freqs)
+        if (a == allele) return p;
+    return freqs.emplace_back(allele, 0.0).second;
+}
+
+/// Allele frequencies at a single site for a subset of individuals.
 template <typename Storage>
 requires ElementAccessStorage<Storage>
-[[nodiscard]] std::unordered_map<AlleleID, double>
+[[nodiscard]] AlleleFreqs
 deme_allele_freqs(const Storage& storage, SiteIndex site,
                    const std::vector<std::size_t>& members)
 {
-    std::unordered_map<AlleleID, std::size_t> counts;
-    std::size_t total = 0;
+    AlleleFreqs freqs;
     for (auto ind : members) {
-        AlleleID a0 = storage.get(2 * ind,     site);
-        AlleleID a1 = storage.get(2 * ind + 1, site);
-        ++counts[a0];
-        ++counts[a1];
-        total += 2;
+        freq_entry(freqs, storage.get(2 * ind,     site)) += 1.0;
+        freq_entry(freqs, storage.get(2 * ind + 1, site)) += 1.0;
     }
-    std::unordered_map<AlleleID, double> freqs;
-    for (auto& [allele, cnt] : counts) {
-        freqs[allele] = static_cast<double>(cnt) / static_cast<double>(total);
-    }
+    for (auto& [a, p] : freqs) p /= 2.0 * static_cast<double>(members.size());
     return freqs;
+}
+
+/// Probability that two draws with replacement carry different alleles.
+[[nodiscard]] inline double heterozygosity(const AlleleFreqs& freqs) {
+    double h = 1.0;
+    for (auto& [a, p] : freqs) h -= p * p;
+    return h;
+}
+
+struct NeiComponents    { double Hs = 0.0, Ht = 0.0; };
+struct HudsonComponents { double within = 0.0, between = 0.0; };
+
+template <typename Storage>
+[[nodiscard]] NeiComponents nei_components(const Storage& storage, SiteIndex site,
+                                           const DemeAssignment& demes)
+{
+    NeiComponents c;
+    std::size_t total_n = 0;
+    AlleleFreqs pooled;
+    for (std::size_t d = 0; d < demes.num_demes(); ++d) {
+        const auto& members = demes.individuals_in(static_cast<DemeID>(d));
+        if (members.empty()) continue;
+
+        const auto   freqs  = deme_allele_freqs(storage, site, members);
+        const double weight = static_cast<double>(members.size());
+        c.Hs    += heterozygosity(freqs) * weight;
+        total_n += members.size();
+        for (auto& [a, p] : freqs) freq_entry(pooled, a) += p * weight;
+    }
+    if (total_n == 0) return {};
+    for (auto& [a, p] : pooled) p /= static_cast<double>(total_n);
+    c.Hs /= static_cast<double>(total_n);
+    c.Ht  = heterozygosity(pooled);
+    return c;
+}
+
+/// Chance that two haplotypes differ, for pairs within a deme (mean of the two
+/// demes) and pairs with one haplotype from each deme.
+template <typename Storage>
+[[nodiscard]] HudsonComponents
+hudson_components(const Storage& storage, SiteIndex site,
+                  const std::vector<std::size_t>& deme_a,
+                  const std::vector<std::size_t>& deme_b)
+{
+    if (deme_a.empty() || deme_b.empty()) return {};
+    const auto fa = deme_allele_freqs(storage, site, deme_a);
+    const auto fb = deme_allele_freqs(storage, site, deme_b);
+
+    auto unbiased = [](const AlleleFreqs& f, std::size_t individuals) {
+        const double n = 2.0 * static_cast<double>(individuals);
+        return heterozygosity(f) * n / (n - 1.0);
+    };
+    HudsonComponents c;
+    c.within  = (unbiased(fa, deme_a.size()) + unbiased(fb, deme_b.size())) / 2.0;
+    c.between = 1.0;
+    for (auto& [a, pa] : fa)
+        for (auto& [b, pb] : fb)
+            if (a == b) c.between -= pa * pb;
+    return c;
 }
 
 }  // namespace detail
@@ -66,6 +128,7 @@ deme_allele_freqs(const Storage& storage, SiteIndex site,
 /// Gst = 1 - Hs/Ht
 /// Hs = mean within-subpopulation heterozygosity
 /// Ht = total (pooled) heterozygosity
+/// Returns 0 at a site without variation, where Gst is undefined.
 
 template <typename Storage>
 requires ElementAccessStorage<Storage>
@@ -73,71 +136,32 @@ requires ElementAccessStorage<Storage>
                                     SiteIndex site,
                                     const DemeAssignment& demes)
 {
-    const std::size_t D = demes.num_demes();
-    if (D < 2) return 0.0;
-
-    // Within-subpopulation heterozygosity.
-    double Hs  = 0.0;
-    std::size_t total_n = 0;
-
-    // Also accumulate pooled frequencies.
-    std::unordered_map<AlleleID, double> pooled;
-
-    for (std::size_t d = 0; d < D; ++d) {
-        const auto& members = demes.individuals_in(static_cast<DemeID>(d));
-        if (members.empty()) continue;
-
-        auto freqs = detail::deme_allele_freqs(storage, site, members);
-        double h_sub = 1.0;
-        for (auto& [a, p] : freqs) h_sub -= p * p;
-
-        double weight = static_cast<double>(members.size());
-        Hs += h_sub * weight;
-        total_n += members.size();
-
-        for (auto& [a, p] : freqs) {
-            pooled[a] += p * weight;
-        }
-    }
-
-    if (total_n == 0) return 0.0;
-    Hs /= static_cast<double>(total_n);
-
-    // Total heterozygosity from pooled frequencies.
-    double Ht = 1.0;
-    for (auto& [a, sum_pw] : pooled) {
-        double p = sum_pw / static_cast<double>(total_n);
-        Ht -= p * p;
-    }
-
-    return (Ht > 1e-15) ? 1.0 - Hs / Ht : 0.0;
+    const auto c = detail::nei_components(storage, site, demes);
+    return (c.Ht > 1e-12) ? 1.0 - c.Hs / c.Ht : 0.0;
 }
 
 // ── Genome-wide Nei's Gst ───────────────────────────────────────────────────
+/// 1 - sum(Hs) / sum(Ht) over sites (Nei 1973), not the mean of per-site values:
+/// sites without variation carry no information and must not count as 0.
 
 template <typename Storage>
 requires ElementAccessStorage<Storage>
 [[nodiscard]] double nei_gst(const Storage& storage,
                                const DemeAssignment& demes)
 {
-    const std::size_t L = storage.num_sites();
-    if (L == 0) return 0.0;
-
-    double sum = 0.0;
-    std::size_t count = 0;
-    for (SiteIndex s = 0; s < L; ++s) {
-        double g = nei_gst_site(storage, s, demes);
-        if (!std::isnan(g)) {
-            sum += g;
-            ++count;
-        }
+    double Hs = 0.0, Ht = 0.0;
+    for (SiteIndex s = 0; s < storage.num_sites(); ++s) {
+        const auto c = detail::nei_components(storage, s, demes);
+        Hs += c.Hs;
+        Ht += c.Ht;
     }
-    return (count > 0) ? sum / static_cast<double>(count) : 0.0;
+    return (Ht > 1e-12) ? 1.0 - Hs / Ht : 0.0;
 }
 
 // ── Hudson's Fst (pairwise, two demes) ──────────────────────────────────────
 /// Fst = 1 - (pi_within / pi_between)
-/// Efficient per-site estimator for two populations.
+/// Different derived alleles count as different, so two demes fixed for
+/// different mutations have Fst = 1.  Returns 0 where pi_between is 0.
 
 template <typename Storage>
 requires ElementAccessStorage<Storage>
@@ -146,63 +170,24 @@ requires ElementAccessStorage<Storage>
                                        const std::vector<std::size_t>& deme_a,
                                        const std::vector<std::size_t>& deme_b)
 {
-    // Count non-ref frequency in each deme.
-    auto count_nonref = [&](const std::vector<std::size_t>& members) {
-        std::size_t nr = 0, total = 0;
-        for (auto ind : members) {
-            if (storage.get(2 * ind,     site) != kRefAllele) ++nr;
-            if (storage.get(2 * ind + 1, site) != kRefAllele) ++nr;
-            total += 2;
-        }
-        return std::pair{static_cast<double>(nr), static_cast<double>(total)};
-    };
-
-    auto [nA, tA] = count_nonref(deme_a);
-    auto [nB, tB] = count_nonref(deme_b);
-
-    double pA = nA / tA;
-    double pB = nB / tB;
-
-    // pi_within:  average of within-deme diversities.
-    double pi_a = 2.0 * pA * (1.0 - pA) * tA / (tA - 1.0);
-    double pi_b = 2.0 * pB * (1.0 - pB) * tB / (tB - 1.0);
-    double pi_within = (pi_a + pi_b) / 2.0;
-
-    // pi_between: pA*(1-pB) + pB*(1-pA)
-    double pi_between = pA * (1.0 - pB) + pB * (1.0 - pA);
-
-    return (pi_between > 1e-15) ? 1.0 - pi_within / pi_between : 0.0;
+    const auto c = detail::hudson_components(storage, site, deme_a, deme_b);
+    return (c.between > 1e-12) ? 1.0 - c.within / c.between : 0.0;
 }
 
-/// Genome-wide Hudson's Fst between two demes.
+/// Genome-wide Hudson's Fst between two demes (ratio of averages).
 template <typename Storage>
 requires ElementAccessStorage<Storage>
 [[nodiscard]] double hudson_fst(const Storage& storage,
                                   const std::vector<std::size_t>& deme_a,
                                   const std::vector<std::size_t>& deme_b)
 {
-    const std::size_t L = storage.num_sites();
-    double sum_num = 0.0, sum_den = 0.0;
-    for (SiteIndex s = 0; s < L; ++s) {
-        auto count_nonref = [&](const std::vector<std::size_t>& members) {
-            std::size_t nr = 0, total = 0;
-            for (auto ind : members) {
-                if (storage.get(2 * ind,     s) != kRefAllele) ++nr;
-                if (storage.get(2 * ind + 1, s) != kRefAllele) ++nr;
-                total += 2;
-            }
-            return std::pair{static_cast<double>(nr), static_cast<double>(total)};
-        };
-        auto [nA, tA] = count_nonref(deme_a);
-        auto [nB, tB] = count_nonref(deme_b);
-        double pA = nA / tA, pB = nB / tB;
-        double pi_w = (2.0 * pA * (1 - pA) * tA / (tA - 1)
-                     + 2.0 * pB * (1 - pB) * tB / (tB - 1)) / 2.0;
-        double pi_b = pA * (1 - pB) + pB * (1 - pA);
-        sum_num += (pi_b - pi_w);
-        sum_den += pi_b;
+    double within = 0.0, between = 0.0;
+    for (SiteIndex s = 0; s < storage.num_sites(); ++s) {
+        const auto c = detail::hudson_components(storage, s, deme_a, deme_b);
+        within  += c.within;
+        between += c.between;
     }
-    return (sum_den > 1e-15) ? sum_num / sum_den : 0.0;
+    return (between > 1e-12) ? 1.0 - within / between : 0.0;
 }
 
 // ── Pairwise Fst matrix ─────────────────────────────────────────────────────
@@ -230,32 +215,42 @@ pairwise_fst_matrix(const Storage& storage, const DemeAssignment& demes)
 }
 
 // ── Inbreeding coefficient (Fis) ────────────────────────────────────────────
-/// Per-individual Fis = 1 - Ho/He
-/// Where Ho = observed heterozygosity (fraction of heterozygous sites)
-/// and He = expected heterozygosity from allele frequencies.
+/// F = 1 - Ho/He, with both summed over sites.
+///   Ho = observed heterozygous sites
+///   He = heterozygosity expected under random mating, from the allele
+///        frequencies of the whole population (with the 2N/(2N-1) correction)
+///
+/// About 0 under random mating, 1 if fully inbred, negative with an excess of
+/// heterozygotes.  Returns 0 if the population has no variation.  If the
+/// population is divided into demes, differences between them also raise F.
 
+namespace detail {
+
+/// Expected number of heterozygous sites per individual.
+template <typename Storage>
+[[nodiscard]] double expected_het_sites(const Storage& storage) {
+    return compute_pi(storage);   // same quantity: two random haplotypes
+}
+
+template <typename Storage>
+[[nodiscard]] double observed_het_sites(const Storage& storage, std::size_t ind) {
+    std::size_t het = 0;
+    for (SiteIndex s = 0; s < storage.num_sites(); ++s)
+        het += storage.get(2 * ind, s) != storage.get(2 * ind + 1, s);
+    return static_cast<double>(het);
+}
+
+}  // namespace detail
+
+/// Inbreeding coefficient of one individual.
 template <typename Storage>
 requires ElementAccessStorage<Storage>
 [[nodiscard]] double individual_fis(const Storage& storage,
                                       std::size_t individual)
 {
-    const std::size_t L = storage.num_sites();
-    if (L == 0) return 0.0;
-
-    std::size_t het_count = 0;
-    for (SiteIndex s = 0; s < L; ++s) {
-        AlleleID a0 = storage.get(2 * individual,     s);
-        AlleleID a1 = storage.get(2 * individual + 1, s);
-        if (a0 != a1) ++het_count;
-    }
-
-    double Ho = static_cast<double>(het_count) / static_cast<double>(L);
-
-    // He from population-wide allele frequencies would require the full pop,
-    // so we return a simpler metric: fraction of homozygous sites.
-    // Fis ≈ 1 - Ho  (when He ≈ expected from Hardy-Weinberg).
-    // For a proper Fis, pass He explicitly.
-    return 1.0 - Ho;
+    const double He = detail::expected_het_sites(storage);
+    return (He > 1e-12) ? 1.0 - detail::observed_het_sites(storage, individual) / He
+                        : 0.0;
 }
 
 /// Mean inbreeding coefficient across all individuals.
@@ -264,12 +259,11 @@ requires ElementAccessStorage<Storage>
 [[nodiscard]] double mean_fis(const Storage& storage)
 {
     const std::size_t N = storage.num_individuals();
-    if (N == 0) return 0.0;
-    double sum = 0.0;
-    for (std::size_t i = 0; i < N; ++i) {
-        sum += individual_fis(storage, i);
-    }
-    return sum / static_cast<double>(N);
+    const double He = detail::expected_het_sites(storage);
+    if (N == 0 || He <= 1e-12) return 0.0;
+    double Ho = 0.0;
+    for (std::size_t i = 0; i < N; ++i) Ho += detail::observed_het_sites(storage, i);
+    return 1.0 - Ho / static_cast<double>(N) / He;
 }
 
 }  // namespace gensim

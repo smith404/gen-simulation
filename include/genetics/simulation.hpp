@@ -37,6 +37,7 @@
 #include "selection.hpp"
 #include "types.hpp"
 
+#include <concepts>
 #include <cstdint>
 #include <functional>
 #include <iostream>
@@ -65,7 +66,7 @@ public:
              GenerationCallback<PopType> callback = nullptr)
     {
         for (Generation g = 0; g < num_generations; ++g) {
-            step(g);
+            step(gen_);
             if (callback) callback(gen_, pop_);
             ++gen_;
         }
@@ -73,7 +74,7 @@ public:
 
     /// Execute a single generation step.
     void step(Generation g) {
-        const std::size_t N = pop_.size();
+        const std::size_t N = pop_.offspring_size();
 
         // ── 1. Fitness evaluation ───────────────────────────────────────────
         pop_.compute_fitness();
@@ -84,9 +85,7 @@ public:
 
         // Precompute a discrete distribution for parent selection so we don't
         // rebuild it for every individual.  This is O(N) space and O(N) build.
-        const auto& fit = pop_.fitness();
-        std::discrete_distribution<std::size_t> parent_dist(
-            fit.begin(), fit.end());
+        auto parent_dist = make_selector(FitnessProportionate{}, pop_.fitness());
 
         for (std::size_t i = 0; i < N; ++i) {
             // Each offspring needs two haplotypes.  Each comes from one parent's
@@ -109,6 +108,15 @@ public:
     }
 
     [[nodiscard]] Generation generation() const noexcept { return gen_; }
+    [[nodiscard]] PopType& population() noexcept { return pop_; }
+    [[nodiscard]] const PopType& population() const noexcept { return pop_; }
+    [[nodiscard]] const std::mt19937_64& rng() const noexcept { return rng_; }
+
+    /// Continue from a saved point (see resume_checkpoint()).
+    void restore(Generation gen, const std::mt19937_64& rng) {
+        gen_ = gen;
+        rng_ = rng;
+    }
 
     // ── Per-thread RNG example ──────────────────────────────────────────────
     // For parallel offspring production, create per-thread engines:
@@ -133,8 +141,9 @@ private:
 // Template parameters:
 //   PopType         — Population<Storage, Mut, Rec, Fit>
 //   SelectionPolicy — callable (fitnesses, rng) → index  (default: FitnessProportionate)
-//   MatingSystem    — callable (individuals, fitnesses, rng) → ParentPair
-//                     (default: RandomMating)
+//   MatingSystem    — callable (individuals, fitnesses, selection, rng)
+//                     → ParentPair  (default: RandomMating).  The form without
+//                     `selection` is accepted only with FitnessProportionate.
 //
 // Features over basic Simulation:
 //   • Pluggable selection policy (instead of hardcoded fitness-proportionate)
@@ -168,8 +177,11 @@ public:
         return *this;
     }
 
-    /// Attach a demographic schedule.
+    /// Attach a demographic schedule.  Event generations count from the start
+    /// of the simulation.  The population's size now is taken as its size
+    /// before the first event.
     AdvancedSimulation& set_demographics(DemographicSchedule sched) {
+        initial_N_  = pop_.size();
         demo_sched_ = std::move(sched);
         return *this;
     }
@@ -203,17 +215,9 @@ public:
 
     /// Execute a single generation step.
     void step(Generation g) {
-        const std::size_t N = pop_.size();
-
         // ── Event: generation start ─────────────────────────────────────────
         if (events_.on_generation_start)
             events_.on_generation_start(g, pop_);
-
-        // ── Demographics: resize if needed ──────────────────────────────────
-        // Note: resizing genotype data for a Population is non-trivial.
-        // For now, demographic changes are reported via the mutable hook
-        // so users can handle resize logic appropriate for their scenario.
-        // A full resize implementation is left to the user / a future update.
 
         // ── 1. Fitness evaluation ───────────────────────────────────────────
         pop_.compute_fitness();
@@ -225,6 +229,13 @@ public:
         if (events_.on_pre_selection_mut)
             events_.on_pre_selection_mut(g, pop_);
 
+        // ── Demographics: set the number of offspring ───────────────────────
+        // The current parents produce however many offspring the schedule asks
+        // for, so a size change needs no resampling of genotypes.
+        if (!demo_sched_.empty())
+            pop_.set_offspring_size(demo_sched_.size_at(g, initial_N_), rng_);
+        const std::size_t N = pop_.offspring_size();
+
         // ── 2–3. Selection & recombination ──────────────────────────────────
         pop_.prepare_offspring_buffer();
 
@@ -233,16 +244,23 @@ public:
 
         if (tracker_) tracker_->begin_generation(g);
 
+        // Throws ExtinctionError if nobody can reproduce.
+        auto next_parents = prepare_mating(inds, fit);
+
         for (std::size_t i = 0; i < N; ++i) {
             // Use the mating system to produce a parent pair.
-            // The mating system combines fitness-weighted selection with
+            // The mating system combines the selection policy with
             // biological constraints (sex, selfing, assortative, etc.).
-            ParentPair pair = mating_(inds, fit, rng_);
+            ParentPair pair = next_parents(rng_);
             std::size_t p0 = pair.parent0;
             std::size_t p1 = pair.parent1;
 
-            pop_.recombine(p0, 2 * i, rng_);
-            pop_.recombine(p1, 2 * i + 1, rng_);
+            if (pair.clonal) {
+                pop_.clone(p0, i);
+            } else {
+                pop_.recombine(p0, 2 * i, rng_);
+                pop_.recombine(p1, 2 * i + 1, rng_);
+            }
 
             // Record ancestry if tracking is enabled.
             if (tracker_) {
@@ -282,6 +300,24 @@ public:
 
     // ── Accessors ───────────────────────────────────────────────────────────
     [[nodiscard]] Generation generation() const noexcept { return gen_; }
+    [[nodiscard]] PopType& population() noexcept { return pop_; }
+    [[nodiscard]] const PopType& population() const noexcept { return pop_; }
+
+    /// Population size before the first event of the demographic schedule.
+    [[nodiscard]] std::size_t initial_size() const noexcept { return initial_N_; }
+
+    /// Continue from a saved point (see resume_checkpoint()).  Ancestry records
+    /// and GC totals start afresh.
+    void restore(Generation gen, const std::mt19937_64& rng, std::size_t initial_N) {
+        gen_       = gen;
+        rng_       = rng;
+        initial_N_ = initial_N;
+        if (tracker_) tracker_->clear();
+        fitness_offset_ = 0.0;
+        total_lost_     = 0;
+        total_substitutions_.clear();
+    }
+
     [[nodiscard]] const SelectionPolicy& selection_policy() const noexcept { return sel_policy_; }
     [[nodiscard]] SelectionPolicy& selection_policy() noexcept { return sel_policy_; }
     [[nodiscard]] MatingSystem& mating_system() noexcept { return mating_; }
@@ -311,6 +347,27 @@ public:
     [[nodiscard]] SimulationEvents<PopType>& events() noexcept { return events_; }
 
 private:
+    // Callable (rng) → ParentPair for one generation's offspring.
+    auto prepare_mating(const std::vector<Individual>& inds,
+                        const std::vector<Fitness>& fit)
+    {
+        if constexpr (requires { mating_.prepare(inds, fit, sel_policy_, rng_); }) {
+            return mating_.prepare(inds, fit, sel_policy_, rng_);
+        } else if constexpr (requires { mating_(inds, fit, sel_policy_, rng_); }) {
+            return [this, &inds, &fit](std::mt19937_64& rng) -> ParentPair {
+                return mating_(inds, fit, sel_policy_, rng);
+            };
+        } else {
+            static_assert(std::same_as<SelectionPolicy, FitnessProportionate>,
+                "This mating system does not accept a selection policy, so the "
+                "policy would be ignored.  Give it an operator()(individuals, "
+                "fitnesses, selection, rng).");
+            return [this, &inds, &fit](std::mt19937_64& rng) -> ParentPair {
+                return mating_(inds, fit, rng);
+            };
+        }
+    }
+
     PopType&                       pop_;
     std::mt19937_64                rng_;
     SelectionPolicy                sel_policy_;
@@ -319,6 +376,7 @@ private:
 
     SimulationEvents<PopType>      events_;
     DemographicSchedule            demo_sched_;
+    std::size_t                    initial_N_ = 0;  // size before its first event
     std::optional<AncestryTracker> tracker_;
     Generation                     gc_interval_ = 0;
     double                         fitness_offset_ = 0.0;

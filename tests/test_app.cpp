@@ -1,0 +1,308 @@
+// =============================================================================
+// test_app.cpp — Checks on the app behind `gensim serve` and `gensim run`.
+// Exits non-zero on failure.
+//
+//   g++ -O2 -std=c++20 -Iinclude -pthread -o test_app tests/test_app.cpp
+//   ./test_app
+// =============================================================================
+#include "../src/app/cli.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <functional>
+#include <string>
+#include <vector>
+
+using namespace gensim;
+using namespace gensim::app;
+
+static int g_checks = 0, g_failures = 0;
+
+static void check(bool ok, const std::string& what) {
+    ++g_checks;
+    if (!ok) { ++g_failures; std::printf("FAIL: %s\n", what.c_str()); }
+}
+static void near(double value, double expected, double tolerance, const std::string& what) {
+    check(std::abs(value - expected) <= tolerance,
+          what + ": " + std::to_string(value) + ", expected " + std::to_string(expected));
+}
+static bool rejects(const std::string& json) {
+    try { Engine e(Json::parse(json)); } catch (const std::invalid_argument&) { return true; }
+    return false;
+}
+static double mean(const Json& list) {
+    double sum = 0;
+    std::size_t n = 0;
+    for (const auto& x : list.array("list")) if (!x.is_null()) { sum += x.number("x"); ++n; }
+    return sum / double(n);
+}
+static Json event(const std::string& json) { return Json::parse(json); }
+
+// ── JSON ────────────────────────────────────────────────────────────────────
+static void test_json() {
+    const std::string text = R"({"a":[1,-2.5,1e-05,0.1,true,false,null],"b":{"c":"x\"\\é"},"d":[],"e":{}})";
+    check(Json::parse(text).dump() == text, "JSON round trip: " + Json::parse(text).dump());
+    check(Json::parse(R"(" \u00e9\n\/ ")").string("s") == " é\n/ ", "JSON escapes");
+    check(Json::parse(Json(0.1 + 0.2).dump()).number("x") == 0.1 + 0.2, "JSON numbers are exact");
+    for (const char* bad : {"", "{", "[1,]", "{\"a\"}", "1 2", "nul", "\"abc", "1e999", "--1", "\"\\u12\"", "{1:2}"}) {
+        bool thrown = false;
+        try { (void)Json::parse(bad); } catch (const std::invalid_argument&) { thrown = true; }
+        check(thrown, std::string("invalid JSON accepted: ") + bad);
+    }
+    bool thrown = false;
+    try { (void)Json::parse(std::string(100000, '[')); } catch (const std::invalid_argument&) { thrown = true; }
+    check(thrown, "deeply nested JSON");
+}
+
+// ── Settings ────────────────────────────────────────────────────────────────
+static void test_settings() {
+    check(!rejects("{}"), "defaults");
+    for (const char* s : {R"("N":1)", R"("N":10.5)", R"("N":"5")", R"("N":null)", R"("mu":-1)", R"("x":1)",
+                          R"("mating":"other")", R"("demes":5,"N":9)", R"("sites":20000,"N":1000)",
+                          R"("frac_deleterious":0.6,"frac_beneficial":0.6)", R"("init_sites":2000)",
+                          R"("mu":0.01,"N":1000,"replicates":10)"})
+        check(rejects(std::string("{\"settings\":{") + s + "}}"), std::string("invalid settings accepted: ") + s);
+    for (const char* e : {R"({"type":"other"})", R"({"type":"sweep"})", R"({"type":"sweep","s":0.1,"site":1000})",
+                          R"({"type":"bottleneck","size":1,"duration":5})", R"({"type":"growth","rate":0,"max":500})",
+                          R"({"type":"growth","rate":0.1,"max":100})", R"({"type":"set","values":{"sites":5}})"}) {
+        Engine engine(Json{});
+        bool thrown = false;
+        try { engine.apply(event(e)); } catch (const std::invalid_argument&) { thrown = true; }
+        check(thrown && engine.state()["log"].array("log").empty(), std::string("invalid event accepted: ") + e);
+    }
+}
+
+// ── Statistics agree with the library ───────────────────────────────────────
+static void test_census() {
+    for (const char* s : {R"("demes":1,"N":31,"mating":"selfing")", R"("demes":3,"N":31,"migration":0.05)"}) {
+        Engine e(Json::parse(std::string("{\"settings\":{\"mu\":0.001,\"sites\":70,\"replicates\":2,\"init_sites\":9,") + s + "}}"));
+        for (int round = 0; round < 5; ++round) {
+            e.advance(17, 0);
+            const Json sample = e.sample();
+            for (std::size_t r = 0; r < 2; ++r) {
+                const auto& g = e.genotypes(r);
+                const auto summary = compute_summary_dense(g);
+                const double pi = summary.pi / 70;           // the library sums over sites
+                near(sample["pi"].array("pi")[r].number("pi"), pi, 1e-12, "census: pi");
+                near(sample["seg"].array("seg")[r].number("seg"), double(summary.segregating_sites), 0, "census: variable sites");
+                if (!sample["fst"].is_null()) {
+                    // Individuals 0–10, 11–20 and 21–30
+                    std::vector<std::vector<std::size_t>> demes(3);
+                    for (std::size_t i = 0; i < 31; ++i) demes[i * 3 / 31].push_back(i);
+                    double within = 0, between = 0;
+                    for (std::size_t a = 0; a < 3; ++a)
+                        for (std::size_t b = a + 1; b < 3; ++b)
+                            for (SiteIndex site = 0; site < 70; ++site) {
+                                const auto c = gensim::detail::hudson_components(g, site, demes[a], demes[b]);
+                                within += c.within;
+                                between += c.between;
+                            }
+                    near(sample["fst"].array("fst")[r].number("fst"), 1 - within / between, 1e-12, "census: Fst");
+                }
+                double het = 0;
+                for (std::size_t i = 0; i < 31; ++i)
+                    for (std::size_t site = 0; site < 70; ++site) het += g.get(2 * i, site) != g.get(2 * i + 1, site);
+                near(sample["fis"].array("fis")[r].number("fis"), 1 - het / 31 / 70 / pi, 1e-12, "census: Fis");
+            }
+        }
+    }
+}
+
+// ── Same settings and events, same results ──────────────────────────────────
+static void test_repeatable() {
+    const std::string settings = R"("settings":{"N":60,"sites":300,"replicates":4,"demes":2,"mu":0.0005,"frac_deleterious":0.5})";
+    Engine live(Json::parse("{" + settings + "}"));
+    live.advance(10, 1);
+    live.apply(event(R"({"type":"sweep","s":0.2,"copies":5,"reintroduce":true})"));
+    live.advance(25, 1, 1e-6);                           // one generation per call
+    while (live.generation() < 30) live.advance(1, 1, 1);
+    live.apply(event(R"({"type":"bottleneck","size":8,"duration":5})"));
+    live.advance(20, 4);
+    live.apply(event(R"({"type":"set","values":{"N":90,"mu":0.001,"mating":"sexual","fitness":"additive"}})"));
+    live.advance(100 - live.generation(), 3, 1e9);
+
+    // As saved by the page
+    Json::Object saved = Json::parse("{" + settings + "}").object("saved");
+    saved["events"] = live.state()["log"];
+    Engine replay(Json::parse(Json(saved).dump()));
+    replay.advance(100, 0);
+    check(live.generation() == 100 && replay.generation() == 100, "generation count");
+    check(replay.sample()["pi"].dump() == live.sample()["pi"].dump() && live.size() == 90, "replay: statistics");
+    for (std::size_t r = 0; r < 4; ++r) {
+        bool same = true;
+        for (std::size_t h = 0; h < 180; ++h)
+            for (std::size_t s = 0; s < 300; ++s) same = same && live.genotypes(r).get(h, s) == replay.genotypes(r).get(h, s);
+        check(same, "replay: genotypes differ");
+    }
+}
+
+// ── Population size ─────────────────────────────────────────────────────────
+static void test_sizes() {
+    Engine e(Json::parse(R"({"settings":{"N":100,"sites":10,"replicates":1,"demes":2},
+        "events":[{"gen":5,"type":"bottleneck","size":4,"duration":3},
+                  {"gen":20,"type":"growth","rate":0.1,"max":200},
+                  {"gen":40,"type":"set","values":{"N":100}}]})"));
+    std::vector<double> n{100};
+    for (const auto& s : e.advance(50, 1)) n.push_back(s["n"].number("n"));
+    check(n[5] == 100 && n[6] == 4 && n[8] == 4 && n[9] == 100 && n[20] == 100, "bottleneck");
+    check(n[24] > 110 && n[24] < 170 && n[30] == 200 && n[40] == 200, "growth stops at the maximum");
+    check(n[41] == 100 && n[50] == 100, "size set back after growth");
+    check(e.genotypes(0).num_individuals() == 100, "actual number of individuals");
+}
+
+// ── Theory ──────────────────────────────────────────────────────────────────
+static void test_diversity_theory() {
+    // A bottleneck, with free recombination so that sites are independent.
+    Engine e(Json::parse(R"({"settings":{"N":60,"sites":300,"init_sites":200,"crossovers":50,"mu":0.0002,"replicates":50},
+        "events":[{"gen":20,"type":"bottleneck","size":10,"duration":10}]})"));
+    for (const auto& s : e.advance(200, 20))
+        near(mean(s["pi"]) / s["pi_theory"].number("pi"), 1, 0.06, "diversity against theory, generation " + s["g"].dump());
+}
+
+static void test_structure_theory() {
+    Engine islands(Json::parse(R"({"settings":{"N":90,"demes":3,"migration":0.02,"sites":300,"mu":0.0002,"crossovers":20,"replicates":50}})"));
+    islands.advance(300, 0);
+    double fst = 0;
+    const auto samples = islands.advance(300, 20);
+    for (const auto& s : samples) fst += mean(s["fst"]) / double(samples.size());
+    near(islands.state()["theory"]["fst"].number("fst"), 1 / (1 + 4 * 30 * 0.02 * 1.5), 1e-9, "expected Fst");
+    near(fst, 1 / (1 + 4 * 30 * 0.02 * 1.5), 0.02, "Fst among islands");
+
+    Engine selfing(Json::parse(R"({"settings":{"N":100,"mating":"selfing","selfing_rate":0.8,"sites":300,"mu":0.0002,"crossovers":20,"replicates":20}})"));
+    selfing.advance(200, 0);
+    near(mean(selfing.sample()["fis"]), 0.8 / 1.2, 0.03, "Fis under selfing");
+}
+
+static void test_fixation_theory() {
+    near(fixation_probability(100, 0, 0.5, 0.3), 0.3, 1e-6, "fixation of a neutral allele");
+    for (double s : {0.1, 0.01, -0.01, -0.5}) {
+        const double expected = std::expm1(-2 * 100 * s * 0.005 ) / std::expm1(-2 * 100 * s);
+        near(fixation_probability(100, s, 0.5, 0.005) / expected, 1, 1e-3, "fixation without dominance");
+    }
+    double fixed = 0, attempts = 0;
+    for (int seed = 0; seed < 8; ++seed) {
+        Engine e(Json::parse(R"({"settings":{"N":50,"sites":1,"mu":0,"replicates":50,"seed":)" + std::to_string(seed) +
+                             R"(},"events":[{"gen":0,"type":"sweep","s":0.1,"h":0.5,"copies":1,"reintroduce":true}]})"));
+        e.advance(1500, 0);
+        const Json s = e.state()["sweep"];
+        fixed    += s["fixed"].number("fixed");
+        attempts += s["introductions"].number("introductions");
+        check(s["fixed"].number("fixed") + s["lost"].number("lost") == s["introductions"].number("i"),
+              "every introduction ends in loss or fixation");
+    }
+    check(fixed == 400, "every replicate ends with fixation");
+    near(fixed / attempts / fixation_probability(50, 0.1, 0.5, 0.01), 1, 0.2, "chance of fixation");
+}
+
+// ── Extinction ──────────────────────────────────────────────────────────────
+static void test_extinction() {
+    const std::string setup = R"({"settings":{"N":10,"sites":20,"replicates":3},
+        "events":[{"gen":7,"type":"sweep","s":-1,"h":1,"copies":20}]})";
+    Engine e(Json::parse(setup)), stepwise(Json::parse(setup));
+    e.advance(100, 10);
+    for (int k = 0; k < 20; ++k) stepwise.advance(1, 1);
+    check(e.extinct() && e.generation() == 8 && stepwise.generation() == 8, "extinction stops the run");
+    const Json s = e.sample();
+    check(s["pi"].dump() == "[null,null,null]" && e.state()["extinct"].dump() == "[true,true,true]", "extinct replicates are empty");
+}
+
+// ── Web server ──────────────────────────────────────────────────────────────
+#ifdef GENSIM_HAS_SERVER
+static void test_server() {
+    Server server(0, find_page("test_app"));
+    const std::string port = std::to_string(server.port());
+    auto connect_to = [&] {
+        const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = htons(server.port());
+        check(::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof addr) == 0, "connect");
+        ::fcntl(fd, F_SETFL, O_NONBLOCK);
+        server.poll_once(100);
+        return fd;
+    };
+    auto send_all = [](int fd, const std::string& s) { return ::send(fd, s.data(), s.size(), 0) == ssize_t(s.size()); };
+    auto read_reply = [&](int fd) {
+        std::string reply;
+        char buf[65536];
+        for (int k = 0; k < 1000; ++k) {
+            server.poll_once(k ? 1 : 100);
+            ssize_t n;
+            while ((n = ::recv(fd, buf, sizeof buf, 0)) > 0) reply.append(buf, std::size_t(n));
+            if (n == 0) break;
+        }
+        ::close(fd);
+        return reply;
+    };
+    auto request = [&](const std::string& text) {
+        const int fd = connect_to();
+        check(send_all(fd, text), "send");
+        return read_reply(fd);
+    };
+    auto post = [&](const std::string& path, const std::string& body, const std::string& extra = "",
+                    const std::string& type = "application/json") {
+        return request("POST " + path + " HTTP/1.1\r\nHost: localhost:" + port + "\r\n" + extra +
+                       "Content-Type: " + type + "\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body);
+    };
+    auto status = [](const std::string& reply) { return reply.substr(0, 12) == "HTTP/1.1 200" ? 200 : std::atoi(reply.substr(9, 3).c_str()); };
+    auto body = [](const std::string& reply) { return Json::parse(reply.substr(reply.find("\r\n\r\n") + 4)); };
+
+    const int idle = connect_to();               // must not hold up the others
+    const std::string page = request("GET / HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\n\r\n");
+    check(status(page) == 200 && page.find("</html>") != page.npos, "page");
+    check(status(request("GET /x HTTP/1.1\r\nHost: localhost:" + port + "\r\n\r\n")) == 404, "unknown path");
+    check(status(request("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n")) == 403, "foreign host name");
+    check(status(request("nonsense\r\n\r\n")) == 400, "malformed request");
+    check(status(request("PUT / HTTP/1.1\r\nHost: localhost:" + port + "\r\n\r\n")) == 405, "other method");
+    check(status(post("/api/create", "{}", "Origin: http://example.com\r\n")) == 403, "request from another site");
+    check(status(post("/api/create", "{}", "", "text/plain")) == 415, "other content type");
+    check(status(post("/api/create", "{")) == 400, "invalid JSON");
+    check(status(post("/api/other", "{}")) == 404, "unknown request");
+    check(status(request("POST /api/create HTTP/1.1\r\nHost: localhost:" + port +
+                         "\r\nContent-Type: application/json\r\nContent-Length: 99999999\r\n\r\n")) == 413, "too large");
+
+    const auto made = body(post("/api/create", R"({"settings":{"N":20,"sites":50}})", "Origin: http://localhost:" + port + "\r\n"));
+    const std::string id = Json(made["id"]).dump();
+    const std::string advance = R"({"id":)" + id + R"(,"generations":10,"every":5,"budget_ms":1000})";
+    const auto run = body(post("/api/advance", advance));
+    check(run["samples"].array("samples").size() == 2 && run["state"]["generation"].number("g") == 10, "advance");
+    check(status(post("/api/event", R"({"id":)" + id + R"(,"event":{"type":"sweep","s":9}})")) == 400, "invalid event");
+    check(status(post("/api/ld", R"({"id":)" + id + "}")) == 200, "LD");
+
+    // A request arriving in pieces
+    const int slow = connect_to();
+    const std::string text = "POST /api/advance HTTP/1.1\r\nHost: localhost:" + port +
+        "\r\nContent-Type: application/json\r\nContent-Length: " + std::to_string(advance.size()) + "\r\n\r\n" + advance;
+    for (std::size_t k = 0; k < text.size(); k += 50) {
+        check(send_all(slow, text.substr(k, 50)), "send");
+        if (k + 50 < text.size()) server.poll_once(100);
+    }
+    check(body(read_reply(slow))["state"]["generation"].number("g") == 20, "request in pieces");
+
+    // Old simulations make way; an invalid replacement does not remove the old one.
+    check(status(post("/api/create", R"({"settings":{"N":1},"replaces":)" + id + "}")) == 400, "invalid replacement");
+    check(status(post("/api/advance", advance)) == 200, "still there");
+    check(status(post("/api/create", R"({"replaces":)" + id + "}")) == 200, "replacement");
+    check(status(post("/api/advance", advance)) == 410, "replaced");
+    ::close(idle);
+}
+#else
+static void test_server() {}
+#endif
+
+int main() {
+    test_json();
+    test_settings();
+    test_census();
+    test_repeatable();
+    test_sizes();
+    test_diversity_theory();
+    test_structure_theory();
+    test_fixation_theory();
+    test_extinction();
+    test_server();
+    std::printf("%d checks, %d failed\n", g_checks, g_failures);
+    return g_failures ? 1 : 0;
+}

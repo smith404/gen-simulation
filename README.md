@@ -1,6 +1,25 @@
 # Diploid Population Genetics Simulator
 
-A header-only C++20 library for forward-in-time, Wright–Fisher-style simulation of diploid populations with configurable storage backends, pluggable mutation/recombination/fitness/selection policies, demographic events, migration, ancestry tracking, and comprehensive population-genetics statistics.
+A header-only C++20 library for forward-in-time, Wright–Fisher-style simulation of diploid populations with configurable storage backends, pluggable mutation/recombination/fitness/selection policies, demographic events, migration, ancestry tracking, and comprehensive population-genetics statistics. It comes with an interactive web page for running and exploring simulations.
+
+---
+
+## Try it in the browser
+
+```bash
+g++ -O3 -std=c++20 -Iinclude -pthread -o gensim src/main.cpp
+./gensim serve
+```
+
+Then open <http://localhost:8080>. Everything runs on your own computer, and other computers cannot connect.
+
+- **Choose an example** (drift, selective sweep, bottleneck, islands, selfing, harmful mutations) or set up your own population, and press **Run**.
+- **Change it while it runs**: population size, mutation, recombination, selection, mating and migration.
+- **Cause events**: introduce a mutation and follow its sweep, start a bottleneck, or let the population grow.
+- **Watch** allele frequencies, diversity, fitness, Fst, Fis, the frequency spectrum, linkage disequilibrium and population size, for up to 50 replicates, with theoretical expectations where they are known.
+- **Save the results** as CSV, or **save the settings** and repeat exactly the same run later, in the page or with `./gensim run gensim-settings.json > results.csv`.
+
+`./gensim serve --port 9000` uses another port. The page works on Linux and macOS. Without a command, `./gensim` runs a demo of the library.
 
 ---
 
@@ -37,6 +56,16 @@ include/genetics/
   serialization.hpp        Binary checkpoint / restore
 src/
   main.cpp                 Runnable demo (all features)
+  app/engine.hpp           Simulations configured at run time, with replicates, events and theory
+  app/api.hpp, server.hpp  Requests from the web page; small HTTP server
+  app/cli.hpp, json.hpp    Commands `serve`, `run`, `help`; JSON
+  app/web/index.html       The web page
+tests/
+  test_inheritance.cpp     Tests for transmission, selection and mating
+  test_demographics.cpp    Tests for population-size changes
+  test_statistics.cpp      Tests for diversity, Fst, Fis and LD
+  test_core.cpp            Tests for monogamy, extinction, edge cases and checkpoints
+  test_app.cpp             Tests for the web app and its simulation engine
 README.md                  This file
 ```
 
@@ -115,8 +144,10 @@ Requires a C++20-capable compiler.  No external dependencies.
 ### Linux / macOS (GCC ≥ 12 or Clang ≥ 15)
 
 ```bash
-g++ -O3 -std=c++20 -Iinclude -o gensim src/main.cpp
+g++ -O3 -std=c++20 -Iinclude -pthread -o gensim src/main.cpp
 ```
+
+The library itself does not need `-pthread`; the app does.
 
 ### Windows (MSVC ≥ 2022 17.0)
 
@@ -124,10 +155,21 @@ g++ -O3 -std=c++20 -Iinclude -o gensim src/main.cpp
 cl /O2 /std:c++20 /EHsc /Iinclude src\main.cpp /Fe:gensim.exe
 ```
 
+`gensim serve` is not available on Windows; `gensim run` and the demo are.
+
 ### Windows (MinGW-w64 / g++)
 
 ```powershell
 g++ -O3 -std=c++20 -Iinclude -o gensim.exe src/main.cpp
+```
+
+### Tests
+
+```bash
+for t in tests/test_*.cpp; do
+    n=$(basename "$t" .cpp)
+    g++ -O2 -std=c++20 -Iinclude -pthread -o "$n" "$t" && ./"$n" || echo "FAILED: $n"
+done
 ```
 
 ---
@@ -222,7 +264,7 @@ Both built-in backends now satisfy both `PointerAccessStorage` (Dense) and `Elem
 | Nei's Gst | `nei_gst(storage, demes)` | `fst.hpp` |
 | Hudson's Fst | `hudson_fst(storage, deme_a, deme_b)` | `fst.hpp` |
 | Pairwise Fst matrix | `pairwise_fst_matrix(storage, demes)` | `fst.hpp` |
-| Inbreeding (Fis) | `individual_fis(storage, ind)` | `fst.hpp` |
+| Inbreeding (Fis) | `individual_fis(storage, ind)`, `mean_fis(storage)` | `fst.hpp` |
 
 ### Mating systems (`mating_system.hpp`)
 
@@ -233,9 +275,9 @@ Control how parents are paired.  The mating system sits between selection (which
 | `RandomMating` | Any two individuals (Wright–Fisher default) |
 | `SexualMating` | Requires one Male + one Female parent |
 | `SelfingMating` | Fraction σ of offspring from a single parent |
-| `MonogamousMating` | Each individual mates with at most one partner |
+| `MonogamousMating` | Fixed pairs, renewed every generation |
 | `AssortativeMating` | Mate similarity weighted by a quantitative trait |
-| `ClonalMating` | Asexual: offspring = mutated copy of one parent |
+| `ClonalMating` | Asexual: offspring = exact copy of one parent, then mutated |
 | `SexualSelfingMating` | Mixed sexual + selfing with configurable rate |
 
 ```cpp

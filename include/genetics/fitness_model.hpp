@@ -119,6 +119,7 @@ struct AdditiveFitness {
 // Per-site multiplicative with dominance:
 //   - Heterozygote: w *= (1 + h*s)
 //   - Homozygous derived: w *= (1 + s)
+// Each factor is at least 0, so one lethal genotype makes the individual lethal.
 // ─────────────────────────────────────────────────────────────────────────────
 struct MultiplicativeFitness {
     // Dense
@@ -137,13 +138,13 @@ struct MultiplicativeFitness {
             if (!alt0 && !alt1) continue;
 
             if (alt0 && alt1 && h0[s] == h1[s]) {
-                w *= (1.0 + table[h0[s]].sel_coeff);
+                w *= std::max(1.0 + table[h0[s]].sel_coeff, 0.0);
             } else if (alt0 && alt1) {
-                w *= (1.0 + table[h0[s]].dominance_h * table[h0[s]].sel_coeff);
-                w *= (1.0 + table[h1[s]].dominance_h * table[h1[s]].sel_coeff);
+                w *= std::max(1.0 + table[h0[s]].dominance_h * table[h0[s]].sel_coeff, 0.0);
+                w *= std::max(1.0 + table[h1[s]].dominance_h * table[h1[s]].sel_coeff, 0.0);
             } else {
                 AlleleID a = alt0 ? h0[s] : h1[s];
-                w *= (1.0 + table[a].dominance_h * table[a].sel_coeff);
+                w *= std::max(1.0 + table[a].dominance_h * table[a].sel_coeff, 0.0);
             }
         }
         return std::max(w, 0.0);
@@ -163,13 +164,13 @@ struct MultiplicativeFitness {
             if (!alt0 && !alt1) continue;
 
             if (alt0 && alt1 && a0 == a1) {
-                w *= (1.0 + table[a0].sel_coeff);
+                w *= std::max(1.0 + table[a0].sel_coeff, 0.0);
             } else if (alt0 && alt1) {
-                w *= (1.0 + table[a0].dominance_h * table[a0].sel_coeff);
-                w *= (1.0 + table[a1].dominance_h * table[a1].sel_coeff);
+                w *= std::max(1.0 + table[a0].dominance_h * table[a0].sel_coeff, 0.0);
+                w *= std::max(1.0 + table[a1].dominance_h * table[a1].sel_coeff, 0.0);
             } else {
                 AlleleID a = alt0 ? a0 : a1;
-                w *= (1.0 + table[a].dominance_h * table[a].sel_coeff);
+                w *= std::max(1.0 + table[a].dominance_h * table[a].sel_coeff, 0.0);
             }
         }
         return std::max(w, 0.0);

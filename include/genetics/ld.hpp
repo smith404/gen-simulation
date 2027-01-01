@@ -7,7 +7,7 @@
 //   - r² (squared correlation of allele indicators)
 //   - D  (coefficient of linkage disequilibrium)
 //   - D' (normalised D)
-//   - LD decay curve (r² as a function of distance between sites)
+//   - LD decay curve (mean r² as a function of distance between sites)
 //   - Pairwise LD matrix for a window of sites
 //
 // All functions work with any storage backend via the ElementAccessStorage
@@ -22,6 +22,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstddef>
+#include <utility>
 #include <vector>
 
 namespace gensim {
@@ -39,82 +40,57 @@ struct PairwiseLD {
 
 namespace detail {
 
-/// Compute allele frequencies and haplotype frequencies for two biallelic
-/// sites (reference vs non-reference).  Returns {p_A, p_B, p_AB} where
-/// A = non-ref at site_i, B = non-ref at site_j.
+/// The allele that a site's other alleles are contrasted with: the reference
+/// if any haplotype still has it, otherwise the most common allele.
 template <typename Storage>
 requires ElementAccessStorage<Storage>
-inline auto ld_frequencies(const Storage& storage,
-                           SiteIndex site_i, SiteIndex site_j)
+[[nodiscard]] AlleleID ld_baseline(const Storage& storage, SiteIndex site)
+{
+    std::vector<std::pair<AlleleID, std::size_t>> counts;
+    for (std::size_t h = 0; h < storage.num_haplotypes(); ++h) {
+        const AlleleID a = storage.get(h, site);
+        if (a == kRefAllele) return kRefAllele;
+        auto it = std::find_if(counts.begin(), counts.end(),
+                               [a](auto& c) { return c.first == a; });
+        if (it != counts.end()) ++it->second;
+        else counts.emplace_back(a, 1);
+    }
+    auto top = std::max_element(counts.begin(), counts.end(),
+        [](auto& x, auto& y) { return x.second < y.second; });
+    return top != counts.end() ? top->first : kRefAllele;
+}
+
+/// LD between two sites, given each site's baseline allele.
+template <typename Storage>
+requires ElementAccessStorage<Storage>
+[[nodiscard]] PairwiseLD ld_between(const Storage& storage,
+                                    SiteIndex site_i, SiteIndex site_j,
+                                    AlleleID base_i, AlleleID base_j)
 {
     const std::size_t H = storage.num_haplotypes();
-    std::size_t count_A  = 0;   // non-ref at site i
-    std::size_t count_B  = 0;   // non-ref at site j
-    std::size_t count_AB = 0;   // non-ref at both
+    std::size_t count_A  = 0;   // non-baseline at site i
+    std::size_t count_B  = 0;   // non-baseline at site j
+    std::size_t count_AB = 0;   // non-baseline at both
 
     for (std::size_t h = 0; h < H; ++h) {
-        bool a = (storage.get(h, site_i) != kRefAllele);
-        bool b = (storage.get(h, site_j) != kRefAllele);
+        bool a, b;
+        if constexpr (PointerAccessStorage<Storage>) {
+            const AlleleID* row = storage.hap_ptr(h);
+            a = row[site_i] != base_i;
+            b = row[site_j] != base_j;
+        } else {
+            a = storage.get(h, site_i) != base_i;
+            b = storage.get(h, site_j) != base_j;
+        }
         count_A  += a;
         count_B  += b;
         count_AB += (a && b);
     }
 
-    double n  = static_cast<double>(H);
-    double pA = static_cast<double>(count_A)  / n;
-    double pB = static_cast<double>(count_B)  / n;
-    double pAB = static_cast<double>(count_AB) / n;
-
-    struct Result { double pA, pB, pAB; };
-    return Result{pA, pB, pAB};
-}
-
-/// PointerAccessStorage fast path.
-template <typename Storage>
-requires PointerAccessStorage<Storage>
-inline auto ld_frequencies_ptr(const Storage& storage,
-                               SiteIndex site_i, SiteIndex site_j)
-{
-    const std::size_t H = storage.num_haplotypes();
-    std::size_t count_A  = 0;
-    std::size_t count_B  = 0;
-    std::size_t count_AB = 0;
-
-    for (std::size_t h = 0; h < H; ++h) {
-        const AlleleID* row = storage.hap_ptr(h);
-        bool a = (row[site_i] != kRefAllele);
-        bool b = (row[site_j] != kRefAllele);
-        count_A  += a;
-        count_B  += b;
-        count_AB += (a && b);
-    }
-
-    double n  = static_cast<double>(H);
-    struct Result { double pA, pB, pAB; };
-    return Result{
-        static_cast<double>(count_A)  / n,
-        static_cast<double>(count_B)  / n,
-        static_cast<double>(count_AB) / n
-    };
-}
-
-}  // namespace detail
-
-// ── Compute LD between two sites ────────────────────────────────────────────
-
-/// Compute pairwise LD statistics (D, D', r²) between two sites.
-/// Treats alleles as biallelic: reference vs any non-reference.
-template <typename Storage>
-requires ElementAccessStorage<Storage>
-[[nodiscard]] PairwiseLD compute_ld(const Storage& storage,
-                                     SiteIndex site_i, SiteIndex site_j)
-{
-    auto [pA, pB, pAB] = [&]() {
-        if constexpr (PointerAccessStorage<Storage>)
-            return detail::ld_frequencies_ptr(storage, site_i, site_j);
-        else
-            return detail::ld_frequencies(storage, site_i, site_j);
-    }();
+    const double n   = static_cast<double>(H);
+    const double pA  = static_cast<double>(count_A)  / n;
+    const double pB  = static_cast<double>(count_B)  / n;
+    const double pAB = static_cast<double>(count_AB) / n;
 
     PairwiseLD result;
     result.site_i = site_i;
@@ -146,15 +122,37 @@ requires ElementAccessStorage<Storage>
     return result;
 }
 
+}  // namespace detail
+
+// ── Compute LD between two sites ────────────────────────────────────────────
+
+/// Compute pairwise LD statistics (D, D', r²) between two sites.
+/// Each site is treated as biallelic: the reference vs any other allele, or,
+/// where the reference has been lost, the most common allele vs any other.
+/// All three values are 0 if either site has no variation.
+template <typename Storage>
+requires ElementAccessStorage<Storage>
+[[nodiscard]] PairwiseLD compute_ld(const Storage& storage,
+                                     SiteIndex site_i, SiteIndex site_j)
+{
+    return detail::ld_between(storage, site_i, site_j,
+                              detail::ld_baseline(storage, site_i),
+                              detail::ld_baseline(storage, site_j));
+}
+
 // ── LD decay curve ──────────────────────────────────────────────────────────
 /// Compute mean r² as a function of inter-site distance.
 /// Returns a vector of (distance, mean_r²) pairs, binned by `bin_size`.
 /// Only sites in [start, end) are considered.  If end == 0, uses num_sites.
 ///
-/// `max_pairs_per_bin`: cap on pairs sampled per distance bin (for speed).
+/// r² is undefined at sites without variation, so they are left out.  Bins
+/// without any pair of variable sites are omitted from the result.
+///
+/// `max_pairs_per_bin`: cap on pairs used per distance bin (for speed).  If a
+/// bin has more, the ones used are spread evenly along the genome.
 
 struct LDDecayPoint {
-    std::size_t distance  = 0;
+    std::size_t distance  = 0;   // largest distance in the bin
     double      mean_r_sq = 0.0;
     std::size_t n_pairs   = 0;
 };
@@ -175,30 +173,48 @@ compute_ld_decay(const Storage& storage,
     const std::size_t range = end - start;
     const std::size_t n_bins = (range + bin_size - 1) / bin_size;
 
-    // Accumulate r² per distance bin.
-    std::vector<double> sum_r2(n_bins, 0.0);
-    std::vector<std::size_t> counts(n_bins, 0);
-
-    // Iterate over site pairs.  For large ranges, subsample.
-    for (SiteIndex i = start; i < end; ++i) {
-        for (SiteIndex j = i + 1; j < end; ++j) {
-            std::size_t dist = j - i;
-            std::size_t bin = (dist - 1) / bin_size;
-            if (bin >= n_bins) break;
-            if (counts[bin] >= max_pairs_per_bin) continue;
-
-            auto ld = compute_ld(storage, i, j);
-            sum_r2[bin] += ld.r_sq;
-            ++counts[bin];
+    // Variable sites and their baseline alleles.
+    std::vector<std::pair<SiteIndex, AlleleID>> sites;
+    for (SiteIndex s = start; s < end; ++s) {
+        const AlleleID first = storage.get(0, s);
+        for (std::size_t h = 1; h < storage.num_haplotypes(); ++h) {
+            if (storage.get(h, s) != first) {
+                sites.emplace_back(s, detail::ld_baseline(storage, s));
+                break;
+            }
         }
     }
+
+    // Visit every pair of variable sites together with its distance bin.
+    auto for_each_pair = [&](auto&& visit) {
+        for (std::size_t a = 0; a < sites.size(); ++a)
+            for (std::size_t b = a + 1; b < sites.size(); ++b)
+                visit(sites[a], sites[b],
+                      (sites[b].first - sites[a].first - 1) / bin_size);
+    };
+
+    std::vector<std::size_t> total(n_bins, 0);
+    for_each_pair([&](auto&, auto&, std::size_t bin) { ++total[bin]; });
+
+    // Accumulate r² per distance bin, using at most max_pairs_per_bin pairs.
+    std::vector<double> sum_r2(n_bins, 0.0);
+    std::vector<std::size_t> seen(n_bins, 0), counts(n_bins, 0);
+    for_each_pair([&](auto& si, auto& sj, std::size_t bin) {
+        const std::size_t k = seen[bin]++;
+        if (total[bin] > max_pairs_per_bin &&
+            (k + 1) * max_pairs_per_bin / total[bin] ==
+                 k  * max_pairs_per_bin / total[bin]) return;
+        sum_r2[bin] += detail::ld_between(storage, si.first, sj.first,
+                                          si.second, sj.second).r_sq;
+        ++counts[bin];
+    });
 
     std::vector<LDDecayPoint> result;
     result.reserve(n_bins);
     for (std::size_t b = 0; b < n_bins; ++b) {
         if (counts[b] == 0) continue;
         result.push_back(LDDecayPoint{
-            (b + 1) * bin_size,   // midpoint distance of this bin
+            (b + 1) * bin_size,
             sum_r2[b] / static_cast<double>(counts[b]),
             counts[b]
         });

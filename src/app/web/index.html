@@ -1,0 +1,783 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline'; img-src data:">
+<title>gensim</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme: light dark;
+  --surface: #ffffff; --plane: #f9f9f9; --ink: #191919; --ink-2: #666666;
+  --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,.10); --hover: rgba(11,11,11,.05);
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --button: #2370cd; --critical: #dc3c3d;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface: #191919; --plane: #0b0b0b; --ink: #efefef; --ink-2: #9c9c9c;
+    --grid: #303030; --axis: #474747; --border: rgba(255,255,255,.10); --hover: rgba(255,255,255,.07);
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --button: #2370cd;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--plane); color: var(--ink);
+       font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+button, input, select { font: inherit; color: inherit; }
+button, select, input[type=number] { background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; padding: 5px 10px; }
+button { cursor: pointer; }
+button:hover { background-image: linear-gradient(var(--hover), var(--hover)); }
+button:disabled { opacity: .5; cursor: default; }
+button.primary { background-color: var(--button); border-color: var(--button); color: #fff; font-weight: 600; min-width: 84px; }
+button.plain { border: 0; background: none; color: var(--ink-2); padding: 2px 6px; font-size: 12px; text-decoration: underline; }
+:focus-visible { outline: 2px solid var(--s1); outline-offset: 2px; }
+
+header { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+         padding: 10px 16px; background: var(--surface); border-bottom: 1px solid var(--border); }
+header h1 { font-size: 16px; margin: 0 8px 0 0; }
+header label { color: var(--ink-2); display: inline-flex; align-items: center; gap: 6px; }
+header input[type=number] { width: 84px; }
+.spacer { flex: 1; }
+#message { padding: 8px 16px; background: var(--surface); border-bottom: 1px solid var(--border); display: flex; gap: 10px; align-items: center; }
+#message.error::before { content: "⚠"; color: var(--critical); font-size: 16px; }
+
+.layout { display: grid; grid-template-columns: 306px minmax(0, 1fr); align-items: start; }
+aside { padding: 12px 4px 24px 16px; }
+main { padding: 12px 16px 24px; }
+@media (max-width: 860px) { .layout { grid-template-columns: minmax(0, 1fr); } aside { padding-right: 16px; } header { position: static; } }
+
+fieldset, .card, .tile { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
+fieldset { margin: 0 0 12px; padding: 4px 12px 12px; min-width: 0; }
+legend { font-weight: 600; padding: 0 4px; margin-left: -4px; }
+.field { display: grid; grid-template-columns: minmax(0, 1fr) 92px; gap: 8px; align-items: center; margin-top: 6px; }
+.field input, .field select { width: 100%; padding: 4px 6px; }
+.field.wide { grid-template-columns: minmax(0, 1fr) 138px; }
+.field input.bad { border-color: var(--critical); }
+.check { display: flex; gap: 8px; margin-top: 8px; align-items: flex-start; }
+.note { color: var(--ink-2); font-size: 12px; margin: 8px 0 0; }
+fieldset > button { margin-top: 10px; width: 100%; }
+fieldset hr { border: 0; border-top: 1px solid var(--grid); margin: 12px 0 4px; }
+#log { margin: 8px 0 0; padding: 0; list-style: none; font-size: 12px; color: var(--ink-2); max-height: 160px; overflow: auto; }
+
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 12px; margin-bottom: 12px; }
+.tile { padding: 10px 12px; }
+.tile .label { color: var(--ink-2); font-size: 12px; }
+.tile .value { font-size: 22px; font-weight: 600; }
+.charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr)); gap: 12px; }
+.card { padding: 12px; margin: 0; min-width: 0; }
+.card.stale .plot { opacity: .5; }
+.card header { all: unset; display: flex; align-items: baseline; gap: 8px; }
+.card h2 { font-size: 14px; margin: 0; flex: 1; }
+.card p { margin: 0 0 4px; color: var(--ink-2); font-size: 12px; }
+.keys { display: flex; flex-wrap: wrap; gap: 2px 14px; color: var(--ink-2); font-size: 12px; min-height: 18px; }
+.keys span { display: inline-flex; align-items: center; gap: 6px; }
+svg { display: block; width: 100%; overflow: visible; }
+svg text { fill: var(--ink-2); font-size: 11px; font-variant-numeric: tabular-nums; }
+.table { max-height: 212px; overflow: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 12px; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 3px 8px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+th { position: sticky; top: 0; background: var(--surface); color: var(--ink-2); font-weight: 500; }
+#tip { position: fixed; z-index: 10; pointer-events: none; background: var(--surface); border: 1px solid var(--axis);
+       border-radius: 8px; padding: 6px 10px; font-size: 12px; box-shadow: 0 2px 10px rgba(0,0,0,.15); max-width: 260px; }
+#tip .head { color: var(--ink-2); }
+#tip b { margin-right: 6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>gensim</h1>
+  <button class="primary" id="run">Run</button>
+  <button id="step">Step</button>
+  <button id="restart">Restart</button>
+  <label>Speed
+    <select id="speed">
+      <option value="1">1 generation/s</option>
+      <option value="10">10 generations/s</option>
+      <option value="100">100 generations/s</option>
+      <option value="0" selected>As fast as possible</option>
+    </select></label>
+  <label>Stop at <input type="number" id="stop" min="1" max="1000000" value="2000"></label>
+  <span class="spacer"></span>
+  <label>Example <select id="preset"></select></label>
+  <button id="save-csv">Save results</button>
+  <button id="save-settings">Save settings</button>
+  <button id="load-settings">Load settings</button>
+  <input type="file" id="file" accept=".json,application/json" hidden>
+</header>
+<div id="message" role="status" hidden></div>
+
+<div class="layout">
+<aside>
+  <fieldset><legend>Population</legend>
+    <div class="field"><label for="N">Individuals</label><input type="number" id="N"></div>
+    <div class="field wide"><label for="mating">Mating</label><select id="mating">
+      <option value="random">Random</option><option value="sexual">Two sexes</option>
+      <option value="monogamous">Monogamous</option><option value="selfing">Partial selfing</option>
+      <option value="clonal">Clonal</option></select></div>
+    <div class="field" data-if="mating=selfing"><label for="selfing_rate">Selfing rate</label><input type="number" id="selfing_rate"></div>
+    <div class="field" data-if="demes>1"><label for="migration">Migration rate</label><input type="number" id="migration"></div>
+  </fieldset>
+  <fieldset><legend>Mutation and selection</legend>
+    <div class="field"><label for="mu">Mutation rate per site</label><input type="number" id="mu"></div>
+    <div class="field"><label for="crossovers">Crossovers per genome</label><input type="number" id="crossovers"></div>
+    <div class="field"><label for="frac_deleterious">Share harmful (0–1)</label><input type="number" id="frac_deleterious"></div>
+    <div class="field" data-if="frac_deleterious>0"><label for="mean_deleterious">Mean harm, |s|</label><input type="number" id="mean_deleterious"></div>
+    <div class="field"><label for="frac_beneficial">Share beneficial (0–1)</label><input type="number" id="frac_beneficial"></div>
+    <div class="field" data-if="frac_beneficial>0"><label for="mean_beneficial">Mean benefit, s</label><input type="number" id="mean_beneficial"></div>
+    <div class="field"><label for="dominance">Dominance, h</label><input type="number" id="dominance"></div>
+    <div class="field wide"><label for="fitness">Across sites</label><select id="fitness">
+      <option value="multiplicative">Multiplicative</option><option value="additive">Additive</option></select></div>
+    <p class="note">Everything above can be changed while the simulation runs.</p>
+  </fieldset>
+  <fieldset><legend>Events</legend>
+    <div class="field"><label for="sweep-s">Selection coefficient, s</label><input type="number" id="sweep-s" min="-1" max="1" step="any" value="0.1"></div>
+    <div class="field"><label for="sweep-h">Dominance, h</label><input type="number" id="sweep-h" min="0" max="1" step="any" value="0.5"></div>
+    <div class="field"><label for="sweep-copies">Starting copies</label><input type="number" id="sweep-copies" min="1" max="20000" value="1"></div>
+    <label class="check"><input type="checkbox" id="sweep-again" checked> Introduce it again whenever it is lost</label>
+    <button id="sweep">Introduce a mutation</button>
+    <hr>
+    <div class="field"><label for="bn-size">Reduced size</label><input type="number" id="bn-size" min="2" max="10000" value="10"></div>
+    <div class="field"><label for="bn-duration">Generations</label><input type="number" id="bn-duration" min="1" max="1000000" value="20"></div>
+    <button id="bottleneck">Start a bottleneck</button>
+    <hr>
+    <div class="field"><label for="gr-rate">Growth rate</label><input type="number" id="gr-rate" min="0.0001" max="1" step="any" value="0.02"></div>
+    <div class="field"><label for="gr-max">Grow to</label><input type="number" id="gr-max" min="2" max="10000" value="1000"></div>
+    <button id="growth">Start growing</button>
+    <ul id="log"></ul>
+  </fieldset>
+  <fieldset><legend>Starting conditions</legend>
+    <div class="field"><label for="sites">Sites in the genome</label><input type="number" id="sites"></div>
+    <div class="field"><label for="demes">Subpopulations</label><input type="number" id="demes"></div>
+    <div class="field"><label for="init_sites">Sites variable at start</label><input type="number" id="init_sites"></div>
+    <div class="field" data-if="init_sites>0"><label for="init_freq">Starting frequency</label><input type="number" id="init_freq"></div>
+    <div class="field"><label for="replicates">Replicates</label><input type="number" id="replicates"></div>
+    <div class="field"><label for="seed">Random seed</label><input type="number" id="seed"></div>
+    <button id="new-seed">Restart with a new seed</button>
+    <p class="note">Changes here take effect on restart.</p>
+  </fieldset>
+</aside>
+<main>
+  <div class="tiles" id="tiles"></div>
+  <div class="charts" id="charts"></div>
+</main>
+</div>
+<div id="tip" hidden></div>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+
+// ── Settings shown in the form ──────────────────────────────────────────────
+const DEFAULTS = { sites: 1000, replicates: 5, demes: 1, seed: 1, init_sites: 0, init_freq: 0.5,
+  N: 200, mu: 1e-5, crossovers: 1, frac_deleterious: 0, mean_deleterious: 0.02, frac_beneficial: 0,
+  mean_beneficial: 0.02, dominance: 0.5, selfing_rate: 0.5, migration: 0.01,
+  mating: 'random', fitness: 'multiplicative' };
+const RANGE = { sites: [1, 20000], replicates: [1, 50], demes: [1, 10], seed: [0, 1e9], init_sites: [0, 20000], N: [2, 10000],
+  mu: [0, 0.01], crossovers: [0, 50] };                       // others: 0 to 1
+const WHOLE = ['sites', 'replicates', 'demes', 'seed', 'init_sites', 'N'];
+const ON_RESTART = ['sites', 'replicates', 'demes', 'seed', 'init_sites', 'init_freq'];
+
+const PRESETS = [
+  { name: 'Mutation and drift', stop: 2000, settings: { mu: 2e-5, replicates: 10 } },
+  { name: 'Drift only', stop: 400, settings: { N: 50, sites: 200, init_sites: 40, mu: 0, crossovers: 5, replicates: 10 } },
+  { name: 'Selective sweep', stop: 400, settings: { N: 500, init_sites: 150, init_freq: 0.3, mu: 1e-5, crossovers: 0.5, replicates: 6 },
+    events: [{ gen: 50, type: 'sweep', s: 0.1, h: 0.5, copies: 1, reintroduce: true }] },
+  { name: 'Bottleneck', stop: 800, settings: { N: 500, init_sites: 150, init_freq: 0.3, mu: 2e-5, replicates: 5 },
+    events: [{ gen: 200, type: 'bottleneck', size: 10, duration: 20 }] },
+  { name: 'Islands with migration', stop: 1000, settings: { N: 400, demes: 4, migration: 0.005, init_sites: 50, mu: 2e-5, replicates: 10 } },
+  { name: 'Inbreeding by selfing', stop: 1000, settings: { N: 300, mating: 'selfing', selfing_rate: 0.8, init_sites: 50, mu: 2e-5 } },
+  { name: 'Harmful mutations', stop: 1000, settings: { N: 200, mu: 1e-4, frac_deleterious: 0.9, mean_deleterious: 0.05, dominance: 0.3, crossovers: 3 } },
+];
+
+// ── State ───────────────────────────────────────────────────────────────────
+let sim = null;          // {id, initial, samples, lines, state, ld, gen}
+let plan = [];           // events that come with an example or settings file
+let running = 0;         // id of the active loop, 0 when paused
+let runs = 0;
+
+// ── Server ──────────────────────────────────────────────────────────────────
+let queue = Promise.resolve();
+function call(path, body) {                        // one request at a time
+  const result = queue.then(async () => {
+    let reply;
+    try {
+      reply = await fetch('/api/' + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body()) });
+    } catch (e) {
+      throw new Error('Cannot reach gensim. Is it still running in the terminal?');
+    }
+    const json = await reply.json().catch(() => ({ error: 'Unexpected reply from gensim' }));
+    if (!reply.ok) throw new Error(json.error);
+    return json;
+  });
+  queue = result.catch(() => {});
+  return result;
+}
+
+function message(text, error) {
+  $('message').hidden = !text;
+  $('message').textContent = text || '';
+  $('message').className = error ? 'error' : '';
+}
+const LABELS = {};
+document.querySelectorAll('aside label[for]').forEach(l => LABELS[l.htmlFor] = l.textContent);
+function fail(e) {                                 // server messages start with the setting's name
+  const key = e.message.split(' ')[0];
+  if (key in DEFAULTS) $(key).classList.add('bad');
+  message(key in DEFAULTS ? e.message.replace(key, '“' + LABELS[key] + '”') : e.message, true);
+}
+
+function readForm() {
+  const s = {};
+  for (const key in DEFAULTS) {
+    const el = $(key);
+    s[key] = el.tagName === 'SELECT' ? el.value : el.value === '' ? null : Number(el.value);
+    if (s[key] === null) throw new Error(key + ' must be a number');
+  }
+  return s;
+}
+function writeForm(s) {
+  for (const key in DEFAULTS) if (document.activeElement !== $(key) || !running) $(key).value = s[key];
+  showFields();
+}
+function showFields() {
+  document.querySelectorAll('[data-if]').forEach(el => {
+    const [, key, op, value] = el.dataset.if.match(/(\w+)([=>])(.*)/);
+    el.hidden = op === '=' ? $(key).value !== value : !(Number($(key).value) > Number(value));
+  });
+}
+function clearErrors() {
+  document.querySelectorAll('.bad').forEach(el => el.classList.remove('bad'));
+  message('');
+}
+
+let creating = Promise.resolve();
+function create() { return creating = replaceSimulation(); }
+async function replaceSimulation() {
+  clearErrors();
+  const keep = running;
+  pause();
+  try {
+    const settings = readForm();
+    const r = await call('create', () => ({ settings, events: plan, replaces: sim ? sim.id : null }));
+    sim = { id: r.id, initial: settings, samples: [], lines: new Map(), every: 1, ld: [] };
+    addSamples([r.sample]);
+    setState(r.state);
+    fetchLD();
+    if (keep) run();
+  } catch (e) { fail(e); }
+}
+
+function setState(state) {
+  sim.state = state;
+  sim.gen = state.generation;
+  render();
+}
+
+function addSamples(samples) {
+  for (const s of samples) {
+    sim.samples.push(s);
+    for (const a of s.alleles) {
+      if (!sim.lines.has(a.k)) sim.lines.set(a.k, { site: a.site, s: a.s, points: [] });
+      sim.lines.get(a.k).points.push([s.g, a.f]);
+    }
+    delete s.alleles;
+  }
+  // Keep the number of points manageable: drop every other one when needed.
+  while (sim.samples.length > 600) {
+    sim.every *= 2;
+    sim.samples = sim.samples.filter(s => s.g % sim.every === 0);
+    for (const line of sim.lines.values())
+      line.points = line.points.filter((p, i, a) => p[0] % sim.every === 0 || i === 0 || i === a.length - 1);
+  }
+  if (sim.lines.size > 1500)                       // forget the oldest short-lived alleles
+    for (const [k, line] of sim.lines) {
+      if (sim.lines.size <= 1000) break;
+      if (line.points.length < 10) sim.lines.delete(k);
+    }
+}
+
+async function advance(generations, budget, every) {
+  const s = sim;
+  const r = await call('advance', () => ({ id: s.id, generations, every: every || s.every, budget_ms: budget }));
+  if (s !== sim) return;
+  addSamples(r.samples);
+  setState(r.state);
+  if (r.state.extinct.every(x => x)) {
+    pause();
+    message('The population died out: no individual could reproduce.');
+  }
+}
+
+function stopAt() { return Math.max(1, Math.floor(Number($('stop').value)) || 1); }
+
+async function run() {
+  await creating;
+  if (!sim || running) return;
+  if (sim.gen >= stopAt()) { message('The simulation has reached the generation set under “Stop at”. Increase it to continue.'); return; }
+  message('');
+  if (sim.gen === 0 && Number($('speed').value) === 0)   // no need to sample what will be dropped
+    while (stopAt() / sim.every > 600 && sim.every < 8) sim.every *= 2;
+  const me = running = ++runs;
+  $('run').textContent = 'Pause';
+  let nextLD = 0;                                  // at most a tenth of the time goes into LD
+  try {
+    while (running === me) {
+      const start = performance.now(), speed = Number($('speed').value), left = stopAt() - sim.gen;
+      if (left <= 0) break;
+      const perTick = speed === 0 ? 1e5 : Math.max(1, speed / 10);
+      await advance(Math.min(left, perTick), 80);
+      if (running === me && performance.now() > nextLD) {
+        const t = performance.now();
+        await fetchLD();
+        nextLD = performance.now() + Math.max(1000, 10 * (performance.now() - t));
+      }
+      const wait = (speed === 0 ? 0 : perTick / speed * 1000) - (performance.now() - start);
+      await new Promise(done => setTimeout(done, Math.max(wait, 5)));
+    }
+  } catch (e) { if (running === me) fail(e); }
+  if (running === me) { pause(); fetchLD(); }
+}
+function pause() {
+  running = 0;
+  $('run').textContent = 'Run';
+}
+async function fetchLD() {
+  const s = sim;
+  try {
+    const r = await call('ld', () => ({ id: s.id }));
+    if (s === sim) { s.ld = r.ld; render(); }
+  } catch (e) { /* the next request reports any problem */ }
+}
+async function sendEvent(event) {
+  clearErrors();
+  await creating;
+  if (!sim) return;
+  try {
+    const s = sim, r = await call('event', () => ({ id: s.id, event }));
+    if (s === sim) setState(r.state);
+  } catch (e) { fail(e); }
+}
+
+// ── Numbers ─────────────────────────────────────────────────────────────────
+function fmt(x) {
+  if (x === null || x === undefined || Number.isNaN(x)) return '–';
+  if (x === 0) return '0';
+  const a = Math.abs(x);
+  if (Number.isInteger(x)) return x.toLocaleString('en');
+  if (a < 1e-4) return x.toExponential(1).replace('e-', '×10⁻').replace(/⁻(\d+)/, (_, d) => '⁻' + [...d].map(c => '⁰¹²³⁴⁵⁶⁷⁸⁹'[c]).join(''));
+  return String(Number(x.toPrecision(a >= 1 ? 4 : 3)));
+}
+function stats(values) {
+  const v = values ? values.filter(x => x !== null) : [];
+  if (!v.length) return null;
+  return { mean: v.reduce((a, b) => a + b, 0) / v.length, min: Math.min(...v), max: Math.max(...v) };
+}
+function niceTicks(lo, hi, n) {
+  const raw = (hi - lo) / n, mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 5, 10].map(m => m * mag).find(s => s >= raw * 0.999);
+  const out = [];
+  for (let k = Math.ceil(lo / step - 1e-9); k * step <= hi + step * 1e-6; ++k) out.push(Number((k * step).toPrecision(12)));
+  return out;
+}
+
+// ── Chart drawing ───────────────────────────────────────────────────────────
+const SVG = 'http://www.w3.org/2000/svg';
+function add(parent, name, attrs, text) {
+  const e = document.createElementNS(SVG, name);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text !== undefined) e.textContent = text;
+  parent.append(e);
+  return e;
+}
+const H = 212, M = { l: 50, r: 12, t: 8, b: 34 };
+const NAMES = { sweep: 'mutation introduced', bottleneck: 'bottleneck', growth: 'growth starts', set: 'settings changed' };
+
+// Each card has: title, text, draw(plot) → {keys, hover}, table() → {head, rows}, and shown().
+class Card {
+  constructor(spec) {
+    Object.assign(this, spec);
+    this.node = document.createElement('figure');
+    this.node.className = 'card';
+    this.node.innerHTML = '<header><h2></h2><button class="plain">Table</button></header><p></p><div class="keys"></div><div class="plot"></div><div class="table" hidden></div>';
+    [this.title_, this.text_, this.keys_, this.plot_, this.table_] = ['h2', 'p', '.keys', '.plot', '.table'].map(q => this.node.querySelector(q));
+    this.title_.textContent = this.title;
+    this.text_.textContent = this.text;
+    this.button = this.node.querySelector('button');
+    this.button.setAttribute('aria-label', 'Show ' + this.title + ' as a table');
+    this.button.onclick = () => {
+      this.tabular = !this.tabular;
+      this.button.textContent = this.tabular ? 'Chart' : 'Table';
+      this.plot_.hidden = this.tabular;
+      this.table_.hidden = !this.tabular;
+      this.update();
+    };
+    this.svg = add(this.plot_, 'svg', { height: H, tabindex: 0, role: 'img' });
+    this.svg.addEventListener('pointermove', e => {
+      const box = this.svg.getBoundingClientRect();
+      this.at = { x: e.clientX - box.left, y: e.clientY - box.top };
+      this.hover();
+    });
+    for (const type of ['pointerleave', 'blur']) this.svg.addEventListener(type, () => { this.at = null; this.hover(); });
+    this.svg.addEventListener('keydown', e => {
+      const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+      if (!d) return;
+      e.preventDefault();
+      const xs = this.stops || [];
+      if (!xs.length) return;
+      let i = this.at ? nearest(xs, this.at.x) + d : xs.length - 1;
+      i = Math.max(0, Math.min(xs.length - 1, i));
+      this.at = { x: xs[i], y: H / 2 };
+      this.hover();
+    });
+    $('charts').append(this.node);
+  }
+  update() {
+    this.node.hidden = !this.shown();
+    if (this.node.hidden) return;
+    if (this.tabular) return this.fillTable();
+    this.width = this.plot_.clientWidth;
+    if (!this.width) return;
+    this.svg.replaceChildren();
+    this.svg.setAttribute('viewBox', `0 0 ${this.width} ${H}`);
+    const r = this.draw(this) || {};
+    this.keys_.replaceChildren(...(r.keys || []).map(key));
+    const theory = (r.keys || []).some(k => k[1] === 'expected');
+    this.text_.textContent = this.text + (theory && this.expectation ? ' Expected: ' + this.expectation : '');
+    this.svg.setAttribute('aria-label', this.title + '. ' + (r.summary || ''));
+    this.stops = r.stops;
+    this.onHover = r.hover;
+    this.overlay = add(this.svg, 'g', {});
+    if (this.at) this.hover();
+  }
+  hover() {
+    this.overlay?.replaceChildren();
+    const rows = this.at && this.onHover && this.onHover(this.at, this.overlay);
+    const tip = $('tip');
+    if (!rows) { if (tip.owner === this) tip.hidden = true; return; }
+    tip.owner = this;
+    tip.replaceChildren(...rows.map((row, i) => {
+      const d = document.createElement('div');
+      if (i === 0) { d.className = 'head'; d.textContent = row; return d; }
+      const b = document.createElement('b');
+      b.textContent = row[0];
+      d.append(b, row[1]);
+      return d;
+    }));
+    tip.hidden = false;
+    const box = this.svg.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight;
+    let x = box.left + rows.x + 14, y = box.top + Math.min(this.at.y, H - 40) - h / 2;
+    if (x + w > innerWidth - 8) x = box.left + rows.x - w - 14;
+    tip.style.left = Math.max(8, x) + 'px';
+    tip.style.top = Math.max(8, Math.min(innerHeight - h - 8, y)) + 'px';
+  }
+  fillTable() {
+    this.keys_.replaceChildren();
+    const t = document.createElement('table'), { head, rows } = this.table();
+    const line = (cells, tag) => {
+      const tr = document.createElement('tr');
+      for (const c of cells) { const td = document.createElement(tag); td.textContent = typeof c === 'string' ? c : fmt(c); tr.append(td); }
+      return tr;
+    };
+    t.append(line(head, 'th'), ...rows.map(r => line(r, 'td')));
+    const top = this.table_.scrollTop;
+    this.table_.replaceChildren(t);
+    this.table_.scrollTop = top;
+  }
+  /// Axes; returns the scales.
+  axes(x0, x1, y0, y1, xTitle, xFormat = fmt) {
+    const W = this.width, x = v => M.l + (v - x0) / (x1 - x0) * (W - M.l - M.r), y = v => H - M.b - (v - y0) / (y1 - y0) * (H - M.t - M.b);
+    for (const t of niceTicks(y0, y1, 4)) {
+      add(this.svg, 'line', { x1: M.l, x2: W - M.r, y1: y(t), y2: y(t), stroke: 'var(--grid)' });
+      add(this.svg, 'text', { x: M.l - 8, y: y(t) + 4, 'text-anchor': 'end' }, fmt(t));
+    }
+    add(this.svg, 'line', { x1: M.l, x2: W - M.r, y1: H - M.b, y2: H - M.b, stroke: 'var(--axis)' });
+    for (const t of niceTicks(x0, x1, Math.max(2, Math.floor(W / 110))))
+      add(this.svg, 'text', { x: x(t), y: H - M.b + 15, 'text-anchor': 'middle' }, xFormat(t));
+    add(this.svg, 'text', { x: (M.l + W - M.r) / 2, y: H - 4, 'text-anchor': 'middle' }, xTitle);
+    return { x, y };
+  }
+  path(points, attrs) {            // points: [x, y] or null for a gap
+    let d = '', pen = false;
+    for (const p of points) {
+      if (!p) { pen = false; continue; }
+      d += (pen ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1);
+      pen = true;
+    }
+    if (d) add(this.svg, 'path', { d, fill: 'none', 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round', ...attrs });
+  }
+  events(x) {
+    for (const e of sim.state.log)
+      add(this.svg, 'line', { x1: x(e.gen), x2: x(e.gen), y1: M.t, y2: H - M.b, stroke: 'var(--axis)' });
+  }
+}
+function key([label, kind, color]) {
+  const s = document.createElement('span'), svg = add(s, 'svg', { width: 18, height: 10 });
+  svg.style.width = '18px';
+  if (kind === 'bar') add(svg, 'rect', { x: 4, y: 0, width: 10, height: 10, rx: 2, fill: color });
+  else add(svg, 'line', { x1: 1, x2: 17, y1: 5, y2: 5, stroke: color, ...STYLE[kind] });
+  s.append(label);
+  return s;
+}
+const STYLE = { mean: { 'stroke-width': 2 }, one: { 'stroke-width': 1, 'stroke-opacity': 0.45 }, expected: { 'stroke-width': 1.5, 'stroke-dasharray': '6 4' } };
+function nearest(xs, x) {
+  let best = 0;
+  for (let i = 1; i < xs.length; ++i) if (Math.abs(xs[i] - x) < Math.abs(xs[best] - x)) best = i;
+  return best;
+}
+function eventRows(x, px) {
+  return sim.state.log.filter(e => Math.abs(x(e.gen) - px) < 5).map(e => ['Event', NAMES[e.type] + ', generation ' + e.gen]);
+}
+
+/// A statistic over time: every replicate thin, their mean bold, theory dashed.
+function timeCard({ title, text, expectation, field, expected, constant, floor, ceiling, shown = () => true, single = false }) {
+  const expect = s => expected && s[expected] !== undefined ? s[expected] : constant ? sim.state.theory[constant] : undefined;
+  const values = s => single ? [s[field]] : s[field] || [];
+  return new Card({
+    title, text, expectation, shown,
+    draw(c) {
+      const S = sim.samples, hasTheory = S.some(s => expect(s) !== undefined);
+      const reps = single ? 1 : sim.state.extinct.length;
+      let lo = floor ?? Infinity, hi = -Infinity;
+      for (const s of S) for (const v of [...values(s), expect(s)]) if (v !== null && v !== undefined) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+      if (!(hi > -Infinity)) { lo = 0; hi = 1; }
+      if (floor === undefined && hi - lo < 1e-9) { lo -= 0.05; hi += 0.05; }
+      if (hi <= lo) hi = lo + (field === 'pi' ? 1e-3 : 1);
+      if (ceiling !== undefined) hi = ceiling; else hi += (hi - lo) * 0.06;
+      if (floor === undefined) lo -= (hi - lo) * 0.06;
+      const last = S[S.length - 1];
+      const { x, y } = c.axes(0, Math.max(last.g, 10), lo, hi, 'Generation');
+      c.events(x);
+      const at = (s, v) => v === null || v === undefined ? null : [x(s.g), y(v)];
+      if (reps > 1) for (let r = 0; r < reps; ++r) c.path(S.map(s => at(s, values(s)[r])), { stroke: 'var(--s1)', ...STYLE.one });
+      const means = S.map(s => stats(values(s)));
+      c.path(S.map((s, i) => at(s, means[i]?.mean)), { stroke: 'var(--s1)' });
+      if (hasTheory) c.path(S.map(s => at(s, expect(s))), { stroke: 'var(--ink-2)', ...STYLE.expected });
+      const keys = [];
+      if (reps > 1) keys.push(['Mean', 'mean', 'var(--s1)'], ['Each replicate', 'one', 'var(--s1)']);
+      if (hasTheory) { if (reps === 1) keys.push(['Simulated', 'mean', 'var(--s1)']); keys.push(['Expected' + (constant ? ' ' + fmt(expect(last)) : ''), 'expected', 'var(--ink-2)']); }
+      const stops = S.map(s => x(s.g));
+      return {
+        keys, stops, summary: `Latest: ${fmt(means[means.length - 1]?.mean)} at generation ${last.g}.`,
+        hover(p, layer) {
+          const i = nearest(stops, p.x), s = S[i], m = means[i];
+          add(layer, 'line', { x1: stops[i], x2: stops[i], y1: M.t, y2: H - M.b, stroke: 'var(--ink-2)' });
+          if (m) add(layer, 'circle', { cx: stops[i], cy: y(m.mean), r: 4, fill: 'var(--s1)', stroke: 'var(--surface)', 'stroke-width': 2 });
+          const rows = ['Generation ' + s.g.toLocaleString('en'), [fmt(m?.mean), reps > 1 ? 'mean' : title.toLowerCase()]];
+          if (reps > 1 && m) rows.push([fmt(m.min) + ' to ' + fmt(m.max), 'replicates']);
+          if (expect(s) !== undefined) rows.push([fmt(expect(s)), 'expected']);
+          rows.push(...eventRows(x, stops[i]));
+          rows.x = stops[i];
+          return rows;
+        },
+      };
+    },
+    table() {
+      return { head: single ? ['Generation', title] : ['Generation', 'Mean', 'Lowest', 'Highest', 'Expected'],
+        rows: sim.samples.slice().reverse().map(s => { const m = stats(values(s)); return single ? [s.g, s[field]] : [s.g, m?.mean, m?.min, m?.max, expect(s)]; }) };
+    },
+  });
+}
+
+const KINDS = [['Neutral', 'var(--s1)'], ['Harmful', 'var(--s2)'], ['Beneficial', 'var(--s3)']];
+const kindOf = s => s < 0 ? 1 : s > 0 ? 2 : 0;
+
+const cards = [
+  new Card({
+    title: 'Allele frequencies', text: 'Mutations in the first replicate, from when they first reach 5%.', shown: () => true,
+    draw(c) {
+      const last = sim.gen, { x, y } = c.axes(0, Math.max(last, 10), 0, 1, 'Generation');
+      c.events(x);
+      const seen = new Set(), all = [...sim.lines.values()];
+      for (const k of [0, 1, 2]) {
+        const lines = all.filter(l => kindOf(l.s) === k);
+        if (lines.length) seen.add(k);
+        // One path for all lines of a colour, with gaps between them.
+        c.path(lines.flatMap(l => [null, ...l.points.map(p => [x(p[0]), y(p[1])])]), { stroke: KINDS[k][1], 'stroke-width': k === 2 ? 2 : 1, 'stroke-opacity': k === 2 ? 1 : 0.6 });
+      }
+      return {
+        keys: seen.size > 1 || !seen.has(0) ? [...seen].map(k => [KINDS[k][0], 'mean', KINDS[k][1]]) : [],
+        summary: all.length + ' mutations shown.', stops: sim.samples.map(s => x(s.g)),
+        hover(p, layer) {
+          let best = null, d = 30 * 30;
+          for (const l of all) for (const q of l.points) {
+            const e = (x(q[0]) - p.x) ** 2 + (y(q[1]) - p.y) ** 2;
+            if (e < d) { d = e; best = [l, q]; }
+          }
+          if (!best) return null;
+          const [l, q] = best, px = x(q[0]);
+          add(layer, 'path', { d: 'M' + l.points.map(r => x(r[0]).toFixed(1) + ' ' + y(r[1]).toFixed(1)).join('L'), fill: 'none', stroke: 'var(--ink)', 'stroke-width': 2 });
+          add(layer, 'circle', { cx: px, cy: y(q[1]), r: 4, fill: KINDS[kindOf(l.s)][1], stroke: 'var(--surface)', 'stroke-width': 2 });
+          const rows = ['Generation ' + q[0].toLocaleString('en'), [fmt(q[1]), 'frequency'], [String(l.site), 'site'], [fmt(l.s), 'selection coefficient s']];
+          rows.x = px;
+          return rows;
+        },
+      };
+    },
+    table: () => ({ head: ['Site', 's', 'First shown', 'Last shown', 'Last frequency'],
+      rows: [...sim.lines.values()].reverse().map(l => { const p = l.points, e = p[p.length - 1]; return [String(l.site), l.s, p[0][0], e[0], e[1]]; }) }),
+  }),
+  timeCard({ title: 'Introduced mutation', text: 'Its frequency in each replicate.', expectation: 'selection without drift, for the first replicate.',
+    field: 'track', expected: 'track_theory', floor: 0, ceiling: 1, shown: () => !!sim.state.sweep && sim.samples.some(s => s.track) }),
+  timeCard({ title: 'Genetic diversity (π)', text: 'Chance that two gene copies differ at a site.', expectation: 'if all mutations were neutral.', field: 'pi', expected: 'pi_theory', floor: 0 }),
+  timeCard({ title: 'Mean fitness', text: 'Relative to an individual without mutations.', field: 'w' }),
+  timeCard({ title: 'Differentiation (Fst)', text: 'Between subpopulations.', expectation: 'long-term value for neutral mutations.', field: 'fst', constant: 'fst', shown: () => sim.state.settings.demes > 1 }),
+  timeCard({ title: 'Inbreeding (Fis)', text: 'Shortage of heterozygotes compared with random mating.', field: 'fis', constant: 'fis' }),
+  new Card({
+    title: 'Frequency spectrum', text: 'Mutations at each frequency, mean per replicate.', expectation: 'long-term, if all were neutral.', shown: () => true,
+    draw(c) {
+      const v = sim.state.sfs, t = sim.state.theory.sfs, n = v.length, hi = Math.max(...v, ...(t || []), 1) * 1.06;
+      const { x, y } = c.axes(0, 100, 0, hi, 'Frequency (%)'), slot = x(100 / n) - x(0), w = Math.min(24, slot - 2);
+      const mid = v.map((_, i) => x((i + 0.5) * 100 / n));
+      v.forEach((k, i) => {
+        const h = y(0) - y(k), r = Math.min(4, h, w / 2), a = mid[i] - w / 2, b = a + w;
+        if (h > 0) add(c.svg, 'path', { fill: 'var(--s1)', d: `M${a} ${y(0)}V${y(k) + r}Q${a} ${y(k)} ${a + r} ${y(k)}H${b - r}Q${b} ${y(k)} ${b} ${y(k) + r}V${y(0)}Z` });
+      });
+      if (t) c.path(t.map((k, i) => [mid[i], y(k)]), { stroke: 'var(--ink-2)', ...STYLE.expected });
+      return {
+        keys: t ? [['Simulated', 'bar', 'var(--s1)'], ['Expected', 'expected', 'var(--ink-2)']] : [], stops: mid,
+        hover(p, layer) {
+          const i = nearest(mid, p.x);
+          add(layer, 'rect', { x: mid[i] - slot / 2, y: M.t, width: slot, height: H - M.t - M.b, fill: 'var(--hover)' });
+          const rows = [`Frequency ${i * 100 / n}–${(i + 1) * 100 / n}%`, [fmt(v[i]), 'mutations']];
+          if (t) rows.push([fmt(t[i]), 'expected']);
+          rows.x = mid[i];
+          return rows;
+        },
+      };
+    },
+    table: () => ({ head: ['Frequency', 'Mutations', 'Expected'],
+      rows: sim.state.sfs.map((v, i, a) => [`${i * 100 / a.length}–${(i + 1) * 100 / a.length}%`, v, sim.state.theory.sfs?.[i]]) }),
+  }),
+  new Card({
+    title: 'Linkage disequilibrium', text: 'Correlation (r²) between pairs of variable sites by distance, first replicate.', shown: () => sim.state.settings.sites > 1,
+    draw(c) {
+      const P = sim.ld.filter(p => p[2] > 0), { x, y } = c.axes(0, sim.state.settings.sites, 0, Math.max(...P.map(p => p[1]), 0.05) * 1.06, 'Distance (sites)');
+      if (!P.length) { add(c.svg, 'text', { x: c.width / 2, y: H / 2, 'text-anchor': 'middle' }, 'Fewer than two variable sites'); return {}; }
+      c.path(P.map(p => [x(p[0]), y(p[1])]), { stroke: 'var(--s1)' });
+      const stops = P.map(p => x(p[0]));
+      return {
+        stops,
+        hover(q, layer) {
+          const i = nearest(stops, q.x), p = P[i];
+          add(layer, 'line', { x1: stops[i], x2: stops[i], y1: M.t, y2: H - M.b, stroke: 'var(--ink-2)' });
+          add(layer, 'circle', { cx: stops[i], cy: y(p[1]), r: 4, fill: 'var(--s1)', stroke: 'var(--surface)', 'stroke-width': 2 });
+          const rows = ['Up to ' + p[0] + ' sites apart', [fmt(p[1]), 'mean r²'], [fmt(p[2]), 'pairs of sites']];
+          rows.x = stops[i];
+          return rows;
+        },
+      };
+    },
+    table: () => ({ head: ['Distance up to', 'Mean r²', 'Pairs'], rows: sim.ld }),
+  }),
+  timeCard({ title: 'Population size', text: 'Individuals in each replicate.', field: 'n', floor: 0, single: true }),
+];
+
+// ── Page ────────────────────────────────────────────────────────────────────
+let scheduled = false;
+function render() {
+  if (scheduled) return;
+  scheduled = true;
+  requestAnimationFrame(() => { scheduled = false; if (sim?.state) draw(); });
+}
+function tile(label, value) {
+  const d = document.createElement('div'), l = document.createElement('div'), v = document.createElement('div');
+  d.className = 'tile'; l.className = 'label'; v.className = 'value';
+  l.textContent = label; v.textContent = value;
+  d.append(l, v);
+  return d;
+}
+function draw() {
+  const S = sim.state, last = sim.samples[sim.samples.length - 1], R = S.extinct.length;
+  const tiles = [tile('Generation', fmt(S.generation)), tile('Individuals', fmt(last.n)),
+    tile('Diversity (π)', fmt(stats(last.pi)?.mean)), tile('Variable sites', fmt(Math.round(stats(last.seg)?.mean ?? 0))),
+    tile('Mean fitness', fmt(stats(last.w)?.mean))];
+  const dead = S.extinct.filter(x => x).length;
+  if (dead) tiles.push(tile('Replicates extinct', `${dead} of ${R}`));
+  if (S.sweep) {
+    tiles.push(tile('Mutation fixed', `${S.sweep.fixed} of ${R}`), tile('Times lost', `${S.sweep.lost} of ${S.sweep.introductions}`));
+    if (S.theory.fixation !== undefined) tiles.push(tile('Chance to fix', (100 * S.theory.fixation).toFixed(1) + '%'));
+  }
+  $('tiles').replaceChildren(...tiles);
+  for (const c of cards) c.update();
+
+  const item = (e, when) => {
+    const li = document.createElement('li');
+    const what = e.type === 'set' ? Object.entries(e.values).map(([k, v]) => `${LABELS[k]} → ${$(k).tagName === 'SELECT' ? [...$(k).options].find(o => o.value === v)?.text : fmt(v)}`).join(', ')
+      : e.type === 'sweep' ? `new mutation, s = ${fmt(e.s)}` : e.type === 'bottleneck' ? `${fmt(e.size)} individuals for ${fmt(e.duration)} generations` : `growth to ${fmt(e.max)}`;
+    li.textContent = `${when} ${e.gen}: ${what}`;
+    return li;
+  };
+  $('log').replaceChildren(...S.pending.map(e => item(e, 'Planned for generation')), ...S.log.slice().reverse().map(e => item(e, 'Generation')));
+}
+
+function load(settings, events, stop) {
+  plan = events || [];
+  writeForm({ ...DEFAULTS, ...settings });
+  if (stop) $('stop').value = stop;
+  return create();
+}
+function save(name, type, text) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
+for (const key in DEFAULTS) {
+  const el = $(key);
+  if (el.tagName === 'INPUT') {
+    const [min, max] = RANGE[key] || [0, 1];
+    Object.assign(el, { min, max, step: WHOLE.includes(key) ? 1 : 'any' });
+  }
+  el.addEventListener('change', () => {
+    clearErrors();
+    showFields();
+    if (!sim || sim.gen === 0) return create();
+    if (ON_RESTART.includes(key)) return message('Restart the simulation to use the new starting conditions.');
+    const value = el.tagName === 'SELECT' ? el.value : Number(el.value);
+    if (el.value === '') return fail(new Error(key + ' must be a number'));
+    sendEvent({ type: 'set', values: { [key]: value } });
+  });
+}
+PRESETS.forEach((p, i) => $('preset').add(new Option(p.name, i)));
+$('preset').onchange = () => { pause(); const p = PRESETS[$('preset').value]; load(p.settings, p.events, p.stop); };
+$('run').onclick = () => running ? pause() : run();
+$('step').onclick = async () => { pause(); await creating; if (sim) { message(''); advance(1, 1000, 1).catch(fail).then(fetchLD); } };
+$('restart').onclick = create;
+$('new-seed').onclick = () => { $('seed').value = Math.floor(Math.random() * 1e6); create(); };
+$('stop').onchange = () => message('');
+const num = id => $(id).value === '' ? null : Number($(id).value);
+$('sweep').onclick = () => sendEvent({ type: 'sweep', s: num('sweep-s'), h: num('sweep-h'), copies: num('sweep-copies'), reintroduce: $('sweep-again').checked });
+$('bottleneck').onclick = () => sendEvent({ type: 'bottleneck', size: num('bn-size'), duration: num('bn-duration') });
+$('growth').onclick = () => sendEvent({ type: 'growth', rate: num('gr-rate'), max: num('gr-max') });
+
+$('save-settings').onclick = () => {
+  if (!sim) return;
+  const events = [...sim.state.log, ...sim.state.pending];
+  save('gensim-settings.json', 'application/json', JSON.stringify({ settings: sim.initial, events, generations: sim.gen || stopAt(), every: sim.every }, null, 2) + '\n');
+};
+$('save-csv').onclick = () => {
+  if (!sim) return;
+  const rows = ['generation,replicate,individuals,pi,segregating_sites,mean_fitness,fis,fst,tracked_frequency'];
+  for (const s of sim.samples) s.pi.forEach((_, r) => rows.push([s.g, r + 1, s.n, ...['pi', 'seg', 'w', 'fis', 'fst', 'track'].map(f => s[f]?.[r] ?? '')].join(',')));
+  save('gensim-results.csv', 'text/csv', rows.join('\n') + '\n');
+};
+$('load-settings').onclick = () => $('file').click();
+$('file').onchange = async () => {
+  const file = $('file').files[0];
+  $('file').value = '';
+  if (!file) return;
+  pause();
+  try {
+    const json = JSON.parse(await file.text());
+    if (!json || typeof json.settings !== 'object') throw 0;
+    await load(json.settings, json.events, json.generations);
+  } catch (e) { message('This is not a gensim settings file.', true); }
+};
+new ResizeObserver(render).observe($('charts'));
+load(PRESETS[0].settings, PRESETS[0].events, PRESETS[0].stop);
+</script>
+</body>
+</html>

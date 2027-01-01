@@ -38,6 +38,7 @@ A comprehensive reference for developers extending, integrating, or contributing
 30. [Thread Safety](#30-thread-safety)
 31. [Extending the Library](#31-extending-the-library)
 32. [Troubleshooting & Common Pitfalls](#32-troubleshooting--common-pitfalls)
+33. [The Web App](#33-the-web-app)
 
 ---
 
@@ -141,8 +142,21 @@ All headers are included by **`gensim.hpp`** for single-include convenience.
 | Compiler | Minimum version | Command |
 |----------|----------------|---------|
 | MSVC | 2022 (v19.30+) | `cl /O2 /std:c++20 /EHsc /Iinclude src\main.cpp /Fe:gensim.exe` |
-| GCC | 12+ | `g++ -O3 -std=c++20 -Iinclude -o gensim src/main.cpp` |
-| Clang | 15+ | `clang++ -O3 -std=c++20 -Iinclude -o gensim src/main.cpp` |
+| GCC | 12+ | `g++ -O3 -std=c++20 -Iinclude -pthread -o gensim src/main.cpp` |
+| Clang | 15+ | `clang++ -O3 -std=c++20 -Iinclude -pthread -o gensim src/main.cpp` |
+
+### Tests
+
+```bash
+for t in tests/test_*.cpp; do
+    n=$(basename "$t" .cpp)
+    g++ -O2 -std=c++20 -Iinclude -pthread -o "$n" "$t" && ./"$n" || echo "FAILED: $n"
+done
+```
+
+`tests/test_inheritance.cpp` checks Mendelian transmission, neutral diversity against theory, that selection policies take effect with every mating system, and clonal reproduction versus selfing. `tests/test_demographics.cpp` checks population-size schedules and that genotypes, mutation, sexes and genetic drift are right while the size changes. `tests/test_statistics.cpp` compares the statistics with brute-force calculations and with theory. `tests/test_core.cpp` covers monogamy, extinction, zero rates, mixture DFEs and checkpoints. `tests/test_app.cpp` checks the web app (§33): its statistics against the library, its results against theory, exact repetition of saved runs, and the HTTP server.
+
+ThreadSanitizer reports a race on `signgam` inside `lgamma`, called by `std::poisson_distribution`. It is harmless: nothing reads that variable.
 
 ### VS Code IntelliSense
 
@@ -347,6 +361,7 @@ public:
     size_t num_individuals() const;     // N
     size_t num_sites() const;           // L
     size_t num_haplotypes() const;      // 2N
+    size_t num_offspring_haplotypes() const;  // differs while N is changing
 
     // Element access (front buffer = parents)
     AlleleID  get(size_t hap, SiteIndex pos) const;
@@ -363,11 +378,12 @@ public:
                       SiteIndex begin, SiteIndex end);    // uses memcpy
 
     // Lifecycle
-    void swap_buffers();                                  // O(1) vector::swap
+    void swap_buffers();                                  // O(1) unless N changed
+    void resize_offspring(size_t new_n);                  // set offspring count
     void resize(size_t new_n, size_t new_l);
 
     // Statistics
-    size_t count_segregating_sites() const;
+    size_t count_segregating_sites() const;   // sites with more than one allele
     std::vector<std::pair<AlleleID, size_t>> allele_counts(SiteIndex site) const;
 };
 ```
@@ -401,6 +417,8 @@ public:
     void copy_segment(size_t src, size_t dst, SiteIndex begin, SiteIndex end);
     void clear_offspring_buffer();
     void swap_buffers();        // swap + clear back
+    void resize_offspring(size_t new_n);
+    size_t num_offspring_haplotypes() const;
 
     const std::vector<Variant>& variants() const;   // front buffer
     size_t count_segregating_sites() const;
@@ -437,14 +455,15 @@ DFEs generate the selection coefficient `s` for each new mutation. They are used
 | `GammaDFE` | `GammaDFE{mean_s, shape}` | Gamma(shape, \|mean_s\|/shape); `shape < 1` = leptokurtic |
 | `NormalDFE` | `NormalDFE{mean_s, stddev}` | Normal(mean_s, stddev²) |
 | `UniformDFE` | `UniformDFE{lo, hi}` | Uniform on [lo, hi] |
-| `MixtureDFE` | `MixtureDFE{components}` | Weighted mixture of any DFE types |
+| `MixtureDFE` | `MixtureDFE{components}` | Weighted mixture of any of the above |
 
 All satisfy `DFEConcept`: `d(rng) → double`.
 
 ### Type-erased variant
 
 ```cpp
-using DFEVariant = std::variant<FixedDFE, ExponentialDFE, GammaDFE, NormalDFE, UniformDFE>;
+using DFEVariant = std::variant<FixedDFE, ExponentialDFE, GammaDFE,
+                                NormalDFE, UniformDFE, MixtureDFE>;
 
 // Draw from variant:
 double s = draw_s(dfe_variant, rng);  // dispatched via std::visit
@@ -459,6 +478,7 @@ MixtureDFE dfe{{
     {0.2, NormalDFE{-0.001, 0.0005}},
     {0.1, GammaDFE{-0.05, 0.3}}
 }};
+DFEMutation mut{1e-5, dfe, 0.5};   // usable in any DFE-based mutation policy
 ```
 
 ---
@@ -521,6 +541,8 @@ struct RecombinationMap {
 
 **Signature:** `operator()(const Storage&, Storage&, hap0, hap1, offspring_hap, mt19937_64&) const`
 
+Policies start copying from `hap0`. `Population::recombine()` randomises which parental haplotype is passed first, so that both are transmitted equally often at every site. If you call a policy directly, you must do the same.
+
 ### Example: recombination hotspot
 
 ```cpp
@@ -559,7 +581,7 @@ Fitness policies evaluate the fitness of a single individual from their genotype
 
 **Header:** `selection.hpp`
 
-Selection policies choose a parent index given a vector of fitnesses. They are used by the basic `Simulation` driver (directly) and as a fallback when no mating system is specified.
+Selection policies choose a parent index given a vector of fitnesses. `AdvancedSimulation` passes its selection policy to the mating system, which applies it to the individuals eligible for each parental role. The basic `Simulation` driver always uses fitness-proportionate selection.
 
 | Policy | Fields | Mechanism |
 |--------|--------|-----------|
@@ -570,6 +592,10 @@ Selection policies choose a parent index given a vector of fitnesses. They are u
 | `BoltzmannSelection` | `temperature = 1.0` | P(i) ∝ exp(w(i)/T). Uses log-sum-exp for stability. |
 
 **Signature:** `operator()(const std::vector<Fitness>&, mt19937_64&) const → size_t`
+
+`make_selector(policy, fitnesses)` returns a callable `(rng) → size_t` for repeated draws from one fitness vector. If the policy has `prepare(fitnesses)`, the work that depends only on the fitnesses (sorting, building a distribution) is done once; all built-in policies except `TournamentSelection`, which needs none, provide it.
+
+`FitnessProportionate` throws `ExtinctionError` if no individual has positive fitness. The population is then left as it was before the step, so a program can catch the error and report the extinction.
 
 ---
 
@@ -585,24 +611,32 @@ Mating system policies control how **pairs** of parents are formed. They sit bet
 struct ParentPair {
     size_t parent0;   // contributes haplotype 0 to offspring (maternal)
     size_t parent1;   // contributes haplotype 1 to offspring (paternal)
+    bool   clonal = false;  // copy parent0's genome without meiosis
 };
 ```
 
-When `parent0 == parent1`, the offspring is selfed.
+When `parent0 == parent1`, the offspring is selfed (two independent gametes from one parent), unless `clonal` is set, in which case it is an exact copy of `parent0`.
 
 ### Policies
 
 | Policy | Fields | Description |
 |--------|--------|-------------|
-| `RandomMating` | — | Both parents drawn fitness-weighted independently. Default for Wright–Fisher. |
-| `SexualMating` | — | Requires Male + Female. Parent0 = female, Parent1 = male. Maintains separate per-sex fitness distributions. |
+| `RandomMating` | — | Both parents drawn independently by the selection policy. Default for Wright–Fisher. |
+| `SexualMating` | — | Requires Male + Female (else throws `ExtinctionError`). Parent0 = female, Parent1 = male. Applies the selection policy within each sex. |
 | `SelfingMating` | `selfing_rate = 0.0` | With probability σ, offspring from one parent (p0 == p1). Otherwise two random parents. |
-| `MonogamousMating` | — (stateful) | Each individual mates with at most one partner. Tracks paired set. Call `reset(N)` each generation. |
-| `AssortativeMating` | `trait_index = 0`, `strength = 1.0` | Second parent weighted by exp(−strength·\|z_i − z_first\|). Requires `Individual::traits` to be filled. |
-| `ClonalMating` | — | Asexual reproduction: p0 == p1 always. |
+| `MonogamousMating` | — | Random pairs, renewed every generation (female + male if both sexes are present). Selection picks a parent; its partner is the other. Unpaired individuals do not reproduce. |
+| `AssortativeMating` | `trait_index = 0`, `strength = 1.0` | Second parent chosen with fitnesses multiplied by exp(−strength·\|z_i − z_first\|). Requires `Individual::traits` to be filled. |
+| `ClonalMating` | — | Asexual reproduction: both haplotypes copied intact from one parent, then mutated. |
 | `SexualSelfingMating` | `selfing_rate = 0.0`, `hermaphroditic = true` | Combined sexual + selfing pathway for monoecious species. |
 
-**Signature:** `operator()(const vector<Individual>&, const vector<Fitness>&, mt19937_64&) const → ParentPair`
+**Signatures:**
+- `operator()(const vector<Individual>&, const vector<Fitness>&, const Selection&, mt19937_64&) const → ParentPair`
+- `operator()(const vector<Individual>&, const vector<Fitness>&, mt19937_64&) const → ParentPair` (uses `FitnessProportionate`)
+- `prepare(const vector<Individual>&, const vector<Fitness>&, const Selection&, mt19937_64&) const` → callable `(rng) → ParentPair`
+
+`AdvancedSimulation` calls `prepare()` once per generation and then draws every offspring's parents from the result. It is optional for custom mating systems, but without it the setup is repeated for every offspring, which makes a generation O(N²).
+
+A custom mating system may provide only the second form, but `AdvancedSimulation` then refuses to compile with any selection policy other than `FitnessProportionate`.
 
 ### Utility functions
 
@@ -927,7 +961,10 @@ public:
     void compute_fitness();                          // fills fitness_cache_
     size_t select_parent(mt19937_64& rng) const;     // fitness-proportionate
     void recombine(size_t parent_ind, size_t offspring_hap, mt19937_64& rng);
+    void clone(size_t parent_ind, size_t offspring_ind);  // exact diploid copy
     void mutate(Generation gen, mt19937_64& rng);
+    size_t offspring_size() const;                   // size() unless changed
+    void set_offspring_size(size_t new_N, mt19937_64& rng);
     void advance();                                  // swap_buffers()
     void prepare_offspring_buffer();                 // clears back buffer (sparse only)
 
@@ -1021,8 +1058,8 @@ public:
 **Generation loop (advanced):**
 1. `on_generation_start` hook
 2. `compute_fitness()` → `on_post_fitness`
-3. `on_pre_selection_mut` (mutable hook)
-4. For each offspring: `mating_system_(inds, fit, rng)` → `ParentPair` → `recombine()` each
+3. `on_pre_selection_mut` (mutable hook), then the demographic schedule sets the offspring count
+4. For each offspring: `mating_(inds, fit, selection, rng)` → `ParentPair` → `recombine()` each, or `clone()` if clonal
 5. `on_post_recombination`
 6. `mutate()` → `on_post_mutation`
 7. `advance()` (swap buffers)
@@ -1115,8 +1152,9 @@ Models time-varying population size.
 | Type | Fields | Description |
 |------|--------|-------------|
 | `SizeChangeEvent` | `when`, `new_N` | Instantaneous size change at generation `when` |
-| `ExponentialGrowthEvent` | `when`, `rate`, `base_N` | N(t) = base·exp(rate·(t−when)). `base_N=0` uses current N. |
-| `BottleneckEvent` | `when`, `bottleneck_N`, `duration`, `restore_N` | Reduce to `bottleneck_N` for `duration` gens, then restore |
+| `ExponentialGrowthEvent` | `when`, `rate`, `base_N` | N(t) = base·exp(rate·(t−when)), rounded. `base_N=0` uses the size reached by then. |
+
+`add_bottleneck()` is shorthand for two size changes: to `bottleneck_N` at `when`, and to `restore_N` at `when + duration`.
 
 ### DemographicSchedule
 
@@ -1127,12 +1165,23 @@ public:
     void add_exponential_growth(Generation when, double rate, size_t base_N = 0);
     void add_bottleneck(Generation when, size_t bottleneck_N,
                         Generation duration, size_t restore_N);
-    size_t population_size(Generation gen, size_t current_N) const;
+    size_t size_at(Generation gen, size_t initial_N) const;
     bool empty() const;
 };
 ```
 
-Events are kept sorted by `when`. The `population_size()` method returns at least 1.
+Events are kept sorted by `when`, and each one holds until the next; of two events in the same generation, the one added last wins. Growth is unlimited, so end a growth phase with a size change.
+
+`size_at()` returns the size at `gen` for a population that had `initial_N` individuals before the first event (at least 1). It can be called for any generation in any order; `initial_N` is always the starting size, never the previous result.
+
+### How a size change is applied
+
+`AdvancedSimulation` evaluates the schedule in each step `g`. The current parents, however many there are, produce `size_at(g)` offspring; genotypes are never copied or dropped separately. `pop.size()` changes when the offspring replace the parents, so `on_generation_end(g)` sees the new size.
+
+- **Per-individual records** (sex, deme, position, …) stay with their slots: shrinking keeps a random subset and growing copies random ones. Both sexes are kept when N ≥ 2.
+- **`DemeAssignment` is separate** from the population and is not resized.
+- **Without a schedule**, call `pop.set_offspring_size(n, rng)` from `on_pre_selection_mut`.
+- **Custom storage backends** must satisfy `ResizableOffspringStorage`; otherwise a size change throws `std::logic_error`.
 
 ### Example: bottleneck + recovery
 
@@ -1140,6 +1189,7 @@ Events are kept sorted by `when`. The `population_size()` method returns at leas
 DemographicSchedule sched;
 sched.add_bottleneck(50, /*bottleneck*/20, /*duration*/10, /*restore*/500);
 sched.add_exponential_growth(100, /*rate*/0.05);
+sched.add_size_change(130, 2000);   // stop growing
 
 sim.set_demographics(std::move(sched));
 ```
@@ -1217,6 +1267,8 @@ struct SummaryStats {
 };
 ```
 
+S, π, θ_W, Tajima's D and heterozygosity compare alleles with each other. They are correct at sites with several alleles and at sites where a mutation has replaced the reference. The **SFS** instead counts copies that differ from the *original* reference: once a mutation has fixed at a site, later variation there falls in `sfs[2N]`. In long runs the SFS therefore misses variable sites, unless GC resets fixed neutral mutations. Statistics derived from the SFS (`compute_pi_from_sfs`, `segregating_sites_from_sfs`) share this limit.
+
 ### Functions
 
 | Function | Description |
@@ -1224,7 +1276,8 @@ struct SummaryStats {
 | `compute_sfs_dense(storage)` | Unfolded SFS. sfs[k] = sites with k non-ref copies. |
 | `compute_sfs_sparse(storage)` | Same, for SparseVariants |
 | `fold_sfs(sfs)` | Minor allele frequency spectrum |
-| `compute_pi_from_sfs(sfs)` | Nucleotide diversity from SFS |
+| `compute_pi_dense/sparse(storage)` | Nucleotide diversity: mean differences between two haplotypes |
+| `compute_pi_from_sfs(sfs)` | Same, from the SFS (see the limit above) |
 | `compute_theta_w(S, n)` | Watterson's θ = S / a₁ |
 | `compute_tajimas_d(pi, theta_w, S, n)` | Full Tajima 1989 formula |
 | `site_heterozygosity_dense/sparse(storage, site)` | 1 − Σp² at site |
@@ -1237,6 +1290,9 @@ struct SummaryStats {
 ```cpp
 template <ElementAccessStorage Storage>
 auto compute_sfs(const Storage& s) → vector<size_t>;
+
+template <ElementAccessStorage Storage>
+double compute_pi(const Storage& s);
 
 template <ElementAccessStorage Storage>
 auto compute_summary(const Storage& s) → SummaryStats;
@@ -1262,8 +1318,10 @@ struct LDDecayPoint { size_t distance; double mean_r_sq; size_t n_pairs; };
 | Function | Description |
 |----------|-------------|
 | `compute_ld<S>(storage, i, j)` | D, D′, r² between two sites |
-| `compute_ld_decay<S>(storage, bin_size, start, end, max_pairs)` | Mean r² vs physical distance, binned |
+| `compute_ld_decay<S>(storage, bin_size, start, end, max_pairs)` | Mean r² between variable sites vs distance, binned. Above `max_pairs`, pairs are sampled evenly along the genome |
 | `compute_ld_matrix<S>(storage, start, end)` | All pairwise r² in [start, end), upper triangle |
+
+Each site is treated as biallelic: reference vs any other allele, or most common vs any other where the reference has been lost.
 
 `compute_ld` auto-dispatches to a `hap_ptr`-based fast path for Dense storage.
 
@@ -1278,12 +1336,12 @@ All functions require `ElementAccessStorage`.
 | Function | Description |
 |----------|-------------|
 | `nei_gst_site<S>(storage, site, demes)` | Nei's Gst = 1 − H_s/H_t per site |
-| `nei_gst<S>(storage, demes)` | Genome-wide mean Gst |
-| `hudson_fst_site<S>(storage, site, deme_a, deme_b)` | Hudson's Fst per site |
+| `nei_gst<S>(storage, demes)` | Genome-wide Gst = 1 − ΣH_s/ΣH_t |
+| `hudson_fst_site<S>(storage, site, deme_a, deme_b)` | Hudson's Fst per site; different derived alleles count as different |
 | `hudson_fst<S>(storage, deme_a, deme_b)` | Genome-wide ratio-of-averages |
 | `pairwise_fst_matrix<S>(storage, demes)` | D×D symmetric matrix |
-| `individual_fis<S>(storage, individual)` | 1 − H_o (observed heterozygosity) |
-| `mean_fis<S>(storage)` | Mean inbreeding coefficient |
+| `individual_fis<S>(storage, individual)` | 1 − H_o/H_e for one individual, with H_e from population allele frequencies |
+| `mean_fis<S>(storage)` | Mean over all individuals: ≈ 0 under random mating, 1 if fully inbred |
 
 ---
 
@@ -1294,7 +1352,7 @@ All functions require `ElementAccessStorage`.
 Scans the storage for alleles that have either been **fixed** (all haplotypes carry the same non-ref allele) or **lost** (present in no haplotype).
 
 - **Lost** alleles are counted and their `AlleleTable` slots are freed for reuse.
-- **Fixed** alleles are recorded once as substitutions and keep their table entry. Neutral ones are reset to reference. Those with `sel_coeff != 0` stay in the genotypes, so they still count in `count_segregating_sites()`, because removing them would change fitness and trait values.
+- **Fixed** alleles are recorded once as substitutions and keep their table entry. Neutral ones are reset to reference. Those with `sel_coeff != 0` stay in the genotypes, because removing them would change fitness and trait values.
 
 Only alleles from `new_mutation()` are freed or reset. With the built-in fitness and trait models, GC does not change simulation results. `fitness_offset` is informational: do not add it to fitness.
 
@@ -1376,7 +1434,7 @@ public:
 
 **Header:** `serialization.hpp`
 
-Binary checkpoint / restore for simulation state. Version 1 checkpoints still load, with all alleles treated as permanent. Architecture-specific format (not portable across platforms).
+Binary checkpoint / restore for simulation state. In version 1 checkpoints all alleles are treated as permanent. Architecture-specific format (not portable across platforms).
 
 ### Checkpoint format
 
@@ -1385,12 +1443,20 @@ Binary checkpoint / restore for simulation state. Version 1 checkpoints still lo
 [AlleleTable: count(8) + entries×(gen + sel_coeff + dominance + label + state)
               + free ID list + retained fixations]
 [Storage data: Dense(row-by-row) or Sparse(length-prefixed variant list)]
-[RNG state: mt19937_64 << operator]
+[RNG state: mt19937_64 << operator, newline]
+[Individual records: count(8) + entries×(sex + age + position + deme + traits + info)]
+[Initial population size for the demographic schedule (8)]
 ```
+
+Versions 1 and 2, which lack the last two parts, still load. Loading throws `std::runtime_error` if the file is truncated or inconsistent, and then leaves the simulation and allele table unchanged.
 
 ### Functions
 
 ```cpp
+// Save and continue a whole simulation (either driver)
+void save_checkpoint(const std::string& path, const Sim& sim);
+void resume_checkpoint(const std::string& path, Sim& sim);
+
 // Save
 void save_checkpoint(const std::string& path, Generation gen,
                      const DenseHaplotypes& storage,
@@ -1413,12 +1479,17 @@ SparseCheckpoint load_checkpoint_sparse(const std::string& path, AlleleTable& ta
 ### Example: checkpoint every 100 generations
 
 ```cpp
-events.on_generation_end = [&](Generation g, const Pop& p) {
-    if ((g + 1) % 100 == 0)
-        save_checkpoint("sim_gen" + std::to_string(g+1) + ".ckpt",
-                        g+1, p.storage(), p.alleles(), sim.rng());
-};
+for (int k = 0; k < 10; ++k) {
+    sim.run(100);
+    save_checkpoint("sim_gen" + std::to_string(sim.generation()) + ".ckpt", sim);
+}
+
+// Later: build `pop` and `sim` with the same policies, schedule and hooks, then
+resume_checkpoint("sim_gen500.ckpt", sim);
+sim.run(500);                    // identical to the uninterrupted run
 ```
+
+Policies, schedules and hooks are not stored. Ancestry records and GC totals start afresh.
 
 ---
 
@@ -1520,6 +1591,8 @@ struct MyMutation {
                     Generation gen, std::mt19937_64& rng) const {
         // Add mutations to the back (offspring) buffer
         // Use storage.offspring_set() or storage.offspring_hap_ptr()
+        // Loop over storage.num_offspring_haplotypes(), not num_haplotypes():
+        // they differ when the population size is changing
         // Register alleles with table.new_mutation() so that GC can reclaim them
     }
 
@@ -1556,8 +1629,10 @@ struct EpistaticFitness {
 
 ```cpp
 struct AgeDependentMating {
+    template <typename Selection>
     ParentPair operator()(const std::vector<Individual>& inds,
                            const std::vector<Fitness>& fit,
+                           const Selection& selection,
                            std::mt19937_64& rng) const {
         // Weight by fitness × age-dependent fecundity
         std::vector<double> weights(inds.size());
@@ -1565,11 +1640,10 @@ struct AgeDependentMating {
             double fecundity = (inds[i].age >= 2 && inds[i].age <= 10) ? 1.0 : 0.1;
             weights[i] = fit[i] * fecundity;
         }
-        std::discrete_distribution<size_t> dist(weights.begin(), weights.end());
-        return {dist(rng), dist(rng)};
+        auto pick = make_selector(selection, weights);
+        return {pick(rng), pick(rng)};
     }
 };
-static_assert(gensim::MatingSystemConcept<AgeDependentMating>);
 ```
 
 ### Custom selection policy
@@ -1611,7 +1685,7 @@ All mutation policies use Poisson-scattered placement:
 
 ### Selection performance
 
-`FitnessProportionate` constructs a `std::discrete_distribution` per call. For the basic `Simulation` driver, this is precomputed once per generation (cached). For individual policies called per-offspring, consider caching the distribution externally.
+Both drivers prepare selection and mating once per generation (see `make_selector()` and `prepare()`), so drawing a parent takes O(log N) at most. The exception is `AssortativeMating`, where the second parent's weights depend on the first: O(N) per offspring.
 
 ### GC scheduling
 
@@ -1701,7 +1775,7 @@ for (int t = 0; t < num_threads; ++t)
 | Symptom | Cause | Fix |
 |---------|-------|-----|
 | Memory blowup over time | AlleleTable growing without GC | Enable `sim.set_gc_interval(N)` |
-| `assert` failure in SexualMating | No males or no females in population | Call `pop.assign_sex(0.5, rng)` before simulation |
+| `ExtinctionError` from SexualMating | No males or no females in population | Call `pop.assign_sex(0.5, rng)` before simulation |
 | Negative fitness values | Large deleterious mutations without clamping | AdditiveFitness/MultiplicativeFitness already clamp to 0; verify DFE parameters |
 | All individuals identical | No mutation (μ=0) or very small population | Check mutation rate; increase N or μ |
 | Tajima's D = NaN | 0 segregating sites | Handle this edge case in your analysis code |
@@ -1714,6 +1788,31 @@ for (int t = 0; t < num_threads; ++t)
 - When using `AdvancedSimulation`, prefer hooks over modifying the step loop directly.
 - For multi-population migration: share a single `AlleleTable` by reference.
 - When checkpointing: save the RNG state along with the genotype data to ensure reproducibility.
+
+---
+
+## 33. The Web App
+
+**Location:** `src/app/`. It uses the library but is not part of it: `gensim.hpp` does not include it.
+
+| File | Role |
+|------|------|
+| `engine.hpp` | `Settings`, `Engine` (replicates, demes, events, sampling), `Census` (statistics), theory |
+| `api.hpp` | Turns JSON requests into `Engine` calls; keeps up to 4 simulations, one per open page |
+| `server.hpp` | Single-threaded HTTP server using `poll()`, POSIX only |
+| `cli.hpp` | `gensim serve`, `gensim run`, `gensim help` |
+| `json.hpp` | JSON values, parser and writer |
+| `web/index.html` | The page: plain HTML, CSS and JavaScript, no build step. Read from disk for every request, so reloading the browser shows an edit |
+
+**How it works.** The library fixes its models at compile time. `Engine` uses one `Population` type whose policies can be adjusted at run time: `DFEMutation` with a `MixtureDFE`, `MultiBreakpoint`, `LiveFitness` and `LiveMating`. The page drives the simulation: each `/api/advance` request runs some generations within a time budget and returns samples. Nothing runs between requests.
+
+**Repeatable runs.** Results depend only on the settings and on the events with their generations, never on timing, sampling or the number of threads. Keep it that way when adding features: draw random numbers for events from `Replicate::event_rng`, and change a running simulation only through `Engine::apply()`, which logs the event. `test_repeatable` checks this.
+
+**Adding a setting.** Add the member and its row in `Settings::fields()`, use it in the engine, then add a form field with the same `id` and an entry in `DEFAULTS` (and `RANGE`) in the page.
+
+**Speed.** Each replicate runs several generations in a row, because together the replicates rarely fit in the processor's cache. For the same reason larger ones use only two threads.
+
+**Access.** The server listens on 127.0.0.1 only. It checks the `Host` and `Origin` headers and accepts only JSON requests, so that other web sites open in the browser cannot use it.
 
 ---
 

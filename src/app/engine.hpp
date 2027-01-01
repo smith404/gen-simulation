@@ -1,0 +1,853 @@
+// =============================================================================
+// engine.hpp — Simulations configured at run time, for the gensim app.
+//
+// The library fixes its models at compile time.  Engine picks a set of policies
+// that can be adjusted while running, and adds replicates, demes with
+// migration, events, statistics for display, and theoretical expectations.
+//
+// Everything follows from the settings and the events with their generations:
+// repeating them gives the same results, whatever is sampled along the way.
+// =============================================================================
+#pragma once
+
+#include "json.hpp"
+
+#include "genetics/gensim.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <exception>
+#include <functional>
+#include <map>
+#include <memory>
+#include <numeric>
+#include <optional>
+#include <random>
+#include <stdexcept>
+#include <string>
+#include <system_error>
+#include <thread>
+#include <vector>
+
+namespace gensim::app {
+
+// ── Settings ────────────────────────────────────────────────────────────────
+struct Settings {
+    // Fixed once the simulation has started
+    double sites      = 1000;
+    double replicates = 5;
+    double demes      = 1;
+    double seed       = 1;
+    double init_sites = 0;       // sites that start with two neutral alleles
+    double init_freq  = 0.5;
+
+    // Adjustable while running
+    double N                = 200;    // total individuals, over all demes
+    double mu               = 1e-5;   // per site and generation
+    double crossovers       = 1;      // per genome and generation
+    double frac_deleterious = 0;      // share of new mutations
+    double mean_deleterious = 0.02;   // mean |s|, exponentially distributed
+    double frac_beneficial  = 0;
+    double mean_beneficial  = 0.02;
+    double dominance        = 0.5;    // of new mutations
+    double selfing_rate     = 0.5;    // with mating == "selfing"
+    double migration        = 0.01;   // chance that an offspring is an immigrant
+    std::string mating  = "random";
+    std::string fitness = "multiplicative";
+
+    struct Field {
+        const char* name;
+        double Settings::* member;
+        double min, max;
+        bool whole, live;
+    };
+    static const std::vector<Field>& fields() {
+        static const std::vector<Field> f = {
+            {"sites",            &Settings::sites,            1, 20000, true,  false},
+            {"replicates",       &Settings::replicates,       1, 50,    true,  false},
+            {"demes",            &Settings::demes,            1, 10,    true,  false},
+            {"seed",             &Settings::seed,             0, 1e9,   true,  false},
+            {"init_sites",       &Settings::init_sites,       0, 20000, true,  false},
+            {"init_freq",        &Settings::init_freq,        0, 1,     false, false},
+            {"N",                &Settings::N,                2, 10000, true,  true},
+            {"mu",               &Settings::mu,               0, 0.01,  false, true},
+            {"crossovers",       &Settings::crossovers,       0, 50,    false, true},
+            {"frac_deleterious", &Settings::frac_deleterious, 0, 1,     false, true},
+            {"mean_deleterious", &Settings::mean_deleterious, 0, 1,     false, true},
+            {"frac_beneficial",  &Settings::frac_beneficial,  0, 1,     false, true},
+            {"mean_beneficial",  &Settings::mean_beneficial,  0, 1,     false, true},
+            {"dominance",        &Settings::dominance,        0, 1,     false, true},
+            {"selfing_rate",     &Settings::selfing_rate,     0, 1,     false, true},
+            {"migration",        &Settings::migration,        0, 1,     false, true},
+        };
+        return f;
+    }
+
+    // Limits that keep memory use in bounds
+    static constexpr double kMaxCells     = 1e7;    // N × sites × replicates; 16 bytes each
+    static constexpr double kMaxMutations = 20000;  // new ones per generation, all replicates
+
+    /// Apply the given values.  `live`: only those adjustable while running.
+    void assign(const Json& values, bool live) {
+        Settings next = *this;
+        for (const auto& [key, value] : values.object("settings")) {
+            if (key == "mating" || key == "fitness") {
+                (key == "mating" ? next.mating : next.fitness) = value.string(key);
+                continue;
+            }
+            const Field* field = nullptr;
+            for (const auto& f : fields()) if (key == f.name) field = &f;
+            if (!field) throw std::invalid_argument("Unknown setting: " + key);
+            if (live && !field->live)
+                throw std::invalid_argument(key + " can only be changed by restarting");
+            next.*(field->member) = value.number(key);
+        }
+        next.check();
+        *this = next;
+    }
+
+    void check() const {
+        for (const auto& f : fields()) {
+            const double x = this->*(f.member);
+            if (!(x >= f.min && x <= f.max) || (f.whole && x != std::floor(x))) {
+                char range[80];
+                std::snprintf(range, sizeof range, " must be %s from %g to %g",
+                              f.whole ? "a whole number" : "a number", f.min, f.max);
+                throw std::invalid_argument(std::string(f.name) + range);
+            }
+        }
+        auto one_of = [](const std::string& name, const std::string& v,
+                         std::initializer_list<const char*> options) {
+            if (std::none_of(options.begin(), options.end(), [&](auto o) { return v == o; }))
+                throw std::invalid_argument("Unknown " + name + ": " + v);
+        };
+        one_of("mating", mating, {"random", "sexual", "selfing", "monogamous", "clonal"});
+        one_of("fitness", fitness, {"multiplicative", "additive"});
+        if (init_sites > sites) throw std::invalid_argument("init_sites cannot exceed sites");
+        if (frac_deleterious + frac_beneficial > 1 + 1e-12)
+            throw std::invalid_argument("frac_deleterious and frac_beneficial cannot add up to more than 1");
+        check_size(N);
+    }
+
+    /// Is this a possible population size?  Also used for size-changing events.
+    void check_size(double size) const {
+        if (!(size >= 2 * demes))
+            throw std::invalid_argument("The population needs at least 2 individuals per deme");
+        if (size * sites * replicates > kMaxCells)
+            throw std::invalid_argument("Too large: individuals × sites × replicates must not exceed 10 million");
+        if (2 * size * sites * replicates * mu > kMaxMutations)
+            throw std::invalid_argument("Too many mutations: 2 × individuals × sites × replicates × mu "
+                                        "must not exceed 20,000 per generation");
+    }
+
+    [[nodiscard]] Json json() const {
+        Json::Object o;
+        for (const auto& f : fields()) o[f.name] = this->*(f.member);
+        o["mating"]  = mating;
+        o["fitness"] = fitness;
+        return o;
+    }
+
+    [[nodiscard]] DFEMutation mutation() const {
+        MixtureDFE mix;
+        auto add = [&](double weight, double mean_s) {
+            if (weight <= 0) return;
+            if (mean_s == 0) mix.components.push_back({weight, FixedDFE{0.0}});
+            else             mix.components.push_back({weight, ExponentialDFE{mean_s}});
+        };
+        add(std::max(0.0, 1 - frac_deleterious - frac_beneficial), 0);
+        add(frac_deleterious, -mean_deleterious);
+        add(frac_beneficial, mean_beneficial);
+        return DFEMutation{mu, mix, dominance};
+    }
+    [[nodiscard]] bool selects() const {
+        return (frac_deleterious > 0 && mean_deleterious > 0) ||
+               (frac_beneficial > 0 && mean_beneficial > 0);
+    }
+};
+
+// ── Policies that can change while running ──────────────────────────────────
+struct LiveFitness {
+    bool neutral  = true;    // no selected allele exists: skip the work
+    bool additive = false;
+
+    Fitness operator()(const DenseHaplotypes& s, std::size_t i, const AlleleTable& t) const {
+        if (neutral) return 1.0;
+        return additive ? AdditiveFitness{}(s, i, t) : MultiplicativeFitness{}(s, i, t);
+    }
+};
+
+/// Demes are consecutive, equal blocks: individual i of n is in deme i*D/n.
+inline std::size_t deme_begin(std::size_t d, std::size_t n, std::size_t D) {
+    return (d * n + D - 1) / D;
+}
+
+/// Mating within demes.  With probability `migration` an offspring comes from
+/// another deme, chosen at random, where both its parents live.
+struct LiveMating {
+    const Settings* settings = nullptr;
+    std::size_t offspring = 0;            // size of the next generation
+
+    using Draw = std::function<ParentPair(std::mt19937_64&)>;
+
+    template <SelectionPolicyConcept Selection>
+    Draw prepare(const std::vector<Individual>& inds, const std::vector<Fitness>& fit,
+                 const Selection& selection, std::mt19937_64& rng) const
+    {
+        const auto D = static_cast<std::size_t>(settings->demes);
+        if (D == 1) return within(inds, fit, selection, rng);
+
+        struct Deme { std::size_t begin; std::vector<Individual> inds; std::vector<Fitness> fit; Draw draw; };
+        auto demes = std::make_shared<std::vector<Deme>>(D);
+        for (std::size_t d = 0; d < D; ++d) {
+            Deme& deme = (*demes)[d];
+            const auto b = static_cast<std::ptrdiff_t>(deme_begin(d, inds.size(), D));
+            const auto e = static_cast<std::ptrdiff_t>(deme_begin(d + 1, inds.size(), D));
+            deme.begin = static_cast<std::size_t>(b);
+            deme.inds.assign(inds.begin() + b, inds.begin() + e);
+            deme.fit.assign(fit.begin() + b, fit.begin() + e);
+            deme.draw = within(deme.inds, deme.fit, selection, rng);
+        }
+        return [demes, D, m = settings->migration, n = offspring, i = std::size_t{0}]
+               (std::mt19937_64& rng) mutable -> ParentPair {
+            std::size_t d = i++ * D / n;             // offspring are made in order
+            if (std::bernoulli_distribution(m)(rng)) {
+                const std::size_t other = std::uniform_int_distribution<std::size_t>(0, D - 2)(rng);
+                d = other < d ? other : other + 1;
+            }
+            Deme& deme = (*demes)[d];
+            ParentPair p = deme.draw(rng);
+            p.parent0 += deme.begin;
+            p.parent1 += deme.begin;
+            return p;
+        };
+    }
+
+private:
+    template <typename Selection>
+    Draw within(const std::vector<Individual>& inds, const std::vector<Fitness>& fit,
+                const Selection& selection, std::mt19937_64& rng) const
+    {
+        const auto& m = settings->mating;
+        if (m == "sexual")     return SexualMating{}.prepare(inds, fit, selection, rng);
+        if (m == "selfing")    return SelfingMating{settings->selfing_rate}.prepare(inds, fit, selection, rng);
+        if (m == "monogamous") return MonogamousMating{}.prepare(inds, fit, selection, rng);
+        if (m == "clonal")     return ClonalMating{}.prepare(inds, fit, selection, rng);
+        return RandomMating{}.prepare(inds, fit, selection, rng);
+    }
+};
+
+// ── Theory ──────────────────────────────────────────────────────────────────
+
+/// Chance that an allele at frequency p fixes (Kimura 1962), for fitnesses
+/// 1, 1 + hs, 1 + s and N diploid individuals.
+inline double fixation_probability(double N, double s, double h, double p) {
+    // u(p) = ∫0..p G / ∫0..1 G,  G(x) = exp(-4Ns (hx + (1-2h)x²/2)).
+    // Scaled by the largest exponent, to avoid overflow for s < 0.
+    auto exponent = [&](double x) { return -4 * N * s * (h * x + (1 - 2 * h) * x * x / 2); };
+    double top = 0;
+    for (int k = 0; k <= 1000; ++k) top = std::max(top, exponent(k / 1000.0));
+    auto integral = [&](double b) {
+        const int n = 2000;                        // midpoints, denser near 0
+        double sum = 0;
+        for (int k = 0; k < n; ++k) {
+            const double u0 = double(k) / n, u1 = double(k + 1) / n;
+            const double x0 = b * u0 * u0, x1 = b * u1 * u1;
+            sum += std::exp(exponent((x0 + x1) / 2) - top) * (x1 - x0);
+        }
+        return sum;
+    };
+    return integral(p) / integral(1);
+}
+
+// ── Statistics of one population ────────────────────────────────────────────
+// Same definitions as statistics.hpp and fst.hpp, but all in one pass along
+// the rows, which is many times faster.  Relies on every allele occurring at
+// one site only, which holds for the mutation model used here.
+struct Census {
+    double pi = 0;            // nucleotide diversity per site
+    std::size_t segregating = 0;
+    double fis = 0;
+    double fst = 0;           // Hudson, over all pairs of demes
+    std::vector<std::uint32_t> count;   // haplotypes carrying each allele
+    std::vector<std::uint32_t> site;    // where it occurs
+
+    Census(const DenseHaplotypes& g, std::size_t alleles, std::size_t D)
+        : count(alleles, 0), site(alleles, 0)
+    {
+        const std::size_t N = g.num_individuals(), L = g.num_sites(), n = 2 * N;
+        std::vector<std::uint32_t> in_deme(alleles * D, 0), derived(L * D, 0);
+        std::size_t het = 0;
+        constexpr std::size_t kBlock = 32;
+        for (std::size_t i = 0; i < N; ++i) {
+            const std::size_t d = i * D / N;
+            const AlleleID* a = g.hap_ptr(2 * i);
+            const AlleleID* b = g.hap_ptr(2 * i + 1);
+            for (std::size_t begin = 0; begin < L; begin += kBlock) {
+                // Most of the genome is usually unmutated; skip it quickly.
+                const std::size_t end = std::min(L, begin + kBlock);
+                AlleleID any = 0;
+                for (std::size_t s = begin; s < end; ++s) any |= a[s] | b[s];
+                if (any == kRefAllele) continue;
+                for (std::size_t s = begin; s < end; ++s) {
+                    het += a[s] != b[s];
+                    for (AlleleID x : {a[s], b[s]})
+                        if (x != kRefAllele) {
+                            ++in_deme[x * D + d];
+                            ++derived[s * D + d];
+                            site[x] = static_cast<std::uint32_t>(s);
+                        }
+                }
+            }
+        }
+
+        // Sums over sites and alleles of products of counts.
+        std::vector<double> product(D * D, 0);
+        double squares = 0;
+        std::vector<std::uint8_t> kinds(L, 0);
+        auto add = [&](const std::uint32_t* c, std::size_t s) {
+            std::size_t total = 0;
+            for (std::size_t x = 0; x < D; ++x) {
+                total += c[x];
+                if (c[x] && D > 1)
+                    for (std::size_t y = x; y < D; ++y) product[x * D + y] += double(c[x]) * c[y];
+            }
+            if (total) { squares += double(total) * double(total); kinds[s] = std::uint8_t(std::min(kinds[s] + 1, 2)); }
+            return static_cast<std::uint32_t>(total);
+        };
+        std::vector<std::uint32_t> ref(D);
+        for (std::size_t s = 0; s < L; ++s) {
+            for (std::size_t d = 0; d < D; ++d)
+                ref[d] = static_cast<std::uint32_t>(2 * (deme_begin(d + 1, N, D) - deme_begin(d, N, D))) - derived[s * D + d];
+            add(ref.data(), s);
+        }
+        for (std::size_t a = 1; a < alleles; ++a) count[a] = add(&in_deme[a * D], site[a]);
+
+        const double l = double(L), dn = double(n);
+        segregating = static_cast<std::size_t>(std::count(kinds.begin(), kinds.end(), 2));
+        pi = (1 - squares / (dn * dn * l)) * dn / (dn - 1);
+        if (segregating == 0) pi = 0;            // no rounding residue
+        fis = pi > 0 ? 1 - double(het) / double(N) / l / pi : 0;
+
+        if (D > 1) {
+            double within = 0, between = 0;
+            std::vector<double> size(D);
+            for (std::size_t d = 0; d < D; ++d)
+                size[d] = 2.0 * double(deme_begin(d + 1, N, D) - deme_begin(d, N, D));
+            for (std::size_t x = 0; x < D; ++x) {
+                within += (1 - product[x * D + x] / (size[x] * size[x] * l)) * size[x] / (size[x] - 1) / double(D);
+                for (std::size_t y = x + 1; y < D; ++y)
+                    between += (1 - product[x * D + y] / (size[x] * size[y] * l)) / (double(D) * double(D - 1) / 2);
+            }
+            fst = between > 1e-12 ? 1 - within / between : 0;
+        }
+    }
+};
+
+// ── Engine ──────────────────────────────────────────────────────────────────
+class Engine {
+public:
+    static constexpr std::size_t kSfsBins = 20;
+
+    /// `setup`: {"settings": {...}, "events": [{"gen": 100, "type": ...}, ...]}
+    explicit Engine(const Json& setup) {
+        if (!setup["settings"].is_null()) settings_.assign(setup["settings"], false);
+        settings_.check();
+        if (!setup["events"].is_null())
+            for (const auto& e : setup["events"].array("events")) {
+                check_event(e);
+                const double gen = e["gen"].number("gen");
+                if (!(gen >= 0 && gen <= 1e9)) throw std::invalid_argument("Invalid event generation");
+                pending_.push_back({static_cast<Generation>(gen), e});
+            }
+        std::stable_sort(pending_.begin(), pending_.end(),
+                         [](auto& a, auto& b) { return a.first < b.first; });
+
+        for (std::size_t r = 0; r < std::size_t(settings_.replicates); ++r)
+            reps_.push_back(std::make_unique<Replicate>(*this, r));
+        double pi = 0;
+        for (auto& r : reps_) pi += r->census(*this).pi;
+        expected_pi_ = pi / double(reps_.size());
+    }
+    Engine(const Engine&) = delete;
+    Engine& operator=(const Engine&) = delete;
+
+    [[nodiscard]] Generation generation() const { return gen_; }
+    [[nodiscard]] const Settings& settings() const { return settings_; }
+    [[nodiscard]] std::size_t size() const { return size_at(gen_); }
+    [[nodiscard]] bool extinct() const {
+        return std::all_of(reps_.begin(), reps_.end(), [](auto& r) { return r->extinct; });
+    }
+    [[nodiscard]] const DenseHaplotypes& genotypes(std::size_t replicate) const {
+        return reps_.at(replicate)->pop.storage();
+    }
+
+    /// Carry out an event now, before the next generation.  Types:
+    ///   set         values: {setting: value, ...}
+    ///   bottleneck  size, duration
+    ///   growth      rate, max
+    ///   sweep       s, h, copies, reintroduce [, site]
+    void apply(const Json& event) {
+        check_event(event);
+        const auto& type = event["type"].string("type");
+        if (type == "set") {
+            settings_.assign(event["values"], true);
+            if (!event["values"]["N"].is_null()) {      // also ends a bottleneck or growth
+                sizes_ = {};
+                sizes_.add_size_change(gen_, std::size_t(settings_.N));
+            }
+            for (auto& r : reps_) r->configure(settings_);
+        } else if (type == "bottleneck") {
+            const auto back = size_at(gen_);
+            base_N_ = back;
+            sizes_ = {};
+            sizes_.add_bottleneck(gen_, std::size_t(event["size"].number("size")),
+                                  Generation(event["duration"].number("duration")), back);
+        } else if (type == "growth") {
+            const double rate = event["rate"].number("rate"), max = event["max"].number("max");
+            base_N_ = size_at(gen_);
+            if (max <= double(base_N_))
+                throw std::invalid_argument("The size to grow to must be larger than the current size");
+            sizes_ = {};
+            sizes_.add_exponential_growth(gen_, rate, base_N_);
+            sizes_.add_size_change(gen_ + Generation(std::ceil(std::log(max / double(base_N_)) / rate)),
+                                   std::size_t(max));
+        } else {
+            for (auto& r : reps_) r->introduce(*this, event);
+        }
+        Json::Object logged = event.object("event");
+        logged["gen"] = std::size_t(gen_);
+        log_.emplace_back(std::move(logged));
+    }
+
+    /// Run up to `generations`, for at most `budget_ms` (0 = no limit) but at
+    /// least one.  Returns a sample for every generation divisible by `every`.
+    Json::Array advance(std::size_t generations, std::size_t every, double budget_ms = 0) {
+        using Clock = std::chrono::steady_clock;
+        auto ms_since = [](Clock::time_point t) {
+            return std::chrono::duration<double, std::milli>(Clock::now() - t).count();
+        };
+        const auto start = Clock::now();
+        const Generation end = gen_ + generations;
+        Json::Array samples;
+        while (gen_ < end && !extinct()) {
+            while (!pending_.empty() && pending_.front().first <= gen_) {
+                const Json event = pending_.front().second;
+                pending_.erase(pending_.begin());
+                apply(event);
+            }
+            // As many generations as possible in one go: see step().
+            Generation n = std::min<Generation>(end - gen_, 50);
+            if (every > 0) n = std::min<Generation>(n, every - gen_ % every);
+            if (!pending_.empty()) n = std::min<Generation>(n, pending_.front().first - gen_);
+            if (budget_ms > 0)
+                n = std::min<Generation>(n, Generation(std::clamp(budget_ms / 4 / ms_per_generation_, 1.0, 50.0)));
+
+            const auto t = Clock::now();
+            step(n);
+            ms_per_generation_ = std::max(1e-3, ms_since(t) / double(n));
+            if (every > 0 && gen_ % every == 0) samples.push_back(sample());
+            if (budget_ms > 0 && ms_since(start) >= budget_ms) break;
+        }
+        return samples;
+    }
+
+    /// Current values for the time charts.  Per-replicate lists hold null for
+    /// replicates that have died out.
+    Json sample() {
+        Json::Array pi, seg, w, fst, fis, track;
+        bool tracking = false;
+        std::vector<double> sfs(kSfsBins, 0);
+        std::size_t alive = 0;
+        std::vector<std::optional<Census>> census(reps_.size());
+        for_each_replicate([&](std::size_t k) {
+            if (reps_[k]->extinct) return;
+            census[k].emplace(reps_[k]->census(*this));
+            reps_[k]->pop.compute_fitness();
+        });
+        for (std::size_t k = 0; k < reps_.size(); ++k) {
+            const auto& r = reps_[k];
+            if (r->extinct) {
+                for (auto* a : {&pi, &seg, &w, &fst, &fis, &track}) a->emplace_back();
+                continue;
+            }
+            const Census& c = *census[k];
+            pi.emplace_back(c.pi);
+            seg.emplace_back(c.segregating);
+            fst.emplace_back(c.fst);
+            fis.emplace_back(c.fis);
+            w.emplace_back(r->pop.mean_fitness());
+            track.emplace_back(r->tracked ? Json(r->tracked->freq) : Json());
+            tracking = tracking || r->tracked;
+
+            ++alive;
+            const std::size_t n = r->pop.storage().num_haplotypes();
+            for (std::size_t a = 1; a < c.count.size(); ++a)
+                if (c.count[a] > 0 && c.count[a] < n) sfs[c.count[a] * kSfsBins / n] += 1;
+            if (r == reps_.front()) trajectories(*r, c);
+        }
+        for (double& x : sfs) x = alive ? x / double(alive) : 0;
+        sfs_ = std::move(sfs);
+
+        Json::Object o{{"g", std::size_t(gen_)}, {"n", size_at_last()}, {"pi", pi},
+                       {"seg", seg}, {"w", w}, {"fis", fis}, {"alleles", std::move(moves_)}};
+        moves_ = {};
+        if (settings_.demes > 1) o["fst"] = fst;
+        if (tracking) o["track"] = track;
+        if (has_neutral_theory()) o["pi_theory"] = expected_pi_;
+        const auto& t = reps_.front()->tracked;
+        if (t && standard_ancestry() && !reps_.front()->extinct) o["track_theory"] = t->expected;
+        return o;
+    }
+
+    /// Everything that is shown once rather than over time.  Call after
+    /// sample(), which the frequency spectrum belongs to.
+    [[nodiscard]] Json state() const {
+        Json::Array spectrum(sfs_.begin(), sfs_.end()), dead;
+        for (auto& r : reps_) dead.emplace_back(r->extinct);
+        Json::Object o{{"generation", std::size_t(gen_)}, {"size", size()},
+                       {"settings", settings_.json()}, {"log", log_},
+                       {"extinct", dead}, {"sfs", spectrum}};
+        Json::Array upcoming;
+        for (auto& [gen, e] : pending_) upcoming.push_back(e);
+        o["pending"] = upcoming;
+
+        Json::Object theory;
+        const double N = double(size());
+        if (has_neutral_theory()) {
+            const std::size_t n = 2 * size();
+            std::vector<double> bins(kSfsBins, 0);
+            for (std::size_t k = 1; k < n; ++k)
+                bins[k * kSfsBins / n] += 4 * effective_size(N) * settings_.mu * settings_.sites / double(k);
+            theory["sfs"] = Json::Array(bins.begin(), bins.end());
+        }
+        if (settings_.demes > 1 && settings_.migration > 0 && settings_.mating != "clonal") {
+            const double D = settings_.demes;
+            theory["fst"] = 1 / (1 + 4 * effective_size(N / D) * settings_.migration * D / (D - 1));
+        }
+        if (settings_.demes == 1 && settings_.mating == "selfing")
+            theory["fis"] = settings_.selfing_rate / (2 - settings_.selfing_rate);
+
+        if (reps_.front()->tracked) {
+            const auto& first = *reps_.front()->tracked;
+            std::size_t introductions = 0, fixed = 0, lost = 0;
+            for (auto& r : reps_)
+                if (r->tracked) {
+                    introductions += r->tracked->introductions;
+                    lost  += r->tracked->losses;
+                    fixed += r->tracked->fixed;
+                }
+            o["sweep"] = Json::Object{{"s", first.s}, {"h", first.h}, {"site", first.site},
+                                      {"introductions", introductions},
+                                      {"lost", lost}, {"fixed", fixed}};
+            if (standard_ancestry())
+                theory["fixation"] = fixation_probability(N, first.s, first.h,
+                                                          std::min(1.0, double(first.copies) / (2 * N)));
+        }
+        o["theory"] = theory;
+        return o;
+    }
+
+    /// Mean r² against distance in the first replicate.
+    [[nodiscard]] Json ld_decay() const {
+        Json::Array out;
+        const auto& r = *reps_.front();
+        const auto bin = std::max<std::size_t>(1, std::size_t(settings_.sites) / 25);
+        if (!r.extinct && settings_.sites > 1)
+            for (const auto& p : compute_ld_decay(r.pop.storage(), bin, 0, 0, 200))
+                out.push_back(Json::Array{p.distance, p.mean_r_sq, p.n_pairs});
+        return out;
+    }
+
+private:
+    using Pop = Population<DenseHaplotypes, DFEMutation, MultiBreakpoint, LiveFitness>;
+    using Sim = AdvancedSimulation<Pop, FitnessProportionate, LiveMating>;
+
+    /// A mutation the user has introduced and follows.
+    struct Tracked {
+        AlleleID id;
+        std::size_t site, copies;
+        double s, h;
+        bool reintroduce;
+        double freq = 0, expected = 0;     // expected: deterministic selection
+        std::size_t introductions = 0, losses = 0;
+        bool fixed = false, lost = false;
+    };
+
+    struct Replicate {
+        AlleleTable table;
+        Pop pop;
+        Sim sim;
+        std::mt19937_64 event_rng;         // so that events do not disturb `sim`
+        std::optional<Tracked> tracked;
+        bool extinct = false;              // sim.generation() then says when
+
+        Replicate(Engine& e, std::size_t index)
+            : pop(std::size_t(e.settings_.N), std::size_t(e.settings_.sites),
+                  e.settings_.mutation(), MultiBreakpoint{}, LiveFitness{}, table)
+            , sim(pop, std::uint64_t(e.settings_.seed) * 1000 + index, {}, LiveMating{&e.settings_, 0})
+            , event_rng(std::uint64_t(e.settings_.seed) * 1000 + index + (std::uint64_t{1} << 40))
+        {
+            configure(e.settings_);
+            sim.set_gc_interval(20);
+            SimulationEvents<Pop> hooks;
+            hooks.on_pre_selection_mut = [this, &e](Generation g, Pop& p) {
+                const std::size_t next = e.size_at(g);
+                p.set_offspring_size(next, sim.rng());
+                sim.mating_system().offspring = next;
+                // Alternate the sexes, so that every deme has both.
+                for (std::size_t i = 0; i < p.size(); ++i)
+                    p.individuals()[i].sex = i % 2 ? Sex::Male : Sex::Female;
+            };
+            sim.set_events(std::move(hooks));
+
+            // Standing variation, at evenly spaced sites.
+            const std::size_t n = 2 * pop.size(), L = std::size_t(e.settings_.sites);
+            const std::size_t K = std::size_t(e.settings_.init_sites);
+            const auto copies = std::size_t(std::round(e.settings_.init_freq * double(n)));
+            for (std::size_t k = 0; k < K; ++k)
+                put(table.new_allele({0, 0.0, 0.5, {}}), k * L / K, copies, 0, n);
+        }
+
+        void configure(const Settings& s) {
+            pop.mutation_policy() = s.mutation();
+            pop.recomb_policy().expected_breakpoints = s.crossovers;
+            pop.fitness_policy().additive = s.fitness == "additive";
+            if (s.selects()) pop.fitness_policy().neutral = false;   // stays so: alleles persist
+        }
+
+        /// Give `copies` random haplotypes in [begin, end) the allele.
+        void put(AlleleID id, std::size_t site, std::size_t copies, std::size_t begin, std::size_t end) {
+            std::vector<std::size_t> haps(end - begin), chosen;
+            std::iota(haps.begin(), haps.end(), begin);
+            std::sample(haps.begin(), haps.end(), std::back_inserter(chosen), copies, event_rng);
+            for (std::size_t h : chosen) pop.storage().hap_ptr(h)[site] = id;
+        }
+
+        void introduce(const Engine& e, const Json& event) {
+            if (extinct) return;
+            Tracked t;
+            t.s           = event["s"].number("s");
+            t.h           = event["h"].is_null() ? 0.5 : event["h"].number("h");
+            t.copies      = event["copies"].is_null() ? 1 : std::size_t(event["copies"].number("copies"));
+            t.site        = event["site"].is_null() ? std::size_t(e.settings_.sites) / 2
+                                                    : std::size_t(event["site"].number("site"));
+            t.reintroduce = !event["reintroduce"].is_null() && event["reintroduce"].boolean("reintroduce");
+            t.id = table.new_allele({e.gen_, t.s, t.h, "tracked"});
+            if (t.s != 0) pop.fitness_policy().neutral = false;
+            tracked = t;
+            introduce_again(e);
+        }
+
+        /// Into the first deme, so that its spread to the others can be seen.
+        void introduce_again(const Engine& e) {
+            Tracked& t = *tracked;
+            const std::size_t first = 2 * deme_begin(1, pop.size(), std::size_t(e.settings_.demes));
+            put(t.id, t.site, std::min(t.copies, first), 0, first);
+            ++t.introductions;
+            t.lost = false;
+            t.freq = t.expected = frequency(t.id, t.site);
+        }
+
+        [[nodiscard]] double frequency(AlleleID id, std::size_t site) const {
+            std::size_t n = 0;
+            for (std::size_t h = 0; h < 2 * pop.size(); ++h) n += pop.storage().hap_ptr(h)[site] == id;
+            return double(n) / (2.0 * double(pop.size()));
+        }
+
+        void step(const Engine& e) {
+            if (extinct) return;
+            if (tracked && tracked->lost && tracked->reintroduce) introduce_again(e);
+            try {
+                sim.run(1);
+            } catch (const ExtinctionError&) {
+                extinct = true;
+                return;
+            }
+            if (!tracked || tracked->fixed || tracked->lost) return;
+            Tracked& t = *tracked;
+            const double p = t.expected, q = 1 - p, het = std::max(0.0, 1 + t.h * t.s), hom = std::max(0.0, 1 + t.s);
+            const double mean = p * p * hom + 2 * p * q * het + q * q;
+            t.expected = mean > 0 ? (p * p * hom + p * q * het) / mean : p;
+            t.freq = frequency(t.id, t.site);
+            if (t.freq == 1) t.fixed = true;       // later mutations at the site don't matter
+            if (t.freq == 0) { t.lost = true; ++t.losses; }
+        }
+
+        [[nodiscard]] Census census(const Engine& e) const {
+            return Census(pop.storage(), table.size(), std::size_t(e.settings_.demes));
+        }
+    };
+
+    /// Call f(index) for every replicate, on several threads.
+    /// Replicates share nothing that changes meanwhile, and each has its own
+    /// random numbers, so the results do not depend on the number of threads.
+    template <typename F>
+    void for_each_replicate(F f) {
+        // Memory, not the processor, limits the speed of larger replicates:
+        // more threads would slow each other down.
+        const double bytes = 16 * double(size_at_last()) * settings_.sites;
+        const std::size_t n = reps_.size(), cores = std::max(1u, std::thread::hardware_concurrency()),
+                          threads = std::min({n, cores, std::size_t(bytes <= 1e6 ? 4 : 2)});
+        std::atomic<std::size_t> next{0};
+        std::vector<std::exception_ptr> errors(threads);
+        auto work = [&](std::size_t t) {
+            try {
+                for (std::size_t k; (k = next++) < n;) f(k);
+            } catch (...) { errors[t] = std::current_exception(); }
+        };
+        std::vector<std::thread> pool;
+        pool.reserve(threads);
+        try {
+            for (std::size_t t = 1; t < threads; ++t) pool.emplace_back(work, t);
+        } catch (const std::system_error&) {}      // do with fewer threads
+        work(0);
+        for (auto& t : pool) t.join();
+        for (auto& e : errors) if (e) std::rethrow_exception(e);
+    }
+
+    /// Run n generations, in which no event is due.  Each replicate does all of
+    /// them before the next one starts, as together they rarely fit in the
+    /// processor's cache.
+    void step(Generation n) {
+        for_each_replicate([&](std::size_t k) {
+            for (Generation g = 0; g < n; ++g) reps_[k]->step(*this);
+        });
+        if (extinct()) {                   // stop at the last extinction
+            Generation last = 0;
+            for (auto& r : reps_) last = std::max(last, r->sim.generation());
+            n = last + 1 - gen_;
+        }
+        for (Generation g = 0; g < n; ++g, ++gen_) {
+            // Chance that two haplotypes are alike: no mutation in either, and
+            // the same parent copy (1/2N) or different copies that were alike.
+            const double copies = 2 * effective_size(double(size_at_last()));
+            expected_pi_ = 1 - std::exp(-2 * settings_.mu) * (1 / copies + (1 - 1 / copies) * (1 - expected_pi_));
+            last_size_ = size_at(gen_);
+        }
+    }
+
+    /// Offspring produced in generation step g.
+    [[nodiscard]] std::size_t size_at(Generation g) const {
+        return sizes_.empty() ? std::size_t(settings_.N) : sizes_.size_at(g, base_N_);
+    }
+    /// Individuals alive now.
+    [[nodiscard]] std::size_t size_at_last() const {
+        return last_size_ ? last_size_ : std::size_t(settings_.N);
+    }
+
+    // Theory assumes one random-mating population, or selfing via Ne.
+    [[nodiscard]] bool standard_ancestry() const {
+        return settings_.demes == 1 && settings_.mating != "clonal" && settings_.mating != "selfing";
+    }
+    [[nodiscard]] bool has_neutral_theory() const {
+        return settings_.demes == 1 && settings_.mating != "clonal";
+    }
+    [[nodiscard]] double effective_size(double N) const {
+        return settings_.mating == "selfing" ? N * (2 - settings_.selfing_rate) / 2 : N;
+    }
+
+    void check_event(const Json& e) const {
+        auto within = [&](const char* key, double min, double max, bool whole, bool optional = false) {
+            if (optional && e[key].is_null()) return;
+            const double x = e[key].number(key);
+            if (!(x >= min && x <= max) || (whole && x != std::floor(x))) {
+                char range[80];
+                std::snprintf(range, sizeof range, " must be %s from %g to %g",
+                              whole ? "a whole number" : "a number", min, max);
+                throw std::invalid_argument(std::string(key) + range);
+            }
+        };
+        const auto& type = e["type"].string("event type");
+        if (type == "set") {
+            Settings copy = settings_;
+            copy.assign(e["values"], true);
+            if (e["values"]["N"].is_null()) copy.check_size(double(std::max(size(), base_N_)));
+        } else if (type == "bottleneck") {
+            within("size", 2, 10000, true);
+            within("duration", 1, 1e6, true);
+            settings_.check_size(e["size"].number("size"));
+        } else if (type == "growth") {
+            within("rate", 1e-4, 1, false);
+            within("max", 2, 10000, true);
+            settings_.check_size(e["max"].number("max"));
+        } else if (type == "sweep") {
+            within("s", -1, 1, false);
+            within("h", 0, 1, false, true);
+            within("copies", 1, 20000, true, true);
+            within("site", 0, settings_.sites - 1, true, true);
+            if (!e["reintroduce"].is_null()) (void)e["reintroduce"].boolean("reintroduce");
+        } else {
+            throw std::invalid_argument("Unknown event type: " + type);
+        }
+    }
+
+    // ── Allele trajectories of the first replicate ──────────────────────────
+    // An allele is followed from when it first reaches 5% until it is lost or
+    // fixed.  Entries in a sample: {k: line number, f: frequency} plus, when a
+    // line starts, its site and s.
+    struct Line { std::size_t k; AlleleID id; Generation origin; std::size_t site; };
+
+    void trajectories(const Replicate& r, const Census& c) {
+        constexpr double kShowFrom = 0.05;
+        constexpr std::size_t kMaxLines = 40;      // the introduced mutation always gets one
+        const double n = double(r.pop.storage().num_haplotypes());
+        auto report = [&](std::size_t k, double f) { moves_.push_back(Json::Object{{"k", k}, {"f", f}}); };
+
+        std::vector<std::uint8_t> shown(c.count.size(), 0);
+        std::erase_if(lines_, [&](const Line& line) {
+            const bool same = r.table.state(line.id) != AlleleState::Free &&
+                              r.table[line.id].origin_gen == line.origin && c.count[line.id] > 0 &&
+                              c.site[line.id] == line.site;
+            if (!same) {
+                // Gone: lost, or fixed and then reset by GC.
+                const auto& subs = r.sim.substitutions();
+                const bool fixed = std::any_of(subs.begin(), subs.end(), [&](const Substitution& x) {
+                    return x.allele_id == line.id && x.site == line.site && x.fixation_gen > line.origin;
+                });
+                report(line.k, fixed ? 1 : 0);
+                return true;
+            }
+            report(line.k, c.count[line.id] / n);
+            shown[line.id] = 1;
+            if (c.count[line.id] == n) done_.push_back({line.id, line.origin});
+            return c.count[line.id] == n;
+        });
+
+        std::vector<std::pair<std::uint32_t, AlleleID>> candidates;
+        for (std::size_t a = 1; a < c.count.size(); ++a)
+            if (!shown[a] && c.count[a] >= kShowFrom * n && c.count[a] < n &&
+                std::none_of(done_.begin(), done_.end(), [&](auto& d) {
+                    return d.first == a && d.second == r.table[AlleleID(a)].origin_gen; }))
+                candidates.emplace_back(c.count[a], AlleleID(a));
+        std::sort(candidates.rbegin(), candidates.rend());
+        for (auto [count, id] : candidates) {
+            if (lines_.size() >= kMaxLines && !(r.tracked && id == r.tracked->id)) continue;
+            lines_.push_back({next_line_++, id, r.table[id].origin_gen, c.site[id]});
+            moves_.push_back(Json::Object{{"k", lines_.back().k}, {"f", count / n},
+                                          {"site", std::size_t(c.site[id])}, {"s", r.table[id].sel_coeff}});
+        }
+    }
+
+    Settings settings_;
+    std::vector<std::unique_ptr<Replicate>> reps_;
+    std::vector<std::pair<Generation, Json>> pending_;
+    Json::Array log_;
+    Generation gen_ = 0;
+
+    DemographicSchedule sizes_;            // current size-changing event, if any
+    std::size_t base_N_ = 0, last_size_ = 0;
+    double expected_pi_ = 0;
+    double ms_per_generation_ = 1;
+
+    std::vector<double> sfs_ = std::vector<double>(kSfsBins, 0);
+    std::vector<Line> lines_;
+    std::vector<std::pair<AlleleID, Generation>> done_;   // fixed, still in the genotypes
+    std::size_t next_line_ = 0;
+    Json::Array moves_;
+};
+
+}  // namespace gensim::app
