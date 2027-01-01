@@ -144,6 +144,15 @@ All headers are included by **`gensim.hpp`** for single-include convenience.
 | GCC | 12+ | `g++ -O3 -std=c++20 -Iinclude -o gensim src/main.cpp` |
 | Clang | 15+ | `clang++ -O3 -std=c++20 -Iinclude -o gensim src/main.cpp` |
 
+### Tests
+
+```bash
+g++ -O2 -std=c++20 -Iinclude -o test_inheritance tests/test_inheritance.cpp
+./test_inheritance      # exits non-zero on failure
+```
+
+`tests/test_inheritance.cpp` checks Mendelian transmission, neutral diversity against theory, that selection policies take effect with every mating system, and clonal reproduction versus selfing.
+
 ### VS Code IntelliSense
 
 If the C/C++ extension shows concept errors, configure `.vscode/c_cpp_properties.json`:
@@ -521,6 +530,8 @@ struct RecombinationMap {
 
 **Signature:** `operator()(const Storage&, Storage&, hap0, hap1, offspring_hap, mt19937_64&) const`
 
+Policies start copying from `hap0`. `Population::recombine()` randomises which parental haplotype is passed first, so that both are transmitted equally often at every site. If you call a policy directly, you must do the same.
+
 ### Example: recombination hotspot
 
 ```cpp
@@ -559,7 +570,7 @@ Fitness policies evaluate the fitness of a single individual from their genotype
 
 **Header:** `selection.hpp`
 
-Selection policies choose a parent index given a vector of fitnesses. They are used by the basic `Simulation` driver (directly) and as a fallback when no mating system is specified.
+Selection policies choose a parent index given a vector of fitnesses. `AdvancedSimulation` passes its selection policy to the mating system, which applies it to the individuals eligible for each parental role. The basic `Simulation` driver always uses fitness-proportionate selection.
 
 | Policy | Fields | Mechanism |
 |--------|--------|-----------|
@@ -570,6 +581,8 @@ Selection policies choose a parent index given a vector of fitnesses. They are u
 | `BoltzmannSelection` | `temperature = 1.0` | P(i) ∝ exp(w(i)/T). Uses log-sum-exp for stability. |
 
 **Signature:** `operator()(const std::vector<Fitness>&, mt19937_64&) const → size_t`
+
+`make_selector(policy, fitnesses)` returns a callable `(rng) → size_t` for repeated draws from one fitness vector. It builds the `FitnessProportionate` distribution only once.
 
 ---
 
@@ -585,24 +598,29 @@ Mating system policies control how **pairs** of parents are formed. They sit bet
 struct ParentPair {
     size_t parent0;   // contributes haplotype 0 to offspring (maternal)
     size_t parent1;   // contributes haplotype 1 to offspring (paternal)
+    bool   clonal = false;  // copy parent0's genome without meiosis
 };
 ```
 
-When `parent0 == parent1`, the offspring is selfed.
+When `parent0 == parent1`, the offspring is selfed (two independent gametes from one parent), unless `clonal` is set, in which case it is an exact copy of `parent0`.
 
 ### Policies
 
 | Policy | Fields | Description |
 |--------|--------|-------------|
-| `RandomMating` | — | Both parents drawn fitness-weighted independently. Default for Wright–Fisher. |
-| `SexualMating` | — | Requires Male + Female. Parent0 = female, Parent1 = male. Maintains separate per-sex fitness distributions. |
+| `RandomMating` | — | Both parents drawn independently by the selection policy. Default for Wright–Fisher. |
+| `SexualMating` | — | Requires Male + Female. Parent0 = female, Parent1 = male. Applies the selection policy within each sex. |
 | `SelfingMating` | `selfing_rate = 0.0` | With probability σ, offspring from one parent (p0 == p1). Otherwise two random parents. |
 | `MonogamousMating` | — (stateful) | Each individual mates with at most one partner. Tracks paired set. Call `reset(N)` each generation. |
-| `AssortativeMating` | `trait_index = 0`, `strength = 1.0` | Second parent weighted by exp(−strength·\|z_i − z_first\|). Requires `Individual::traits` to be filled. |
-| `ClonalMating` | — | Asexual reproduction: p0 == p1 always. |
+| `AssortativeMating` | `trait_index = 0`, `strength = 1.0` | Second parent chosen with fitnesses multiplied by exp(−strength·\|z_i − z_first\|). Requires `Individual::traits` to be filled. |
+| `ClonalMating` | — | Asexual reproduction: both haplotypes copied intact from one parent, then mutated. |
 | `SexualSelfingMating` | `selfing_rate = 0.0`, `hermaphroditic = true` | Combined sexual + selfing pathway for monoecious species. |
 
-**Signature:** `operator()(const vector<Individual>&, const vector<Fitness>&, mt19937_64&) const → ParentPair`
+**Signatures:**
+- `operator()(const vector<Individual>&, const vector<Fitness>&, const Selection&, mt19937_64&) const → ParentPair`
+- `operator()(const vector<Individual>&, const vector<Fitness>&, mt19937_64&) const → ParentPair` (uses `FitnessProportionate`)
+
+A custom mating system may provide only the second form, but `AdvancedSimulation` then refuses to compile with any selection policy other than `FitnessProportionate`.
 
 ### Utility functions
 
@@ -927,6 +945,7 @@ public:
     void compute_fitness();                          // fills fitness_cache_
     size_t select_parent(mt19937_64& rng) const;     // fitness-proportionate
     void recombine(size_t parent_ind, size_t offspring_hap, mt19937_64& rng);
+    void clone(size_t parent_ind, size_t offspring_ind);  // exact diploid copy
     void mutate(Generation gen, mt19937_64& rng);
     void advance();                                  // swap_buffers()
     void prepare_offspring_buffer();                 // clears back buffer (sparse only)
@@ -1022,7 +1041,7 @@ public:
 1. `on_generation_start` hook
 2. `compute_fitness()` → `on_post_fitness`
 3. `on_pre_selection_mut` (mutable hook)
-4. For each offspring: `mating_system_(inds, fit, rng)` → `ParentPair` → `recombine()` each
+4. For each offspring: `mating_(inds, fit, selection, rng)` → `ParentPair` → `recombine()` each, or `clone()` if clonal
 5. `on_post_recombination`
 6. `mutate()` → `on_post_mutation`
 7. `advance()` (swap buffers)
@@ -1556,8 +1575,10 @@ struct EpistaticFitness {
 
 ```cpp
 struct AgeDependentMating {
+    template <typename Selection>
     ParentPair operator()(const std::vector<Individual>& inds,
                            const std::vector<Fitness>& fit,
+                           const Selection& selection,
                            std::mt19937_64& rng) const {
         // Weight by fitness × age-dependent fecundity
         std::vector<double> weights(inds.size());
@@ -1565,11 +1586,10 @@ struct AgeDependentMating {
             double fecundity = (inds[i].age >= 2 && inds[i].age <= 10) ? 1.0 : 0.1;
             weights[i] = fit[i] * fecundity;
         }
-        std::discrete_distribution<size_t> dist(weights.begin(), weights.end());
-        return {dist(rng), dist(rng)};
+        auto pick = make_selector(selection, weights);
+        return {pick(rng), pick(rng)};
     }
 };
-static_assert(gensim::MatingSystemConcept<AgeDependentMating>);
 ```
 
 ### Custom selection policy

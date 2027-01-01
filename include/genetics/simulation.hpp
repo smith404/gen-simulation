@@ -37,6 +37,7 @@
 #include "selection.hpp"
 #include "types.hpp"
 
+#include <concepts>
 #include <cstdint>
 #include <functional>
 #include <iostream>
@@ -133,8 +134,9 @@ private:
 // Template parameters:
 //   PopType         — Population<Storage, Mut, Rec, Fit>
 //   SelectionPolicy — callable (fitnesses, rng) → index  (default: FitnessProportionate)
-//   MatingSystem    — callable (individuals, fitnesses, rng) → ParentPair
-//                     (default: RandomMating)
+//   MatingSystem    — callable (individuals, fitnesses, selection, rng)
+//                     → ParentPair  (default: RandomMating).  The form without
+//                     `selection` is accepted only with FitnessProportionate.
 //
 // Features over basic Simulation:
 //   • Pluggable selection policy (instead of hardcoded fitness-proportionate)
@@ -235,14 +237,18 @@ public:
 
         for (std::size_t i = 0; i < N; ++i) {
             // Use the mating system to produce a parent pair.
-            // The mating system combines fitness-weighted selection with
+            // The mating system combines the selection policy with
             // biological constraints (sex, selfing, assortative, etc.).
-            ParentPair pair = mating_(inds, fit, rng_);
+            ParentPair pair = choose_parents(inds, fit);
             std::size_t p0 = pair.parent0;
             std::size_t p1 = pair.parent1;
 
-            pop_.recombine(p0, 2 * i, rng_);
-            pop_.recombine(p1, 2 * i + 1, rng_);
+            if (pair.clonal) {
+                pop_.clone(p0, i);
+            } else {
+                pop_.recombine(p0, 2 * i, rng_);
+                pop_.recombine(p1, 2 * i + 1, rng_);
+            }
 
             // Record ancestry if tracking is enabled.
             if (tracker_) {
@@ -311,6 +317,20 @@ public:
     [[nodiscard]] SimulationEvents<PopType>& events() noexcept { return events_; }
 
 private:
+    ParentPair choose_parents(const std::vector<Individual>& inds,
+                              const std::vector<Fitness>& fit)
+    {
+        if constexpr (requires { mating_(inds, fit, sel_policy_, rng_); }) {
+            return mating_(inds, fit, sel_policy_, rng_);
+        } else {
+            static_assert(std::same_as<SelectionPolicy, FitnessProportionate>,
+                "This mating system does not accept a selection policy, so the "
+                "policy would be ignored.  Give it an operator()(individuals, "
+                "fitnesses, selection, rng).");
+            return mating_(inds, fit, rng_);
+        }
+    }
+
     PopType&                       pop_;
     std::mt19937_64                rng_;
     SelectionPolicy                sel_policy_;

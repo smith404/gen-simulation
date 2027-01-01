@@ -183,4 +183,27 @@ struct BoltzmannSelection {
     }
 };
 
+// ─────────────────────────────────────────────────────────────────────────────
+// make_selector — bind a policy to one fitness vector for repeated draws.
+// ─────────────────────────────────────────────────────────────────────────────
+// Returns a callable (rng) → index.  FitnessProportionate builds its
+// distribution once; other policies are called for each draw.  `policy` and
+// `fitnesses` must outlive the returned callable.
+// ─────────────────────────────────────────────────────────────────────────────
+template <typename SelectionPolicy>
+requires SelectionPolicyConcept<SelectionPolicy>
+[[nodiscard]] auto make_selector(const SelectionPolicy& policy,
+                                 const std::vector<Fitness>& fitnesses)
+{
+    if constexpr (std::same_as<SelectionPolicy, FitnessProportionate>) {
+        return [dist = std::discrete_distribution<std::size_t>(
+                    fitnesses.begin(), fitnesses.end())]
+               (std::mt19937_64& rng) mutable -> std::size_t { return dist(rng); };
+    } else {
+        return [&policy, &fitnesses](std::mt19937_64& rng) -> std::size_t {
+            return policy(fitnesses, rng);
+        };
+    }
+}
+
 }  // namespace gensim

@@ -26,6 +26,7 @@
 #include <memory>
 #include <numeric>
 #include <random>
+#include <utility>
 #include <vector>
 
 namespace gensim {
@@ -94,13 +95,26 @@ public:
 
     /// Produce one offspring haplotype by recombining two parental haplotypes
     /// and write it into the offspring buffer at position `offspring_hap`.
+    ///
+    /// Recombination policies start copying from the first haplotype they are
+    /// given, so the order is randomised here.  Without this, sites left of the
+    /// first crossover would always come from haplotype 0 (non-Mendelian).
     void recombine(std::size_t parent_ind,
                    std::size_t offspring_hap,
                    std::mt19937_64& rng) {
         // The two parental haplotypes.
         std::size_t h0 = 2 * parent_ind;
         std::size_t h1 = 2 * parent_ind + 1;
+        if (std::bernoulli_distribution(0.5)(rng)) std::swap(h0, h1);
         rec_policy_(storage_, storage_, h0, h1, offspring_hap, rng);
+    }
+
+    /// Copy both haplotypes of a parent, unrecombined, into offspring
+    /// `offspring_ind` (asexual reproduction).
+    void clone(std::size_t parent_ind, std::size_t offspring_ind) {
+        const std::size_t L = storage_.num_sites();
+        storage_.copy_segment(2 * parent_ind,     2 * offspring_ind,     0, L);
+        storage_.copy_segment(2 * parent_ind + 1, 2 * offspring_ind + 1, 0, L);
     }
 
     /// Apply mutations to all offspring haplotypes in the back buffer.

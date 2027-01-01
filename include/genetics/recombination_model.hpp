@@ -14,6 +14,10 @@
 //   void operator()(const Storage& parents, Storage& offspring,
 //                   size_t parent_hap0, size_t parent_hap1,
 //                   size_t offspring_hap, RNG& rng) const;
+//
+// Policies copy from parent_hap0 up to the first crossover.  The caller must
+// randomise which parental haplotype is passed first (Population::recombine()
+// and MultiChromGenome::meiosis() do), or transmission is not Mendelian.
 // =============================================================================
 #pragma once
 

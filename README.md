@@ -37,6 +37,8 @@ include/genetics/
   serialization.hpp        Binary checkpoint / restore
 src/
   main.cpp                 Runnable demo (all features)
+tests/
+  test_inheritance.cpp     Tests for transmission, selection and mating
 README.md                  This file
 ```
 
@@ -128,6 +130,13 @@ cl /O2 /std:c++20 /EHsc /Iinclude src\main.cpp /Fe:gensim.exe
 
 ```powershell
 g++ -O3 -std=c++20 -Iinclude -o gensim.exe src/main.cpp
+```
+
+### Tests
+
+```bash
+g++ -O2 -std=c++20 -Iinclude -o test_inheritance tests/test_inheritance.cpp
+./test_inheritance
 ```
 
 ---
@@ -235,7 +244,7 @@ Control how parents are paired.  The mating system sits between selection (which
 | `SelfingMating` | Fraction σ of offspring from a single parent |
 | `MonogamousMating` | Each individual mates with at most one partner |
 | `AssortativeMating` | Mate similarity weighted by a quantitative trait |
-| `ClonalMating` | Asexual: offspring = mutated copy of one parent |
+| `ClonalMating` | Asexual: offspring = exact copy of one parent, then mutated |
 | `SexualSelfingMating` | Mixed sexual + selfing with configurable rate |
 
 ```cpp

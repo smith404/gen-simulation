@@ -18,13 +18,21 @@
 //   HeterogeneousMating  – per-deme mating strategies
 //
 // All policies provide:
+//   ParentPair operator()(individuals, fitnesses, selection, rng) const;
 //   ParentPair operator()(individuals, fitnesses, rng) const;
 //
-// where ParentPair = { parent0, parent1 }.  If parent0 == parent1 the
-// offspring is selfed (no recombination between distinct genomes).
+// `selection` is a selection policy (see selection.hpp); it is applied to the
+// fitnesses of the individuals eligible for each parental role.  The second
+// form uses FitnessProportionate.
+//
+// ParentPair = { parent0, parent1, clonal }.  If parent0 == parent1 the
+// offspring is selfed: two independent gametes from one parent.  If `clonal`
+// is set, it is instead an exact copy of parent0.
 // =============================================================================
 #pragma once
 
+#include "concepts.hpp"
+#include "selection.hpp"
 #include "types.hpp"
 
 #include <algorithm>
@@ -42,22 +50,32 @@ namespace gensim {
 struct ParentPair {
     std::size_t parent0;   // contributes haplotype 0 to offspring
     std::size_t parent1;   // contributes haplotype 1 to offspring
+    bool        clonal = false;  // copy parent0's genome without meiosis
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
 // RandomMating — unconstrained random mating (Wright-Fisher default).
 // ─────────────────────────────────────────────────────────────────────────────
-// Both parents are drawn from the same fitness-weighted distribution
+// Both parents are drawn from the whole population by the selection policy,
 // independently.  Self-fertilisation (p0 == p1) can occur by chance when the
 // population is small, but is not forced.
 struct RandomMating {
     [[nodiscard]] ParentPair
-    operator()(const std::vector<Individual>& /*inds*/,
+    operator()(const std::vector<Individual>& inds,
                const std::vector<Fitness>& fitnesses,
                std::mt19937_64& rng) const
     {
-        std::discrete_distribution<std::size_t> dist(
-            fitnesses.begin(), fitnesses.end());
+        return (*this)(inds, fitnesses, FitnessProportionate{}, rng);
+    }
+
+    template <SelectionPolicyConcept Selection>
+    [[nodiscard]] ParentPair
+    operator()(const std::vector<Individual>& /*inds*/,
+               const std::vector<Fitness>& fitnesses,
+               const Selection& selection,
+               std::mt19937_64& rng) const
+    {
+        auto dist = make_selector(selection, fitnesses);
         return { dist(rng), dist(rng) };
     }
 };
@@ -65,13 +83,23 @@ struct RandomMating {
 // ─────────────────────────────────────────────────────────────────────────────
 // SexualMating — requires one Male + one Female parent.
 // ─────────────────────────────────────────────────────────────────────────────
-// Maintains separate fitness distributions for each sex.  Parent0 is always
+// Applies the selection policy within each sex.  Parent0 is always
 // Female (maternal), Parent1 is Male (paternal).  Asserts that both sexes
 // are present.
 struct SexualMating {
     [[nodiscard]] ParentPair
     operator()(const std::vector<Individual>& inds,
                const std::vector<Fitness>& fitnesses,
+               std::mt19937_64& rng) const
+    {
+        return (*this)(inds, fitnesses, FitnessProportionate{}, rng);
+    }
+
+    template <SelectionPolicyConcept Selection>
+    [[nodiscard]] ParentPair
+    operator()(const std::vector<Individual>& inds,
+               const std::vector<Fitness>& fitnesses,
+               const Selection& selection,
                std::mt19937_64& rng) const
     {
         // Partition indices by sex.
@@ -93,8 +121,8 @@ struct SexualMating {
         assert(!females.empty() && "SexualMating requires at least one female");
         assert(!males.empty()   && "SexualMating requires at least one male");
 
-        std::discrete_distribution<std::size_t> f_dist(f_fit.begin(), f_fit.end());
-        std::discrete_distribution<std::size_t> m_dist(m_fit.begin(), m_fit.end());
+        auto f_dist = make_selector(selection, f_fit);
+        auto m_dist = make_selector(selection, m_fit);
 
         return { females[f_dist(rng)], males[m_dist(rng)] };
     }
@@ -113,12 +141,21 @@ struct SelfingMating {
     double selfing_rate = 0.0;   // σ ∈ [0, 1]
 
     [[nodiscard]] ParentPair
-    operator()(const std::vector<Individual>& /*inds*/,
+    operator()(const std::vector<Individual>& inds,
                const std::vector<Fitness>& fitnesses,
                std::mt19937_64& rng) const
     {
-        std::discrete_distribution<std::size_t> dist(
-            fitnesses.begin(), fitnesses.end());
+        return (*this)(inds, fitnesses, FitnessProportionate{}, rng);
+    }
+
+    template <SelectionPolicyConcept Selection>
+    [[nodiscard]] ParentPair
+    operator()(const std::vector<Individual>& /*inds*/,
+               const std::vector<Fitness>& fitnesses,
+               const Selection& selection,
+               std::mt19937_64& rng) const
+    {
+        auto dist = make_selector(selection, fitnesses);
         std::uniform_real_distribution<double> u01(0.0, 1.0);
 
         std::size_t p0 = dist(rng);
@@ -153,6 +190,16 @@ struct MonogamousMating {
                const std::vector<Fitness>& fitnesses,
                std::mt19937_64& rng)
     {
+        return (*this)(inds, fitnesses, FitnessProportionate{}, rng);
+    }
+
+    template <SelectionPolicyConcept Selection>
+    [[nodiscard]] ParentPair
+    operator()(const std::vector<Individual>& inds,
+               const std::vector<Fitness>& fitnesses,
+               const Selection& selection,
+               std::mt19937_64& rng)
+    {
         // Build available-only distributions each time.
         thread_local std::vector<Fitness> avail_fit;
         thread_local std::vector<std::size_t> avail_idx;
@@ -168,13 +215,11 @@ struct MonogamousMating {
 
         // Fall back to full pool if everyone is paired.
         if (avail_idx.size() < 2) {
-            std::discrete_distribution<std::size_t> dist(
-                fitnesses.begin(), fitnesses.end());
+            auto dist = make_selector(selection, fitnesses);
             return { dist(rng), dist(rng) };
         }
 
-        std::discrete_distribution<std::size_t> dist(
-            avail_fit.begin(), avail_fit.end());
+        auto dist = make_selector(selection, avail_fit);
         std::size_t i0 = avail_idx[dist(rng)];
         std::size_t i1 = avail_idx[dist(rng)];
         // Ensure distinct if possible.
@@ -197,8 +242,10 @@ private:
 // AssortativeMating — mate choice based on trait similarity.
 // ─────────────────────────────────────────────────────────────────────────────
 // After selecting a first parent by fitness, the second parent is chosen with
-// probability weighted by:
+// fitnesses weighted by:
 //   w_i * exp(-strength * |z_i - z_first|)
+//
+// i.e. the selection policy sees these products as the fitnesses.
 //
 // where z is the value of trait `trait_index`.  `strength` > 0 gives positive
 // assortative mating (like mates with like), < 0 gives disassortative.
@@ -211,8 +258,17 @@ struct AssortativeMating {
                const std::vector<Fitness>& fitnesses,
                std::mt19937_64& rng) const
     {
-        std::discrete_distribution<std::size_t> dist(
-            fitnesses.begin(), fitnesses.end());
+        return (*this)(inds, fitnesses, FitnessProportionate{}, rng);
+    }
+
+    template <SelectionPolicyConcept Selection>
+    [[nodiscard]] ParentPair
+    operator()(const std::vector<Individual>& inds,
+               const std::vector<Fitness>& fitnesses,
+               const Selection& selection,
+               std::mt19937_64& rng) const
+    {
+        auto dist = make_selector(selection, fitnesses);
 
         std::size_t p0 = dist(rng);
 
@@ -231,8 +287,7 @@ struct AssortativeMating {
             weights[i] = fitnesses[i] * similarity;
         }
 
-        std::discrete_distribution<std::size_t> assort_dist(
-            weights.begin(), weights.end());
+        auto assort_dist = make_selector(selection, weights);
         std::size_t p1 = assort_dist(rng);
         return { p0, p1 };
     }
@@ -241,18 +296,28 @@ struct AssortativeMating {
 // ─────────────────────────────────────────────────────────────────────────────
 // ClonalMating — purely asexual reproduction (no recombination partner).
 // ─────────────────────────────────────────────────────────────────────────────
-// Both parent indices are the same individual, so recombination simply copies
-// the genome (with any mutations applied afterwards).
+// Both haplotypes of the parent are copied intact, without meiosis, so
+// heterozygosity is preserved (mutations are applied afterwards).  This is not
+// the same as selfing, which halves heterozygosity each generation.
 struct ClonalMating {
     [[nodiscard]] ParentPair
-    operator()(const std::vector<Individual>& /*inds*/,
+    operator()(const std::vector<Individual>& inds,
                const std::vector<Fitness>& fitnesses,
                std::mt19937_64& rng) const
     {
-        std::discrete_distribution<std::size_t> dist(
-            fitnesses.begin(), fitnesses.end());
+        return (*this)(inds, fitnesses, FitnessProportionate{}, rng);
+    }
+
+    template <SelectionPolicyConcept Selection>
+    [[nodiscard]] ParentPair
+    operator()(const std::vector<Individual>& /*inds*/,
+               const std::vector<Fitness>& fitnesses,
+               const Selection& selection,
+               std::mt19937_64& rng) const
+    {
+        auto dist = make_selector(selection, fitnesses);
         std::size_t p = dist(rng);
-        return { p, p };
+        return { p, p, /*clonal=*/true };
     }
 };
 
@@ -271,27 +336,35 @@ struct SexualSelfingMating {
                const std::vector<Fitness>& fitnesses,
                std::mt19937_64& rng) const
     {
+        return (*this)(inds, fitnesses, FitnessProportionate{}, rng);
+    }
+
+    template <SelectionPolicyConcept Selection>
+    [[nodiscard]] ParentPair
+    operator()(const std::vector<Individual>& inds,
+               const std::vector<Fitness>& fitnesses,
+               const Selection& selection,
+               std::mt19937_64& rng) const
+    {
         std::uniform_real_distribution<double> u01(0.0, 1.0);
 
         if (u01(rng) < selfing_rate) {
             // Selfing: pick one parent, use it for both slots.
-            std::discrete_distribution<std::size_t> dist(
-                fitnesses.begin(), fitnesses.end());
+            auto dist = make_selector(selection, fitnesses);
             std::size_t p = dist(rng);
             return { p, p };
         }
 
         if (hermaphroditic) {
             // Outcrossing in a hermaphroditic population.
-            std::discrete_distribution<std::size_t> dist(
-                fitnesses.begin(), fitnesses.end());
+            auto dist = make_selector(selection, fitnesses);
             std::size_t p0 = dist(rng);
             std::size_t p1 = dist(rng);
             return { p0, p1 };
         } else {
             // Strict sexual mating.
             SexualMating sex_mate;
-            return sex_mate(inds, fitnesses, rng);
+            return sex_mate(inds, fitnesses, selection, rng);
         }
     }
 };
