@@ -149,7 +149,7 @@ static void test_parent_offspring() {
         }
     g.swap_buffers();
     AlleleTable t;
-    for (const auto [e, h] : {std::pair{0.5, 1.4}, {-0.7, 0.1}, {0.6, 1.2}, {0.9, 0.0}})
+    for (const auto& [e, h] : {std::pair{0.5, 1.4}, {-0.7, 0.1}, {0.6, 1.2}, {0.9, 0.0}})
         (void)t.new_allele({0, e, h, ""});
 
     const DominanceTraitModel model;
