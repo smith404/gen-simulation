@@ -229,6 +229,84 @@ static void test_trait_fitness() {
     near(f[3], 1.2, 1e-12, "frequency dependence, same bin");
 }
 
+// ── Selection on traits in a simulation ─────────────────────────────────────
+using TraitPop = Population<DenseHaplotypes, BernoulliInfiniteAlleles, MultiBreakpoint, NeutralFitness>;
+
+// The breeder's equation: with w = 1 + βz, one generation changes the mean by
+// β V_A / w̄.  Dominance and environmental noise must not add to the response.
+static void test_response() {
+    const std::size_t N = 40000, L = 12;
+    const double beta = 0.1;
+    auto t = random_alleles(4);
+    TraitPop pop(N, L, {0.0}, {20.0}, {}, t);
+    std::mt19937_64 rng(12);
+    for (std::size_t h = 0; h < 2 * N; ++h)
+        for (std::size_t s = 0; s < L; ++s) pop.storage().hap_ptr(h)[s] = AlleleID(rng() % 4);
+    const DominanceTraitModel genes, noisy{1.0};
+    auto mean_g = [&] {
+        double sum = 0;
+        for (std::size_t i = 0; i < pop.size(); ++i) sum += genes.genetic_value(pop.storage(), i, t);
+        return sum / double(pop.size());
+    };
+    const double before = mean_g(), va = additive_genetic_variance(genes, pop.storage(), t);
+    AdvancedSimulation<TraitPop> sim(pop, 3);
+    sim.set_trait_selection(noisy, DirectionalTraitFitness{0, beta});
+    double expected = 0, lowest = 1;
+    SimulationEvents<TraitPop> events;
+    events.on_post_fitness = [&](Generation, const TraitPop& p) {
+        expected = beta * va / p.mean_fitness();
+        lowest = *std::min_element(p.fitness().begin(), p.fitness().end());
+    };
+    sim.set_events(events);
+    sim.run(1);
+    std::vector<double> g;
+    for (std::size_t i = 0; i < N; ++i) g.push_back(genes.genetic_value(pop.storage(), i, t));
+    const double vg = variance(g), se = std::sqrt(vg / double(N));
+    near(mean_g() - before, expected, 4 * se, "breeder's equation");
+    check(lowest > 0, "fitness is linear in the trait here");
+    check(expected * (vg / va - 1) > 8 * se, "the test can tell V_A from V_G");
+}
+
+static void test_moving_optimum() {
+    AlleleTable t;
+    TraitPop pop(300, 40, {0.0}, {20.0}, {}, t);
+    std::mt19937_64 rng(1);
+    for (std::size_t s = 0; s < 40; ++s) {
+        const AlleleID a = t.new_allele({0, s % 2 ? 0.5 : -0.5, 0.5, ""});
+        for (std::size_t h = 0; h < 600; ++h) if (rng() & 1) pop.storage().hap_ptr(h)[s] = a;
+    }
+    AdvancedSimulation<TraitPop> sim(pop, 2);
+    sim.set_trait_selection(AdditiveTraitModel{}, MovingOptimumFitness{{0.0, 0.1}, 4.0});
+    auto trait = [&] {
+        pop.compute_traits(AdditiveTraitModel{}, rng);
+        return compute_trait_statistics(pop.individuals(), 0).mean;
+    };
+    near(trait(), 0, 0.6, "trait before selection");
+    sim.run(60);
+    near(trait(), 6, 1.5, "the trait follows a moving optimum");
+}
+
+static void test_driver_details() {
+    AlleleTable t;
+    const AlleleID a = t.new_allele({0, 1.0, 0.5, ""});
+    TraitPop pop(4, 1, {0.0}, {}, {}, t);
+    pop.storage().hap_ptr(0)[0] = a;                       // only individual 0 has trait 1
+    AdvancedSimulation<TraitPop> sim(pop, 2);
+    std::vector<Fitness> seen;
+    SimulationEvents<TraitPop> events;
+    events.on_post_fitness = [&](Generation, const TraitPop& p) { seen = p.fitness(); };
+    sim.set_events(events).set_trait_selection(AdditiveTraitModel{}, FrequencyDependentFitness{1.0, 0, 0.1});
+    sim.run(1);
+    check(seen == std::vector<Fitness>{1.75, 1.25, 1.25, 1.25}, "frequency dependence in a simulation");
+
+    auto rejected = [&](std::vector<Fitness> w) {
+        try { pop.set_fitness(std::move(w)); } catch (const std::invalid_argument&) { return true; }
+        return false;
+    };
+    check(rejected({1, 1, 1}) && rejected({1, 1, 1, -1}) && rejected({1, 1, 1, NAN}) && !rejected({1, 0, 2, 1}),
+          "set_fitness checks its values");
+}
+
 static void test_phenotypes_only() {
     std::mt19937_64 rng(6);
     std::normal_distribution<double> z(2, 2);
@@ -251,6 +329,9 @@ int main() {
     test_parent_offspring();
     test_population();
     test_trait_fitness();
+    test_response();
+    test_moving_optimum();
+    test_driver_details();
     test_phenotypes_only();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

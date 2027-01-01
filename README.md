@@ -13,8 +13,9 @@ g++ -O3 -std=c++20 -Iinclude -pthread -o gensim src/main.cpp
 
 Then open <http://localhost:8080>. Everything runs on your own computer, and other computers cannot connect.
 
-- **Choose an example** (drift, selective sweep, bottleneck, islands, selfing, harmful mutations) or set up your own population, and press **Run**.
+- **Choose an example** (drift, selective sweep, bottleneck, islands, selfing, harmful mutations, adaptation of a trait) or set up your own population, and press **Run**.
 - **Change it while it runs**: population size, mutation, recombination, selection, mating and migration.
+- **Select on a trait** that many mutations influence, and move its optimum to see the population adapt.
 - **Cause events**: introduce a mutation and follow its sweep, start a bottleneck, or let the population grow.
 - **Watch** allele frequencies, diversity, fitness, Fst, Fis, the frequency spectrum, linkage disequilibrium and population size, for up to 50 replicates, with theoretical expectations where they are known.
 - **Save the genotypes** as VCF for other programs. `./gensim run gensim-settings.json --genotypes out.vcf` also writes PLINK (`.ped`), EIGENSTRAT (`.geno`) and ms files.
@@ -334,9 +335,17 @@ Map genotype → phenotype → fitness with the standard P = G + E model.
 | `StabilizingTraitFitness` | w = exp(−(z−θ)²/(2Vs)) |
 | `DirectionalTraitFitness` | w = 1 + β·z |
 | `CorrelationalTraitFitness` | Two-trait fitness with correlation |
+| `MovingOptimumFitness` | Stabilizing selection with a moving optimum |
 | `MovingOptimumSchedule` | Time-varying optimum (linear + sinusoidal) |
 | `FrequencyDependentFitness` | Rare-allele advantage/disadvantage |
 | `compute_trait_statistics()` | V_P, V_G, V_A, and heritability in the broad (H²) and narrow (h²) sense |
+
+```cpp
+// Alleles act on the trait; the population itself has NeutralFitness.
+AdvancedSimulation<Pop> sim(pop, 42);
+sim.set_trait_selection(AdditiveTraitModel{/*env_variance=*/0.5},
+                        StabilizingTraitFitness{/*trait=*/0, /*optimum=*/5.0, /*Vs=*/10.0});
+```
 
 ### Variable mutation rates (`mutation_rate_map.hpp`)
 

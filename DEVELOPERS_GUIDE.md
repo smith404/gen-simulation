@@ -853,7 +853,25 @@ std::cout << stats.mean << "  h2=" << stats.heritability << "\n";
 
 `compute_traits()` accepts any callable `(storage, table, Individual&, rng)`; all three trait models are. Traits describe the current individuals, so compute them again after each generation that needs them, for example in `on_post_advance_mut`.
 
-The trait fitness functions take `(individuals, index)` and are not fitness policies of `Population`. To select on a trait whose value is the sum of allele effects, without environmental noise, use `StabilizingSelectionFitness` (§10).
+### Selection on traits
+
+```cpp
+using Pop = Population<DenseHaplotypes, DFEMutation, MultiBreakpoint, NeutralFitness>;
+Pop pop(500, 2000, DFEMutation{1e-5, NormalDFE{0.0, 0.5}}, MultiBreakpoint{5.0}, {}, table);
+
+AdvancedSimulation<Pop> sim(pop, 42);
+sim.set_trait_selection(AdditiveTraitModel{0.5},                      // V_E = 0.5
+                        MovingOptimumFitness{{0.0, 0.01}, 10.0});     // +0.01 per generation, Vs = 10
+sim.run(1000);
+```
+
+In every generation, `set_trait_selection(model, fitness)` computes all traits and multiplies each individual's fitness by the trait fitness. Any of these work as `fitness`:
+
+- `fitness(individuals, i)`, such as `StabilizingTraitFitness`
+- `fitness(individuals, i, generation)`, such as `MovingOptimumFitness`
+- an object with `compute_adjustments(individuals)`, such as `FrequencyDependentFitness`
+
+Use `NeutralFitness` in the population: the trait models read effects from `sel_coeff`, which the other fitness policies would count a second time. After a step, `Individual::traits` still holds the values of the parents that were in the same slots; call `compute_traits()` for the current ones. The settings are not part of a checkpoint.
 
 ---
 
@@ -957,6 +975,7 @@ public:
     void recombine(size_t parent_ind, size_t offspring_hap, mt19937_64& rng);
     void clone(size_t parent_ind, size_t offspring_ind);  // exact diploid copy
     void mutate(Generation gen, mt19937_64& rng);
+    void set_fitness(std::vector<Fitness> fitness);  // replaces the computed values
     size_t offspring_size() const;                   // size() unless changed
     void set_offspring_size(size_t new_N, mt19937_64& rng);
     void advance();                                  // swap_buffers()
@@ -1031,6 +1050,7 @@ public:
     // Fluent configuration
     auto& set_events(SimulationEvents<PopType> ev);
     auto& set_demographics(DemographicSchedule sched);
+    auto& set_trait_selection(TraitModel model, TraitFitness fitness);
     auto& set_migration(MigrationMatrix matrix);          // demes from Individual::deme
     auto& set_migration(const DemeAssignment& demes, MigrationMatrix matrix);
     auto& enable_ancestry(bool flag = true);
@@ -1053,7 +1073,7 @@ public:
 
 **Generation loop (advanced):**
 1. `on_generation_start` hook
-2. `compute_fitness()` → `on_post_fitness`
+2. `compute_fitness()`, then selection on traits if set → `on_post_fitness`
 3. `on_pre_selection_mut` (mutable hook), then the demographic schedule sets the offspring count
 4. With demes, draw each offspring's source deme. For each offspring: mating system → `ParentPair` → `recombine()` each, or `clone()` if clonal
 5. `on_post_recombination`
@@ -1825,6 +1845,8 @@ for (int t = 0; t < num_threads; ++t)
 **How it works.** The library fixes its models at compile time. `Engine` uses one `Population` type whose policies can be adjusted at run time: `DFEMutation` with a `MixtureDFE`, `MultiBreakpoint`, `LiveFitness` and `LiveMating`. The page drives the simulation: each `/api/advance` request runs some generations within a time budget and returns samples. Nothing runs between requests.
 
 **Repeatable runs.** Results depend only on the settings and on the events with their generations, never on timing, sampling or the number of threads. Keep it that way when adding features: draw random numbers for events from `Replicate::event_rng`, and change a running simulation only through `Engine::apply()`, which logs the event. `test_repeatable` checks this.
+
+**Traits.** With `fitness` set to `trait`, `sel_coeff` is an effect on a trait and `LiveFitness` applies stabilizing selection. That changes the meaning of every allele, so switching needs a restart.
 
 **Genotype files.** `Engine::write_genotypes()` and `save_genotypes()` use the library's exporters. The page saves the first replicate as VCF; `gensim run --genotypes FILE` saves all of them, in the format of the file name.
 
