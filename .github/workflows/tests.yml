@@ -1,0 +1,46 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.compiler }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++, clang++]
+    steps:
+      - uses: actions/checkout@v4
+
+      # Every tests/test_*.cpp is picked up automatically.
+      - name: Build
+        run: |
+          mkdir build
+          ls src/main.cpp tests/test_*.cpp | xargs -P "$(nproc)" -I{} sh -c '
+            ${{ matrix.compiler }} -O2 -std=c++20 -Wall -Wextra -Werror -Iinclude -pthread \
+              -o "build/$(basename "$1" .cpp)" "$1"' sh {}
+
+      # Run from the repository root: test_app needs src/app/web/index.html.
+      - name: Test
+        run: |
+          failed=0
+          for t in build/test_*; do
+            echo "== $t"
+            "$t" || { echo "::error::$t failed"; failed=1; }
+          done
+          exit $failed
+
+      - name: Demo
+        run: ./build/main > /dev/null
