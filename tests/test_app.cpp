@@ -152,6 +152,35 @@ static void test_variations() {
     std::filesystem::remove(path);
 }
 
+// ── Selection on a trait ────────────────────────────────────────────────────
+static void test_trait() {
+    const std::string settings = R"({"settings":{"fitness":"trait","N":300,"sites":200,"replicates":4,"init_sites":40,
+        "effect_sd":0.5,"width":3,"crossovers":10},"events":[{"gen":10,"type":"set","values":{"optimum":5}}]})";
+    Engine e(Json::parse(settings));
+    const Json start = e.sample();
+    near(mean(start["trait_mean"]), 0, 1e-9, "trait at the start");
+    const auto before = e.advance(10, 10), after = e.advance(150, 150);
+    near(mean(before[0]["trait_mean"]), 0, 0.7, "trait at the first optimum");
+    near(mean(after.back()["trait_mean"]), 5, 0.7, "trait at the new optimum");
+    near(after.back()["optimum"].number("optimum"), 5, 0, "optimum in the sample");
+    check(mean(after.back()["w"]) > 0.85 && mean(after.back()["trait_var"]) > 0, "fitness recovers");
+
+    Engine again(Json::parse(settings));                   // other samples, same results
+    (void)again.advance(160, 7);
+    check(again.sample()["trait_mean"].dump() == e.sample()["trait_mean"].dump(), "trait runs repeat exactly");
+
+    auto refuses = [](Engine& x, const std::string& change) {
+        try { x.apply(Json::parse(change)); } catch (const std::invalid_argument&) { return true; }
+        return false;
+    };
+    check(refuses(e, R"({"type":"set","values":{"fitness":"additive"}})"), "no change from a trait while running");
+    Engine other(Json::parse("{}"));
+    check(refuses(other, R"({"type":"set","values":{"fitness":"trait"}})"), "no change to a trait while running");
+    check(!refuses(other, R"({"type":"set","values":{"fitness":"additive"}})"), "other changes are fine");
+    check(other.sample()["trait_mean"].is_null(), "no trait otherwise");
+    check(rejects(R"({"settings":{"width":0}})"), "width must be positive");
+}
+
 // ── JSON ────────────────────────────────────────────────────────────────────
 static void test_json() {
     const std::string text = R"({"a":[1,-2.5,1e-05,0.1,true,false,null],"b":{"c":"x\"\\é"},"d":[],"e":{}})";
@@ -414,6 +443,7 @@ int main() {
     test_settings();
     test_genotypes();
     test_variations();
+    test_trait();
     test_census();
     test_repeatable();
     test_sizes();

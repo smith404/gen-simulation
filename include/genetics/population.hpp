@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <cassert>
 #include <iterator>
+#include <cmath>
 #include <memory>
 #include <numeric>
 #include <random>
@@ -110,6 +111,16 @@ public:
         for (std::size_t i = 0; i < N; ++i) {
             fitness_cache_[i] = fit_policy_(storage_, i, allele_table_);
         }
+    }
+
+    /// Replace the values from compute_fitness(), e.g. by trait-based ones.
+    void set_fitness(std::vector<Fitness> fitness) {
+        if (fitness.size() != size())
+            throw std::invalid_argument("One fitness value per individual is needed");
+        for (const Fitness w : fitness)
+            if (!(w >= 0.0 && std::isfinite(w)))
+                throw std::invalid_argument("Fitness must be a non-negative number");
+        fitness_cache_ = std::move(fitness);
     }
 
     /// Select a parent index by fitness-proportionate sampling (roulette wheel).

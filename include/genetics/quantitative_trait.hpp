@@ -25,6 +25,7 @@
 //   The trait model is evaluated each generation via
 //   Population::compute_traits() which fills Individual::traits.  Then
 //   a trait-based fitness function uses those trait values.
+//   AdvancedSimulation::set_trait_selection() does both.
 // =============================================================================
 #pragma once
 
@@ -371,6 +372,19 @@ struct MovingOptimumSchedule {
                                          static_cast<double>(g) / period);
         }
         return opt;
+    }
+};
+
+/// Stabilizing selection around an optimum that moves over the generations.
+struct MovingOptimumFitness {
+    MovingOptimumSchedule schedule;
+    double Vs = 1.0;
+    std::size_t trait_index = 0;
+
+    [[nodiscard]] Fitness operator()(const std::vector<Individual>& inds,
+                                     std::size_t ind, Generation g) const noexcept
+    {
+        return StabilizingTraitFitness{trait_index, schedule.optimum_at(g), Vs}(inds, ind);
     }
 };
 

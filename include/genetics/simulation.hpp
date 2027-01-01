@@ -12,6 +12,7 @@
 //      - Pluggable selection policies (see selection.hpp)
 //      - SimulationEvents hooks (see events.hpp)
 //      - DemographicSchedule with automatic population resize
+//      - Selection on quantitative traits (see quantitative_trait.hpp)
 //      - Demes with migration (see migration.hpp)
 //      - Optional AncestryTracker (see ancestry.hpp)
 //      - Periodic garbage collection
@@ -157,6 +158,7 @@ private:
 //   • Pluggable mating system (sex-based, selfing, assortative, etc.)
 //   • SimulationEvents hooks (pre/post each phase, early stop)
 //   • DemographicSchedule integration (automatic N changes)
+//   • Selection on traits, including moving optima and frequency dependence
 //   • Demes connected by a migration matrix, with any mating system
 //   • Optional AncestryTracker (pedigree recording)
 //   • Periodic GC for fixed/lost mutations
@@ -191,6 +193,38 @@ public:
     AdvancedSimulation& set_demographics(DemographicSchedule sched) {
         initial_N_  = pop_.size();
         demo_sched_ = std::move(sched);
+        return *this;
+    }
+
+    /// Select on quantitative traits.  In every generation, `model` computes the
+    /// traits of all individuals (see Population::compute_traits()), and their
+    /// fitness is multiplied by the value of `fitness`, which is either
+    ///   fitness(individuals, i)          e.g. StabilizingTraitFitness,
+    ///   fitness(individuals, i, g)       e.g. MovingOptimumFitness, or has
+    ///   fitness.compute_adjustments(individuals)
+    ///                                    e.g. FrequencyDependentFitness.
+    ///
+    /// The built-in trait models use sel_coeff as the effect on the trait, so
+    /// the population should normally have NeutralFitness.  Otherwise the
+    /// alleles also affect fitness directly.
+    template <typename TraitModel, typename TraitFitness>
+    AdvancedSimulation& set_trait_selection(TraitModel model, TraitFitness fitness) {
+        trait_selection_ = [model = std::move(model), fitness = std::move(fitness)]
+                           (PopType& pop, Generation g, std::mt19937_64& rng) {
+            pop.compute_traits(model, rng);
+            const std::vector<Individual>& inds = pop.individuals();
+            std::vector<Fitness> w = pop.fitness();
+            if constexpr (requires { fitness.compute_adjustments(inds); }) {
+                const auto adjustments = fitness.compute_adjustments(inds);
+                for (std::size_t i = 0; i < w.size(); ++i) w[i] *= adjustments[i];
+            } else {
+                for (std::size_t i = 0; i < w.size(); ++i) {
+                    if constexpr (requires { fitness(inds, i, g); }) w[i] *= fitness(inds, i, g);
+                    else                                             w[i] *= fitness(inds, i);
+                }
+            }
+            pop.set_fitness(std::move(w));
+        };
         return *this;
     }
 
@@ -256,6 +290,7 @@ public:
 
         // ── 1. Fitness evaluation ───────────────────────────────────────────
         pop_.compute_fitness();
+        if (trait_selection_) trait_selection_(pop_, g, rng_);
 
         if (events_.on_post_fitness)
             events_.on_post_fitness(g, pop_);
@@ -479,6 +514,7 @@ private:
     SimulationEvents<PopType>      events_;
     DemographicSchedule            demo_sched_;
     std::size_t                    initial_N_ = 0;  // size before its first event
+    std::function<void(PopType&, Generation, std::mt19937_64&)> trait_selection_;
     std::optional<MigrationMatrix> migration_;
     std::optional<AncestryTracker> tracker_;
     Generation                     gc_interval_ = 0;

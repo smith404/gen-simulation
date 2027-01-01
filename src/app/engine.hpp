@@ -57,6 +57,9 @@ struct Settings {
     double dominance        = 0.5;    // of new mutations
     double selfing_rate     = 0.5;    // with mating == "selfing"
     double migration        = 0.01;   // chance that an offspring is an immigrant
+    double effect_sd        = 0.5;    // of new mutations on the trait, with fitness == "trait"
+    double optimum          = 0;      // of the trait
+    double width            = 5;      // how far from it fitness falls to 61%
     std::string mating  = "random";
     std::string fitness = "multiplicative";
 
@@ -84,6 +87,9 @@ struct Settings {
             {"dominance",        &Settings::dominance,        0, 1,     false, true},
             {"selfing_rate",     &Settings::selfing_rate,     0, 1,     false, true},
             {"migration",        &Settings::migration,        0, 1,     false, true},
+            {"effect_sd",        &Settings::effect_sd,        0, 10,    false, true},
+            {"optimum",          &Settings::optimum,      -1000, 1000,  false, true},
+            {"width",            &Settings::width,         0.01, 1000,  false, true},
         };
         return f;
     }
@@ -107,6 +113,9 @@ struct Settings {
                 throw std::invalid_argument(key + " can only be changed by restarting");
             next.*(field->member) = value.number(key);
         }
+        // sel_coeff means something else for a trait.
+        if (live && next.on_trait() != on_trait())
+            throw std::invalid_argument("fitness can only be changed to or from a trait by restarting");
         next.check();
         *this = next;
     }
@@ -127,7 +136,7 @@ struct Settings {
                 throw std::invalid_argument("Unknown " + name + ": " + v);
         };
         one_of("mating", mating, {"random", "sexual", "selfing", "monogamous", "clonal"});
-        one_of("fitness", fitness, {"multiplicative", "additive"});
+        one_of("fitness", fitness, {"multiplicative", "additive", "trait"});
         if (init_sites > sites) throw std::invalid_argument("init_sites cannot exceed sites");
         if (frac_deleterious + frac_beneficial > 1 + 1e-12)
             throw std::invalid_argument("frac_deleterious and frac_beneficial cannot add up to more than 1");
@@ -153,7 +162,14 @@ struct Settings {
         return o;
     }
 
+    /// Is fitness determined by a quantitative trait, the sum of allele effects?
+    [[nodiscard]] bool on_trait() const { return fitness == "trait"; }
+
     [[nodiscard]] DFEMutation mutation() const {
+        if (on_trait()) {
+            if (effect_sd == 0) return DFEMutation{mu, FixedDFE{0.0}, 0.5};
+            return DFEMutation{mu, NormalDFE{0.0, effect_sd}, 0.5};
+        }
         MixtureDFE mix;
         auto add = [&](double weight, double mean_s) {
             if (weight <= 0) return;
@@ -166,7 +182,7 @@ struct Settings {
         return DFEMutation{mu, mix, dominance};
     }
     [[nodiscard]] bool selects() const {
-        return (frac_deleterious > 0 && mean_deleterious > 0) ||
+        return on_trait() || (frac_deleterious > 0 && mean_deleterious > 0) ||
                (frac_beneficial > 0 && mean_beneficial > 0);
     }
 };
@@ -175,9 +191,12 @@ struct Settings {
 struct LiveFitness {
     bool neutral  = true;    // no selected allele exists: skip the work
     bool additive = false;
+    bool trait    = false;   // stabilizing selection, and not the other two
+    double optimum = 0, width = 1;
 
     Fitness operator()(const DenseHaplotypes& s, std::size_t i, const AlleleTable& t) const {
         if (neutral) return 1.0;
+        if (trait) return StabilizingSelectionFitness{optimum, width * width}(s, i, t);
         return additive ? AdditiveFitness{}(s, i, t) : MultiplicativeFitness{}(s, i, t);
     }
 };
@@ -514,20 +533,26 @@ public:
     /// Current values for the time charts.  Per-replicate lists hold null for
     /// replicates that have died out.
     Json sample() {
-        Json::Array pi, seg, w, fst, fis, track;
+        Json::Array pi, seg, w, fst, fis, track, trait_mean, trait_var;
         bool tracking = false;
         std::vector<double> sfs(kSfsBins, 0);
         std::size_t alive = 0;
         std::vector<std::optional<Census>> census(reps_.size());
+        std::vector<TraitStatistics> traits(reps_.size());
         for_each_replicate([&](std::size_t k) {
             if (reps_[k]->extinct) return;
             census[k].emplace(reps_[k]->census(*this));
-            reps_[k]->pop.compute_fitness();
+            auto& pop = reps_[k]->pop;
+            pop.compute_fitness();
+            if (!settings_.on_trait()) return;
+            std::mt19937_64 unused;                    // no environmental variation
+            pop.compute_traits(AdditiveTraitModel{}, unused);
+            traits[k] = compute_trait_statistics(pop.individuals(), 0);
         });
         for (std::size_t k = 0; k < reps_.size(); ++k) {
             const auto& r = reps_[k];
             if (r->extinct) {
-                for (auto* a : {&pi, &seg, &w, &fst, &fis, &track}) a->emplace_back();
+                for (auto* a : {&pi, &seg, &w, &fst, &fis, &track, &trait_mean, &trait_var}) a->emplace_back();
                 continue;
             }
             const Census& c = *census[k];
@@ -536,6 +561,8 @@ public:
             fst.emplace_back(c.fst);
             fis.emplace_back(c.fis);
             w.emplace_back(r->pop.mean_fitness());
+            trait_mean.emplace_back(traits[k].mean);
+            trait_var.emplace_back(traits[k].variance);
             track.emplace_back(r->tracked ? Json(r->tracked->freq) : Json());
             tracking = tracking || r->tracked;
 
@@ -553,9 +580,14 @@ public:
         moves_ = {};
         if (settings_.demes > 1) o["fst"] = fst;
         if (tracking) o["track"] = track;
+        if (settings_.on_trait()) {
+            o["trait_mean"] = trait_mean;
+            o["trait_var"]  = trait_var;
+            o["optimum"]    = settings_.optimum;
+        }
         if (has_neutral_theory()) o["pi_theory"] = expected_pi_;
         const auto& t = reps_.front()->tracked;
-        if (t && standard_ancestry() && !reps_.front()->extinct) o["track_theory"] = t->expected;
+        if (t && standard_ancestry() && !settings_.on_trait() && !reps_.front()->extinct) o["track_theory"] = t->expected;
         return o;
     }
 
@@ -599,7 +631,7 @@ public:
             o["sweep"] = Json::Object{{"s", first.s}, {"h", first.h}, {"site", first.site},
                                       {"introductions", introductions},
                                       {"lost", lost}, {"fixed", fixed}};
-            if (standard_ancestry())
+            if (standard_ancestry() && !settings_.on_trait())
                 theory["fixation"] = fixation_probability(N, first.s, first.h,
                                                           std::min(1.0, double(first.copies) / (2 * N)));
         }
@@ -664,14 +696,22 @@ private:
             const std::size_t n = 2 * pop.size(), L = std::size_t(e.settings_.sites);
             const std::size_t K = std::size_t(e.settings_.init_sites);
             const auto copies = std::size_t(std::round(e.settings_.init_freq * double(n)));
-            for (std::size_t k = 0; k < K; ++k)
-                put(table.new_allele({0, 0.0, 0.5, {}}), k * L / K, copies, 0, n);
+            // For a trait, pairs of opposite effects: the mean starts at 0.
+            double effect = 0;
+            for (std::size_t k = 0; k < K; ++k) {
+                if (e.settings_.on_trait() && e.settings_.effect_sd > 0)
+                    effect = k % 2 ? -effect : k + 1 == K ? 0 : std::normal_distribution<double>(0, e.settings_.effect_sd)(event_rng);
+                put(table.new_allele({0, effect, 0.5, {}}), k * L / K, copies, 0, n);
+            }
         }
 
         void configure(const Settings& s) {
             pop.mutation_policy() = s.mutation();
             pop.recomb_policy().expected_breakpoints = s.crossovers;
             pop.fitness_policy().additive = s.fitness == "additive";
+            pop.fitness_policy().trait    = s.on_trait();
+            pop.fitness_policy().optimum  = s.optimum;
+            pop.fitness_policy().width    = s.width;
             if (s.selects()) pop.fitness_policy().neutral = false;   // stays so: alleles persist
         }
 
