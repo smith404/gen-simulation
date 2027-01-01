@@ -64,6 +64,7 @@ tests/
   test_inheritance.cpp     Tests for transmission, selection and mating
   test_demographics.cpp    Tests for population-size changes
   test_statistics.cpp      Tests for diversity, Fst, Fis and LD
+  test_chromosome.cpp      Tests for sex chromosomes and mitochondrial DNA
   test_core.cpp            Tests for monogamy, extinction, edge cases and checkpoints
   test_app.cpp             Tests for the web app and its simulation engine
 README.md                  This file
@@ -291,7 +292,7 @@ sim.run(100);
 
 ### Multi-chromosome genomes (`chromosome.hpp`)
 
-Model multiple chromosomes (linkage groups) with independent assortment and sex chromosome inheritance (XX/XY, ZW, mitochondrial).
+Model multiple chromosomes (linkage groups) with independent assortment and sex chromosome inheritance (XX/XY and mitochondrial).
 
 ```cpp
 GenomeSpec genome;
@@ -299,8 +300,8 @@ genome = GenomeSpec::uniform_autosomes(22, 5000, 1e-4);  // 22 autosomes
 genome.add_sex_chromosomes(3000, 600);                     // X + Y
 genome.add_mitochondrial(500);                             // mtDNA
 
-MultiChromGenome mcg(genome, 100);  // 100 individuals
-mcg.meiosis(parent, offspring, parent_sex, rng);
+MultiChromGenome mcg(100, genome);  // 100 individuals
+mcg.reproduce(mother, father, offspring, Sex::Male, rng);
 ```
 
 ### Quantitative traits (`quantitative_trait.hpp`)

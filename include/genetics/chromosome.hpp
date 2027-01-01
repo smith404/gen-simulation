@@ -148,9 +148,19 @@ struct GenomeSpec {
 /// chromosomes are laid out contiguously.  The GenomeSpec provides the
 /// boundaries.
 ///
-/// For sex chromosomes, males have only one copy of X and one Y.
-/// The hemizygous copy is stored in the haplotype-0 slot; haplotype-1
-/// for the X in males is filled with kRefAllele (masked).
+/// Haplotype 2i of individual i comes from its mother, 2i+1 from its father.
+/// Chromosomes with a single copy are stored where they came from, and the
+/// other slot is filled with kRefAllele:
+///
+///                    haplotype 2i (maternal)   haplotype 2i+1 (paternal)
+///   X, daughter      X                         X
+///   X, son           X                         –
+///   Y, daughter      –                         –
+///   Y, son           –                         Y
+///   Mitochondrial    mtDNA                     –
+///
+/// Follow this layout when setting up founders; anything in a slot marked –
+/// is never transmitted.  For ZW species, swap the roles of the sexes.
 ///
 /// This class handles:
 ///   - Per-chromosome recombination with independent assortment
@@ -239,61 +249,76 @@ public:
     ///   - Randomly choose which parental hap is hap0 vs hap1
     ///   - Recombine to produce the offspring chrom copy
     ///
-    /// maternal/paternal flags are used for sex chromosome logic.
+    /// Sex chromosomes: a mother passes a recombined X; a father passes his X
+    /// to daughters and his Y to sons.  Mitochondria come from the mother.
+    ///
+    /// `is_maternal` says whether this gamete comes from the mother, in which
+    /// case `offspring_hap` must be even (2i), and otherwise odd (2i+1).
+    /// Throws std::invalid_argument if that does not hold, or if the genome has
+    /// sex chromosomes and the sexes are not one mother (Female) and one father
+    /// (Male) with offspring of either sex.  See also reproduce().
     void meiosis(std::size_t parent_idx,
                  std::size_t offspring_hap,
                  Sex parent_sex,
+                 Sex offspring_sex,
                  bool is_maternal,  // true = this parent is the mother
                  std::mt19937_64& rng)
     {
+        if ((offspring_hap % 2 == 0) != is_maternal)
+            throw std::invalid_argument("The maternal gamete belongs in haplotype 2i "
+                                        "and the paternal one in 2i+1");
+        if (has_sex_chromosomes() &&
+            (parent_sex != (is_maternal ? Sex::Female : Sex::Male) ||
+             offspring_sex == Sex::Hermaphrodite))
+            throw std::invalid_argument("Sex chromosomes need a female mother, a male "
+                                        "father, and male or female offspring");
+
         std::bernoulli_distribution coin(0.5);
+        const std::size_t maternal = 2 * parent_idx, paternal = maternal + 1;
+
+        // Recombine the parent's two copies, starting with either.
+        auto recombine = [&](std::size_t ci) {
+            const bool flip = coin(rng);
+            recombine_chromosome(ci, flip ? paternal : maternal,
+                                 flip ? maternal : paternal, offspring_hap, rng);
+        };
 
         for (std::size_t ci = 0; ci < spec_.num_chromosomes(); ++ci) {
-            const auto& cs = spec_.chromosomes[ci];
-            std::size_t h0 = 2 * parent_idx;
-            std::size_t h1 = 2 * parent_idx + 1;
-
-            switch (cs.type) {
-            case ChromosomeType::Autosome: {
-                // Independent assortment: randomly choose orientation.
-                if (coin(rng)) std::swap(h0, h1);
-                recombine_chromosome(ci, h0, h1, offspring_hap, rng);
+            switch (spec_.chromosomes[ci].type) {
+            case ChromosomeType::Autosome:
+                recombine(ci);
                 break;
-            }
-            case ChromosomeType::X: {
-                if (parent_sex == Sex::Female) {
-                    // Female has two X copies: recombine normally.
-                    if (coin(rng)) std::swap(h0, h1);
-                    recombine_chromosome(ci, h0, h1, offspring_hap, rng);
-                } else if (parent_sex == Sex::Male) {
-                    // Male has one X (hap0): pass it directly.
-                    // Only daughters receive it; sons don't get X from father.
-                    copy_chromosome(ci, h0, offspring_hap);
-                }
-                break;
-            }
-            case ChromosomeType::Y: {
-                if (parent_sex == Sex::Male) {
-                    // Male passes Y to sons only.
-                    copy_chromosome(ci, h0, offspring_hap);
-                } else {
-                    // Female: fill with reference (no Y).
+            case ChromosomeType::X:
+                if (is_maternal)
+                    recombine(ci);
+                else if (offspring_sex == Sex::Female)
+                    copy_chromosome(ci, maternal, offspring_hap);  // his X is from his mother
+                else
                     fill_chromosome_ref(ci, offspring_hap);
-                }
                 break;
-            }
-            case ChromosomeType::Mitochondrial: {
-                if (is_maternal) {
-                    // Maternal inheritance, no recombination.
-                    copy_chromosome(ci, h0, offspring_hap);
-                } else {
-                    // Paternal mito not passed (or fill ref).
+            case ChromosomeType::Y:
+                if (!is_maternal && offspring_sex == Sex::Male)
+                    copy_chromosome(ci, paternal, offspring_hap);  // his Y is from his father
+                else
                     fill_chromosome_ref(ci, offspring_hap);
-                }
                 break;
-            }
+            case ChromosomeType::Mitochondrial:
+                if (is_maternal)
+                    copy_chromosome(ci, maternal, offspring_hap);
+                else
+                    fill_chromosome_ref(ci, offspring_hap);
+                break;
             }
         }
+    }
+
+    /// Produce both haplotypes of offspring `offspring_idx`.
+    void reproduce(std::size_t mother_idx, std::size_t father_idx,
+                   std::size_t offspring_idx, Sex offspring_sex,
+                   std::mt19937_64& rng)
+    {
+        meiosis(mother_idx, 2 * offspring_idx, Sex::Female, offspring_sex, true, rng);
+        meiosis(father_idx, 2 * offspring_idx + 1, Sex::Male, offspring_sex, false, rng);
     }
 
     // ── Buffer management ───────────────────────────────────────────────────
@@ -304,6 +329,13 @@ public:
     }
 
 private:
+    [[nodiscard]] bool has_sex_chromosomes() const noexcept {
+        return std::any_of(spec_.chromosomes.begin(), spec_.chromosomes.end(),
+            [](const ChromosomeSpec& c) {
+                return c.type == ChromosomeType::X || c.type == ChromosomeType::Y;
+            });
+    }
+
     /// Copy one chromosome from a parent haplotype to an offspring haplotype
     /// without recombination.
     void copy_chromosome(std::size_t chrom_idx,

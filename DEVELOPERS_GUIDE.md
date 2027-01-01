@@ -730,7 +730,11 @@ public:
 
     // Full meiosis with independent assortment + sex chromosome rules
     void meiosis(size_t parent_idx, size_t offspring_hap,
-                 Sex parent_sex, bool is_maternal, mt19937_64& rng);
+                 Sex parent_sex, Sex offspring_sex, bool is_maternal, mt19937_64& rng);
+
+    // Both gametes of one offspring
+    void reproduce(size_t mother_idx, size_t father_idx, size_t offspring_idx,
+                   Sex offspring_sex, mt19937_64& rng);
 
     void swap_buffers();
     void prepare_offspring();
@@ -741,12 +745,14 @@ public:
 
 ### Sex chromosome inheritance rules
 
-| Chromosome | Female → offspring | Male → offspring |
-|------------|-------------------|-----------------|
-| Autosome | Random orientation + recombination | Random orientation + recombination |
-| X | Recombine both copies | Pass single X copy directly |
-| Y | Fill with reference | Pass Y directly |
-| Mitochondrial | Copy maternally | Fill with reference |
+| Chromosome | From the mother (haplotype 2i) | From the father (haplotype 2i+1) |
+|------------|--------------------------------|----------------------------------|
+| Autosome | Recombined | Recombined |
+| X | Recombined | Copied to daughters; reference in sons |
+| Y | Reference | Copied to sons; reference in daughters |
+| Mitochondrial | Copied | Reference |
+
+A male's X is therefore in haplotype 2i and his Y in 2i+1. Founders must follow the same layout. `meiosis()` throws `std::invalid_argument` if a gamete is put in the wrong slot, or if the genome has sex chromosomes and the sexes do not fit. For ZW species, swap the roles of the sexes.
 
 ### Example: human-like genome
 
@@ -756,8 +762,10 @@ genome.add_sex_chromosomes(3000, 600);
 genome.add_mitochondrial(500);
 
 MultiChromGenome mcg(100, genome);  // 100 individuals
-// During offspring production:
-mcg.meiosis(parent_idx, offspring_hap_idx, parent_sex, is_maternal, rng);
+// For each offspring i:
+mcg.reproduce(mother, father, i, offspring_sex, rng);
+// After the last one:
+mcg.swap_buffers();
 ```
 
 ---
