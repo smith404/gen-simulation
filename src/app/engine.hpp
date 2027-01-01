@@ -20,6 +20,8 @@
 #include <cmath>
 #include <cstdint>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
@@ -381,8 +383,62 @@ public:
     [[nodiscard]] bool extinct() const {
         return std::all_of(reps_.begin(), reps_.end(), [](auto& r) { return r->extinct; });
     }
+    [[nodiscard]] bool extinct(std::size_t replicate) const { return reps_.at(replicate)->extinct; }
     [[nodiscard]] const DenseHaplotypes& genotypes(std::size_t replicate) const {
         return reps_.at(replicate)->pop.storage();
+    }
+
+    /// Records to go with genotypes(): sexes if they matter, and demes.
+    [[nodiscard]] std::vector<Individual> individuals(std::size_t replicate) const {
+        const std::size_t N = genotypes(replicate).num_individuals(), D = std::size_t(settings_.demes);
+        std::vector<Individual> out(N);
+        for (std::size_t i = 0; i < N; ++i) {
+            out[i].index = i;
+            if (settings_.mating == "sexual" || settings_.mating == "monogamous")
+                out[i].sex = i % 2 ? Sex::Male : Sex::Female;    // as in Replicate
+            if (D > 1) out[i].deme = static_cast<DemeID>(i * D / N);
+        }
+        return out;
+    }
+
+    /// Write a replicate's genotypes as "vcf" or "ms".  Samples are called
+    /// ind0, ind1, … or, with several demes, pop1_ind0, ….
+    void write_genotypes(std::ostream& os, const std::string& format, std::size_t replicate) const {
+        check_alive(replicate);
+        if (format == "ms") return write_ms(os, genotypes(replicate));
+        if (format != "vcf") throw std::invalid_argument("Unknown genotype format: " + format);
+        std::vector<std::string> names;
+        for (const auto& ind : individuals(replicate))
+            names.push_back((ind.deme == kNoDeme ? "" : "pop" + std::to_string(ind.deme + 1) + "_") +
+                            "ind" + std::to_string(ind.index));
+        VCFOptions options;
+        options.contig_name = "1";
+        write_vcf(os, genotypes(replicate), reps_[replicate]->table, options, names);
+    }
+
+    /// Write genotypes to a file in the format of its extension: .vcf, .ms,
+    /// .ped (PLINK, with .map) or .geno (EIGENSTRAT, with .snp and .ind).
+    void save_genotypes(const std::filesystem::path& file, std::size_t replicate) const {
+        check_alive(replicate);
+        const std::string type = file.extension().string();
+        const std::string base = std::filesystem::path(file).replace_extension().string();
+        bool ok = true;
+        if (type == ".ped") {
+            ok = write_plink(base, genotypes(replicate), individuals(replicate));
+        } else if (type == ".geno") {
+            ok = write_eigenstrat(base, genotypes(replicate), individuals(replicate));
+        } else {
+            check_genotype_file(file);
+            std::ofstream os(file);
+            if (os) write_genotypes(os, type.substr(1), replicate);
+            ok = static_cast<bool>(os.flush());
+        }
+        if (!ok) throw std::runtime_error("Cannot write " + file.string());
+    }
+    static void check_genotype_file(const std::filesystem::path& file) {
+        const auto type = file.extension();
+        if (type != ".vcf" && type != ".ms" && type != ".ped" && type != ".geno")
+            throw std::invalid_argument("The name of a genotype file must end in .vcf, .ms, .ped or .geno");
     }
 
     /// Carry out an event now, before the next generation.  Types:
@@ -681,6 +737,12 @@ private:
             return Census(pop.storage(), table.size(), std::size_t(e.settings_.demes));
         }
     };
+
+    void check_alive(std::size_t replicate) const {
+        if (replicate >= reps_.size()) throw std::invalid_argument("No such replicate");
+        if (reps_[replicate]->extinct)
+            throw std::invalid_argument("Replicate " + std::to_string(replicate + 1) + " has died out");
+    }
 
     /// Call f(index) for every replicate, on several threads.
     /// Replicates share nothing that changes meanwhile, and each has its own

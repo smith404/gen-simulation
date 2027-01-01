@@ -10,7 +10,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <functional>
+#include <iostream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -38,6 +42,61 @@ static double mean(const Json& list) {
     return sum / double(n);
 }
 static Json event(const std::string& json) { return Json::parse(json); }
+
+// ── Genotype files ──────────────────────────────────────────────────────────
+static void test_genotypes() {
+    namespace fs = std::filesystem;
+    auto slurp = [](const fs::path& p) {
+        std::ifstream in(p);
+        return std::string{std::istreambuf_iterator<char>(in), {}};
+    };
+    const fs::path dir = fs::temp_directory_path() / "gensim_test_genotypes";
+    fs::create_directories(dir);
+    Engine e(Json::parse(R"({"settings":{"N":20,"sites":50,"replicates":2,"demes":2,"init_sites":10,"mating":"sexual"},
+        "events":[{"gen":3,"type":"sweep","s":0.5,"h":0.25,"copies":10,"site":26}]})"));
+    e.advance(5, 5);
+
+    std::ostringstream vcf;
+    e.write_genotypes(vcf, "vcf", 1);
+    const std::string text = vcf.str();
+    check(text.find("\tpop1_ind9\tpop2_ind10\t") != std::string::npos, "VCF: samples are named by deme");
+    check(text.find("LABEL=tracked;S=0.5;DOM=0.25") != std::string::npos, "VCF: the introduced mutation");
+    std::size_t sites = 0;
+    for (std::size_t s = 0; s < 50; ++s) {
+        bool any = false;
+        for (std::size_t h = 0; h < 40; ++h) any = any || e.genotypes(1).get(h, s) != kRefAllele;
+        sites += any;
+    }
+    std::istringstream lines(text);
+    std::size_t records = 0;
+    for (std::string line; std::getline(lines, line);) records += line[0] != '#';
+    check(records == sites,
+          "VCF: one line per site");
+
+    for (const char* name : {"a.vcf", "a.ms", "a.ped", "a.geno"}) e.save_genotypes(dir / name, 1);
+    check(slurp(dir / "a.vcf") == text, "VCF file");
+    check(slurp(dir / "a.ms").rfind("gensim 40 1\n", 0) == 0, "ms file");
+    check(slurp(dir / "a.ped").find("Pop2 ind11 0 0 1 ") != std::string::npos && fs::exists(dir / "a.map"), "PLINK files");
+    check(slurp(dir / "a.ind").find("ind11\tM\tPop2") != std::string::npos && fs::exists(dir / "a.snp"), "EIGENSTRAT files");
+    auto fails = [](auto f) { try { f(); } catch (const std::exception&) { return true; } return false; };
+    check(fails([&] { e.save_genotypes(dir / "a.txt", 0); }), "unknown format");
+    check(fails([&] { e.save_genotypes(dir / "none" / "a.vcf", 0); }), "unwritable file");
+    check(fails([&] { e.save_genotypes(dir / "a.vcf", 2); }), "no such replicate");
+
+    // The command line, one file per replicate.
+    std::ofstream(dir / "s.json") << R"({"settings":{"N":20,"sites":50,"replicates":2,"init_sites":10}})";
+    std::ostringstream csv;
+    auto* out = std::cout.rdbuf(csv.rdbuf());
+    std::vector<std::string> args = {"gensim", "run", (dir / "s.json").string(), "--generations", "5",
+                                     "--genotypes", (dir / "b.vcf").string()};
+    std::vector<char*> argv;
+    for (auto& a : args) argv.push_back(a.data());
+    const int status = command_line(int(argv.size()), argv.data());
+    std::cout.rdbuf(out);
+    check(status == 0 && slurp(dir / "b-1.vcf").rfind("##fileformat", 0) == 0 &&
+          fs::exists(dir / "b-2.vcf") && !fs::exists(dir / "b.vcf"), "gensim run --genotypes");
+    fs::remove_all(dir);
+}
 
 // ── JSON ────────────────────────────────────────────────────────────────────
 static void test_json() {
@@ -281,6 +340,10 @@ static void test_server() {
     }
     check(body(read_reply(slow))["state"]["generation"].number("g") == 20, "request in pieces");
 
+    const Json vcf = body(post("/api/genotypes", R"({"format":"vcf","id":)" + id + "}"));
+    check(vcf["text"].string("text").rfind("##fileformat=VCFv4.2\n", 0) == 0, "genotypes");
+    check(status(post("/api/genotypes", R"({"format":"exe","id":)" + id + "}")) == 400, "unknown genotype format");
+
     // Old simulations make way; an invalid replacement does not remove the old one.
     check(status(post("/api/create", R"({"settings":{"N":1},"replaces":)" + id + "}")) == 400, "invalid replacement");
     check(status(post("/api/advance", advance)) == 200, "still there");
@@ -295,6 +358,7 @@ static void test_server() {}
 int main() {
     test_json();
     test_settings();
+    test_genotypes();
     test_census();
     test_repeatable();
     test_sizes();

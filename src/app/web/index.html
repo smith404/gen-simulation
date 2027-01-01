@@ -101,6 +101,7 @@ th { position: sticky; top: 0; background: var(--surface); color: var(--ink-2); 
   <span class="spacer"></span>
   <label>Example <select id="preset"></select></label>
   <button id="save-csv">Save results</button>
+  <button id="save-vcf" title="All individuals of the first replicate, as a VCF file">Save genotypes</button>
   <button id="save-settings">Save settings</button>
   <button id="load-settings">Load settings</button>
   <input type="file" id="file" accept=".json,application/json" hidden>
@@ -763,6 +764,14 @@ $('save-csv').onclick = () => {
   const rows = ['generation,replicate,individuals,pi,segregating_sites,mean_fitness,fis,fst,tracked_frequency'];
   for (const s of sim.samples) s.pi.forEach((_, r) => rows.push([s.g, r + 1, s.n, ...['pi', 'seg', 'w', 'fis', 'fst', 'track'].map(f => s[f]?.[r] ?? '')].join(',')));
   save('gensim-results.csv', 'text/csv', rows.join('\n') + '\n');
+};
+$('save-vcf').onclick = async () => {
+  await creating;
+  if (!sim) return;
+  try {
+    const s = sim, r = await call('genotypes', () => ({ id: s.id, format: 'vcf' }));
+    save('gensim-genotypes.vcf', 'text/plain', r.text);
+  } catch (e) { fail(e); }
 };
 $('load-settings').onclick = () => $('file').click();
 $('file').onchange = async () => {

@@ -38,7 +38,7 @@ struct Example {
 
     Example() {
         for (int a = 1; a <= 9; ++a)
-            (void)table.new_allele({0, 0.0, 0.5, a == 1 ? "odd; =name" : ""});
+            (void)table.new_allele({0, a == 9 ? -0.25 : 0.0, a == 9 ? 0.1 : 0.5, a == 1 ? "odd; =name" : ""});
         const AlleleID rows[6][5] = {{0, 1, 2, 7, 0}, {0, 0, 3, 7, 8}, {0, 1, 4, 7, 9},
                                      {0, 1, 5, 7, 0}, {0, 0, 6, 7, 8}, {0, 0, 0, 7, 8}};
         for (std::size_t h = 0; h < 6; ++h)
@@ -61,7 +61,8 @@ static void test_vcf() {
         return std::any_of(header.begin(), header.end(),
                            [&](const std::string& h) { return h.rfind(start, 0) == 0; });
     };
-    check(declared("##INFO=<ID=AID,") && declared("##INFO=<ID=LABEL,") && declared("##FORMAT=<ID=GT,"),
+    check(declared("##INFO=<ID=AID,") && declared("##INFO=<ID=LABEL,") && declared("##FORMAT=<ID=GT,") &&
+          declared("##INFO=<ID=S,") && declared("##INFO=<ID=DOM,"),
           "VCF: fields are declared");
     check(declared("##ALT=<ID=A5,") && declared("##ALT=<ID=A6,") && !declared("##ALT=<ID=A4,"),
           "VCF: symbolic alleles are declared");
@@ -70,7 +71,7 @@ static void test_vcf() {
         "chr1\t2\t.\tA\tT\t.\t.\tAID=1;LABEL=odd%3B%20%3Dname\tGT\t1|0\t1|1\t0|0",
         "chr1\t3\t.\tA\tT,C,G,<A5>,<A6>\t.\t.\tAID=2,3,4,5,6\tGT\t1|2\t3|4\t5|0",
         "chr1\t4\t.\tA\tT\t.\t.\tAID=7\tGT\t1|1\t1|1\t1|1",
-        "chr1\t5\t.\tA\tT,C\t.\t.\tAID=8,9\tGT\t0|1\t2|0\t1|1"};
+        "chr1\t5\t.\tA\tT,C\t.\t.\tAID=8,9;S=0,-0.25;DOM=0.5,0.1\tGT\t0|1\t2|0\t1|1"};
     check(body == expected, "VCF: records\n" + os.str());
 
     std::ostringstream un;
@@ -127,6 +128,11 @@ static void test_files() {
     check(slurp(base + ".geno") == "222\n102\n001\n000\n110\n", "EIGENSTRAT: .geno counts the reference");
     check(split(slurp(base + ".snp"), '\n')[1] == "snp1\t1\t0.0\t2\tA\tT", "EIGENSTRAT: .snp");
     check(slurp(base + ".ind") == "ind0\tM\tPop1\nind1\tF\tPop1\nind2\tU\tPop1\n", "EIGENSTRAT: .ind");
+
+    for (std::size_t i = 0; i < 3; ++i) inds[i].deme = static_cast<DemeID>(i / 2);
+    check(write_plink(base, e.g, inds) && write_eigenstrat(base, e.g, inds), "with demes");
+    check(slurp(base + ".ped").find("\nPop2 ind2 ") != std::string::npos, "PLINK: deme as family");
+    check(slurp(base + ".ind") == "ind0\tM\tPop1\nind1\tF\tPop1\nind2\tU\tPop2\n", "EIGENSTRAT: demes");
 
     std::ostringstream m;
     write_genotype_matrix(m, e.g);
