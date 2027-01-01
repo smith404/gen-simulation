@@ -53,6 +53,7 @@ struct BernoulliInfiniteAlleles {
         const std::size_t H = storage.num_offspring_haplotypes();
         const std::size_t L = storage.num_sites();
         const double lambda = mu * static_cast<double>(L);
+        if (lambda <= 0.0) return;
 
         // Use Poisson approximation when lambda is small; otherwise Binomial.
         // Both give the total number of mutations per haplotype.
@@ -79,6 +80,7 @@ struct BernoulliInfiniteAlleles {
         const std::size_t H = storage.num_offspring_haplotypes();
         const std::size_t L = storage.num_sites();
         const double lambda = mu * static_cast<double>(L);
+        if (lambda <= 0.0) return;
 
         std::poisson_distribution<std::size_t> pois(lambda);
         std::uniform_int_distribution<SiteIndex> site_dist(0, L - 1);
@@ -112,6 +114,7 @@ struct BernoulliFiniteAlleles {
         const std::size_t H = storage.num_offspring_haplotypes();
         const std::size_t L = storage.num_sites();
         const double lambda = mu * static_cast<double>(L);
+        if (lambda <= 0.0 || K < 2) return;
 
         std::poisson_distribution<std::size_t> pois(lambda);
         std::uniform_int_distribution<std::size_t> site_dist(0, L - 1);
@@ -137,6 +140,7 @@ struct BernoulliFiniteAlleles {
         const std::size_t H = storage.num_offspring_haplotypes();
         const std::size_t L = storage.num_sites();
         const double lambda = mu * static_cast<double>(L);
+        if (lambda <= 0.0 || K < 2) return;
 
         std::poisson_distribution<std::size_t> pois(lambda);
         std::uniform_int_distribution<SiteIndex> site_dist(0, L - 1);
@@ -174,6 +178,7 @@ struct DFEMutation {
         const std::size_t H = storage.num_offspring_haplotypes();
         const std::size_t L = storage.num_sites();
         const double lambda = mu * static_cast<double>(L);
+        if (lambda <= 0.0) return;
 
         std::poisson_distribution<std::size_t> pois(lambda);
         std::uniform_int_distribution<std::size_t> site_dist(0, L - 1);
@@ -202,6 +207,7 @@ struct DFEMutation {
         const std::size_t H = storage.num_offspring_haplotypes();
         const std::size_t L = storage.num_sites();
         const double lambda = mu * static_cast<double>(L);
+        if (lambda <= 0.0) return;
 
         std::poisson_distribution<std::size_t> pois(lambda);
         std::uniform_int_distribution<SiteIndex> site_dist(0, L - 1);

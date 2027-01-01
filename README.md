@@ -41,6 +41,7 @@ tests/
   test_inheritance.cpp     Tests for transmission, selection and mating
   test_demographics.cpp    Tests for population-size changes
   test_statistics.cpp      Tests for diversity, Fst, Fis and LD
+  test_core.cpp            Tests for monogamy, extinction, edge cases and checkpoints
 README.md                  This file
 ```
 
@@ -137,10 +138,10 @@ g++ -O3 -std=c++20 -Iinclude -o gensim.exe src/main.cpp
 ### Tests
 
 ```bash
-g++ -O2 -std=c++20 -Iinclude -o test_inheritance tests/test_inheritance.cpp
-g++ -O2 -std=c++20 -Iinclude -o test_demographics tests/test_demographics.cpp
-g++ -O2 -std=c++20 -Iinclude -o test_statistics tests/test_statistics.cpp
-./test_inheritance && ./test_demographics && ./test_statistics
+for t in tests/test_*.cpp; do
+    n=$(basename "$t" .cpp)
+    g++ -O2 -std=c++20 -Iinclude -o "$n" "$t" && ./"$n" || echo "FAILED: $n"
+done
 ```
 
 ---
@@ -246,7 +247,7 @@ Control how parents are paired.  The mating system sits between selection (which
 | `RandomMating` | Any two individuals (Wright–Fisher default) |
 | `SexualMating` | Requires one Male + one Female parent |
 | `SelfingMating` | Fraction σ of offspring from a single parent |
-| `MonogamousMating` | Each individual mates with at most one partner |
+| `MonogamousMating` | Fixed pairs, renewed every generation |
 | `AssortativeMating` | Mate similarity weighted by a quantitative trait |
 | `ClonalMating` | Asexual: offspring = exact copy of one parent, then mutated |
 | `SexualSelfingMating` | Mixed sexual + selfing with configurable rate |

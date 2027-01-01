@@ -66,7 +66,7 @@ public:
              GenerationCallback<PopType> callback = nullptr)
     {
         for (Generation g = 0; g < num_generations; ++g) {
-            step(g);
+            step(gen_);
             if (callback) callback(gen_, pop_);
             ++gen_;
         }
@@ -85,9 +85,7 @@ public:
 
         // Precompute a discrete distribution for parent selection so we don't
         // rebuild it for every individual.  This is O(N) space and O(N) build.
-        const auto& fit = pop_.fitness();
-        std::discrete_distribution<std::size_t> parent_dist(
-            fit.begin(), fit.end());
+        auto parent_dist = make_selector(FitnessProportionate{}, pop_.fitness());
 
         for (std::size_t i = 0; i < N; ++i) {
             // Each offspring needs two haplotypes.  Each comes from one parent's
@@ -110,6 +108,15 @@ public:
     }
 
     [[nodiscard]] Generation generation() const noexcept { return gen_; }
+    [[nodiscard]] PopType& population() noexcept { return pop_; }
+    [[nodiscard]] const PopType& population() const noexcept { return pop_; }
+    [[nodiscard]] const std::mt19937_64& rng() const noexcept { return rng_; }
+
+    /// Continue from a saved point (see resume_checkpoint()).
+    void restore(Generation gen, const std::mt19937_64& rng) {
+        gen_ = gen;
+        rng_ = rng;
+    }
 
     // ── Per-thread RNG example ──────────────────────────────────────────────
     // For parallel offspring production, create per-thread engines:
@@ -237,11 +244,14 @@ public:
 
         if (tracker_) tracker_->begin_generation(g);
 
+        // Throws ExtinctionError if nobody can reproduce.
+        auto next_parents = prepare_mating(inds, fit);
+
         for (std::size_t i = 0; i < N; ++i) {
             // Use the mating system to produce a parent pair.
             // The mating system combines the selection policy with
             // biological constraints (sex, selfing, assortative, etc.).
-            ParentPair pair = choose_parents(inds, fit);
+            ParentPair pair = next_parents(rng_);
             std::size_t p0 = pair.parent0;
             std::size_t p1 = pair.parent1;
 
@@ -290,6 +300,24 @@ public:
 
     // ── Accessors ───────────────────────────────────────────────────────────
     [[nodiscard]] Generation generation() const noexcept { return gen_; }
+    [[nodiscard]] PopType& population() noexcept { return pop_; }
+    [[nodiscard]] const PopType& population() const noexcept { return pop_; }
+
+    /// Population size before the first event of the demographic schedule.
+    [[nodiscard]] std::size_t initial_size() const noexcept { return initial_N_; }
+
+    /// Continue from a saved point (see resume_checkpoint()).  Ancestry records
+    /// and GC totals start afresh.
+    void restore(Generation gen, const std::mt19937_64& rng, std::size_t initial_N) {
+        gen_       = gen;
+        rng_       = rng;
+        initial_N_ = initial_N;
+        if (tracker_) tracker_->clear();
+        fitness_offset_ = 0.0;
+        total_lost_     = 0;
+        total_substitutions_.clear();
+    }
+
     [[nodiscard]] const SelectionPolicy& selection_policy() const noexcept { return sel_policy_; }
     [[nodiscard]] SelectionPolicy& selection_policy() noexcept { return sel_policy_; }
     [[nodiscard]] MatingSystem& mating_system() noexcept { return mating_; }
@@ -319,17 +347,24 @@ public:
     [[nodiscard]] SimulationEvents<PopType>& events() noexcept { return events_; }
 
 private:
-    ParentPair choose_parents(const std::vector<Individual>& inds,
-                              const std::vector<Fitness>& fit)
+    // Callable (rng) → ParentPair for one generation's offspring.
+    auto prepare_mating(const std::vector<Individual>& inds,
+                        const std::vector<Fitness>& fit)
     {
-        if constexpr (requires { mating_(inds, fit, sel_policy_, rng_); }) {
-            return mating_(inds, fit, sel_policy_, rng_);
+        if constexpr (requires { mating_.prepare(inds, fit, sel_policy_, rng_); }) {
+            return mating_.prepare(inds, fit, sel_policy_, rng_);
+        } else if constexpr (requires { mating_(inds, fit, sel_policy_, rng_); }) {
+            return [this, &inds, &fit](std::mt19937_64& rng) -> ParentPair {
+                return mating_(inds, fit, sel_policy_, rng);
+            };
         } else {
             static_assert(std::same_as<SelectionPolicy, FitnessProportionate>,
                 "This mating system does not accept a selection policy, so the "
                 "policy would be ignored.  Give it an operator()(individuals, "
                 "fitnesses, selection, rng).");
-            return mating_(inds, fit, rng_);
+            return [this, &inds, &fit](std::mt19937_64& rng) -> ParentPair {
+                return mating_(inds, fit, rng);
+            };
         }
     }
 

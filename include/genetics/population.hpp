@@ -21,6 +21,7 @@
 
 #include "allele_table.hpp"
 #include "concepts.hpp"
+#include "selection.hpp"
 #include "types.hpp"
 
 #include <algorithm>
@@ -75,6 +76,25 @@ public:
     [[nodiscard]] const MutationPolicy& mutation_policy() const noexcept { return mut_policy_; }
     [[nodiscard]] const RecombPolicy&   recomb_policy()   const noexcept { return rec_policy_; }
     [[nodiscard]] const FitnessPolicy&  fitness_policy()  const noexcept { return fit_policy_; }
+    [[nodiscard]] MutationPolicy& mutation_policy() noexcept { return mut_policy_; }
+    [[nodiscard]] RecombPolicy&   recomb_policy()   noexcept { return rec_policy_; }
+    [[nodiscard]] FitnessPolicy&  fitness_policy()  noexcept { return fit_policy_; }
+
+    /// Replace the current generation, e.g. from a checkpoint.  `individuals`
+    /// may be empty if no records were saved; the present ones are then kept if
+    /// their number fits, and otherwise reset.
+    void restore(Storage storage, std::vector<Individual> individuals) {
+        const std::size_t N = storage.num_individuals();
+        if (!individuals.empty() && individuals.size() != N)
+            throw std::invalid_argument("Individual records do not match the genotypes");
+        storage_ = std::move(storage);
+        if (!individuals.empty()) individuals_ = std::move(individuals);
+        else if (individuals_.size() != N) individuals_.assign(N, Individual{});
+        for (std::size_t i = 0; i < N; ++i) individuals_[i].index = i;
+        next_individuals_.clear();
+        fitness_cache_.assign(N, 1.0);
+        compute_fitness();
+    }
 
     // ── Core lifecycle (called by Simulation) ───────────────────────────────
 
@@ -89,12 +109,8 @@ public:
     /// Select a parent index by fitness-proportionate sampling (roulette wheel).
     /// Expects compute_fitness() to have been called this generation.
     [[nodiscard]] std::size_t select_parent(std::mt19937_64& rng) const {
-        // Build a CDF on the fly.  For large N, caching the CDF or using
-        // alias sampling would be more efficient.
-        // PERF: precompute cumulative sum once per generation.
-        std::discrete_distribution<std::size_t> dist(
-            fitness_cache_.begin(), fitness_cache_.end());
-        return dist(rng);
+        // For repeated draws, keep make_selector(FitnessProportionate{}, fitness()).
+        return FitnessProportionate{}(fitness_cache_, rng);
     }
 
     /// Produce one offspring haplotype by recombining two parental haplotypes

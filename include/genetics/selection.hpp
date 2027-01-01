@@ -8,6 +8,10 @@
 //   std::size_t operator()(const std::vector<Fitness>& fitnesses,
 //                          std::mt19937_64& rng) const;
 //
+// A policy may also provide prepare(fitnesses), returning a callable
+// (rng) → index.  Work that depends only on the fitnesses (sorting, building a
+// distribution) is then done once per generation instead of once per parent.
+//
 // Provided models:
 //   FitnessProportionate  — roulette-wheel / Wright–Fisher (default)
 //   TournamentSelection   — k-way tournament
@@ -27,6 +31,7 @@
 #include <cmath>
 #include <numeric>
 #include <random>
+#include <utility>
 #include <vector>
 
 namespace gensim {
@@ -35,17 +40,23 @@ namespace gensim {
 // FitnessProportionate (roulette-wheel / Wright–Fisher)
 // ─────────────────────────────────────────────────────────────────────────────
 // The classic: probability of selection ∝ fitness.
-// Precomputes a discrete distribution per call.  For repeated calls within a
-// single generation, callers should cache the distribution (as Simulation does).
+// Throws ExtinctionError if no individual has positive fitness.
 // ─────────────────────────────────────────────────────────────────────────────
 struct FitnessProportionate {
+    [[nodiscard]] auto prepare(const std::vector<Fitness>& fitnesses) const {
+        if (std::none_of(fitnesses.begin(), fitnesses.end(),
+                         [](Fitness w) { return w > 0.0; }))
+            throw ExtinctionError("No individual has positive fitness");
+        return [dist = std::discrete_distribution<std::size_t>(
+                    fitnesses.begin(), fitnesses.end())]
+               (std::mt19937_64& rng) mutable -> std::size_t { return dist(rng); };
+    }
+
     [[nodiscard]] std::size_t
     operator()(const std::vector<Fitness>& fitnesses,
                std::mt19937_64& rng) const
     {
-        std::discrete_distribution<std::size_t> dist(
-            fitnesses.begin(), fitnesses.end());
-        return dist(rng);
+        return prepare(fitnesses)(rng);
     }
 };
 
@@ -83,9 +94,7 @@ struct TournamentSelection {
 struct TruncationSelection {
     double fraction = 0.5;  // top 50% reproduce
 
-    [[nodiscard]] std::size_t
-    operator()(const std::vector<Fitness>& fitnesses,
-               std::mt19937_64& rng) const
+    [[nodiscard]] auto prepare(const std::vector<Fitness>& fitnesses) const
     {
         assert(!fitnesses.empty() && fraction > 0.0 && fraction <= 1.0);
         const std::size_t N = fitnesses.size();
@@ -94,7 +103,6 @@ struct TruncationSelection {
             static_cast<std::size_t>(std::ceil(N * fraction)));
 
         // Build sorted index (descending fitness).
-        // For repeated use, this should be cached per generation.
         std::vector<std::size_t> order(N);
         std::iota(order.begin(), order.end(), 0);
         std::partial_sort(order.begin(), order.begin() + cutoff, order.end(),
@@ -102,8 +110,17 @@ struct TruncationSelection {
                 return fitnesses[a] > fitnesses[b];
             });
 
-        std::uniform_int_distribution<std::size_t> pick(0, cutoff - 1);
-        return order[pick(rng)];
+        order.resize(cutoff);
+        return [order = std::move(order),
+                pick = std::uniform_int_distribution<std::size_t>(0, cutoff - 1)]
+               (std::mt19937_64& rng) mutable -> std::size_t { return order[pick(rng)]; };
+    }
+
+    [[nodiscard]] std::size_t
+    operator()(const std::vector<Fitness>& fitnesses,
+               std::mt19937_64& rng) const
+    {
+        return prepare(fitnesses)(rng);
     }
 };
 
@@ -119,9 +136,7 @@ struct TruncationSelection {
 struct RankSelection {
     double selection_pressure = 1.5;
 
-    [[nodiscard]] std::size_t
-    operator()(const std::vector<Fitness>& fitnesses,
-               std::mt19937_64& rng) const
+    [[nodiscard]] auto prepare(const std::vector<Fitness>& fitnesses) const
     {
         assert(!fitnesses.empty());
         const std::size_t N = fitnesses.size();
@@ -144,9 +159,17 @@ struct RankSelection {
             weights[i] = 2.0 - sp + 2.0 * (sp - 1.0) * rank_frac;
         }
 
-        std::discrete_distribution<std::size_t> dist(
-            weights.begin(), weights.end());
-        return order[dist(rng)];
+        return [order = std::move(order),
+                dist = std::discrete_distribution<std::size_t>(
+                    weights.begin(), weights.end())]
+               (std::mt19937_64& rng) mutable -> std::size_t { return order[dist(rng)]; };
+    }
+
+    [[nodiscard]] std::size_t
+    operator()(const std::vector<Fitness>& fitnesses,
+               std::mt19937_64& rng) const
+    {
+        return prepare(fitnesses)(rng);
     }
 };
 
@@ -163,9 +186,7 @@ struct RankSelection {
 struct BoltzmannSelection {
     double temperature = 1.0;
 
-    [[nodiscard]] std::size_t
-    operator()(const std::vector<Fitness>& fitnesses,
-               std::mt19937_64& rng) const
+    [[nodiscard]] auto prepare(const std::vector<Fitness>& fitnesses) const
     {
         assert(!fitnesses.empty() && temperature > 0.0);
         const std::size_t N = fitnesses.size();
@@ -177,28 +198,33 @@ struct BoltzmannSelection {
             weights[i] = std::exp((fitnesses[i] - max_f) / temperature);
         }
 
-        std::discrete_distribution<std::size_t> dist(
-            weights.begin(), weights.end());
-        return dist(rng);
+        return [dist = std::discrete_distribution<std::size_t>(
+                    weights.begin(), weights.end())]
+               (std::mt19937_64& rng) mutable -> std::size_t { return dist(rng); };
+    }
+
+    [[nodiscard]] std::size_t
+    operator()(const std::vector<Fitness>& fitnesses,
+               std::mt19937_64& rng) const
+    {
+        return prepare(fitnesses)(rng);
     }
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
 // make_selector — bind a policy to one fitness vector for repeated draws.
 // ─────────────────────────────────────────────────────────────────────────────
-// Returns a callable (rng) → index.  FitnessProportionate builds its
-// distribution once; other policies are called for each draw.  `policy` and
-// `fitnesses` must outlive the returned callable.
+// Returns a callable (rng) → index, from the policy's prepare() if it has one.
+// Otherwise the policy is called for each draw.  `policy` and `fitnesses` must
+// outlive the returned callable.
 // ─────────────────────────────────────────────────────────────────────────────
 template <typename SelectionPolicy>
 requires SelectionPolicyConcept<SelectionPolicy>
 [[nodiscard]] auto make_selector(const SelectionPolicy& policy,
                                  const std::vector<Fitness>& fitnesses)
 {
-    if constexpr (std::same_as<SelectionPolicy, FitnessProportionate>) {
-        return [dist = std::discrete_distribution<std::size_t>(
-                    fitnesses.begin(), fitnesses.end())]
-               (std::mt19937_64& rng) mutable -> std::size_t { return dist(rng); };
+    if constexpr (requires { policy.prepare(fitnesses); }) {
+        return policy.prepare(fitnesses);
     } else {
         return [&policy, &fitnesses](std::mt19937_64& rng) -> std::size_t {
             return policy(fitnesses, rng);

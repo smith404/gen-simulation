@@ -18,6 +18,7 @@
 
 #include <cmath>
 #include <random>
+#include <stdexcept>
 #include <variant>
 #include <vector>
 
@@ -80,46 +81,48 @@ struct UniformDFE {
     }
 };
 
-// ── Type-erased DFE (variant-based, no vtable) ─────────────────────────────
-
-/// A DFE that can hold any of the concrete types and be called uniformly.
-/// Use this when you want to choose the DFE at runtime.
-using DFEVariant = std::variant<FixedDFE, ExponentialDFE, GammaDFE,
-                                 NormalDFE, UniformDFE>;
-
-/// Draw a selection coefficient from a type-erased DFE.
-inline double draw_s(DFEVariant& dfe, std::mt19937_64& rng) {
-    return std::visit([&](auto& d) { return d(rng); }, dfe);
-}
-
 // ── Mixture DFE ─────────────────────────────────────────────────────────────
+
+/// Any single (non-mixture) distribution.
+using BasicDFE = std::variant<FixedDFE, ExponentialDFE, GammaDFE,
+                              NormalDFE, UniformDFE>;
 
 /// Weighted mixture of DFE components.
 /// Example: 70% neutral (s=0), 25% gamma deleterious, 5% exponential beneficial.
 struct MixtureDFE {
     struct Component {
-        double     weight;
-        DFEVariant dfe;
+        double   weight;
+        BasicDFE dfe;
     };
     std::vector<Component> components;
 
     double operator()(std::mt19937_64& rng) const {
-        // Build cumulative weights.
         double total = 0.0;
         for (auto& c : components) total += c.weight;
-        std::uniform_real_distribution<double> u(0.0, total);
-        double r = u(rng);
-        double cum = 0.0;
+        if (!(total > 0.0))
+            throw std::invalid_argument("MixtureDFE needs a component with positive weight");
+        double r = std::uniform_real_distribution<double>(0.0, total)(rng);
+        const Component* chosen = nullptr;
         for (auto& c : components) {
-            cum += c.weight;
-            if (r <= cum) {
-                // const_cast safe: draw_s doesn't mutate the DFE state.
-                return draw_s(const_cast<DFEVariant&>(c.dfe), rng);
-            }
+            if (c.weight <= 0.0) continue;
+            chosen = &c;
+            if (r < c.weight) break;
+            r -= c.weight;
         }
-        // Fallback (shouldn't happen).
-        return draw_s(const_cast<DFEVariant&>(components.back().dfe), rng);
+        return std::visit([&](const auto& d) { return d(rng); }, chosen->dfe);
     }
 };
+
+// ── Type-erased DFE (variant-based, no vtable) ─────────────────────────────
+
+/// A DFE that can hold any of the types above and be called uniformly.
+/// Use this when you want to choose the DFE at runtime.
+using DFEVariant = std::variant<FixedDFE, ExponentialDFE, GammaDFE,
+                                NormalDFE, UniformDFE, MixtureDFE>;
+
+/// Draw a selection coefficient from a type-erased DFE.
+inline double draw_s(const DFEVariant& dfe, std::mt19937_64& rng) {
+    return std::visit([&](const auto& d) { return d(rng); }, dfe);
+}
 
 }  // namespace gensim

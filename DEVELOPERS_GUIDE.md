@@ -147,13 +147,13 @@ All headers are included by **`gensim.hpp`** for single-include convenience.
 ### Tests
 
 ```bash
-g++ -O2 -std=c++20 -Iinclude -o test_inheritance tests/test_inheritance.cpp
-g++ -O2 -std=c++20 -Iinclude -o test_demographics tests/test_demographics.cpp
-g++ -O2 -std=c++20 -Iinclude -o test_statistics tests/test_statistics.cpp
-./test_inheritance && ./test_demographics && ./test_statistics      # exits non-zero on failure
+for t in tests/test_*.cpp; do
+    n=$(basename "$t" .cpp)
+    g++ -O2 -std=c++20 -Iinclude -o "$n" "$t" && ./"$n" || echo "FAILED: $n"
+done
 ```
 
-`tests/test_inheritance.cpp` checks Mendelian transmission, neutral diversity against theory, that selection policies take effect with every mating system, and clonal reproduction versus selfing. `tests/test_demographics.cpp` checks population-size schedules and that genotypes, mutation, sexes and genetic drift are right while the size changes. `tests/test_statistics.cpp` compares the statistics with brute-force calculations and with theory.
+`tests/test_inheritance.cpp` checks Mendelian transmission, neutral diversity against theory, that selection policies take effect with every mating system, and clonal reproduction versus selfing. `tests/test_demographics.cpp` checks population-size schedules and that genotypes, mutation, sexes and genetic drift are right while the size changes. `tests/test_statistics.cpp` compares the statistics with brute-force calculations and with theory. `tests/test_core.cpp` covers monogamy, extinction, zero rates, mixture DFEs and checkpoints.
 
 ### VS Code IntelliSense
 
@@ -452,14 +452,15 @@ DFEs generate the selection coefficient `s` for each new mutation. They are used
 | `GammaDFE` | `GammaDFE{mean_s, shape}` | Gamma(shape, \|mean_s\|/shape); `shape < 1` = leptokurtic |
 | `NormalDFE` | `NormalDFE{mean_s, stddev}` | Normal(mean_s, stddev²) |
 | `UniformDFE` | `UniformDFE{lo, hi}` | Uniform on [lo, hi] |
-| `MixtureDFE` | `MixtureDFE{components}` | Weighted mixture of any DFE types |
+| `MixtureDFE` | `MixtureDFE{components}` | Weighted mixture of any of the above |
 
 All satisfy `DFEConcept`: `d(rng) → double`.
 
 ### Type-erased variant
 
 ```cpp
-using DFEVariant = std::variant<FixedDFE, ExponentialDFE, GammaDFE, NormalDFE, UniformDFE>;
+using DFEVariant = std::variant<FixedDFE, ExponentialDFE, GammaDFE,
+                                NormalDFE, UniformDFE, MixtureDFE>;
 
 // Draw from variant:
 double s = draw_s(dfe_variant, rng);  // dispatched via std::visit
@@ -474,6 +475,7 @@ MixtureDFE dfe{{
     {0.2, NormalDFE{-0.001, 0.0005}},
     {0.1, GammaDFE{-0.05, 0.3}}
 }};
+DFEMutation mut{1e-5, dfe, 0.5};   // usable in any DFE-based mutation policy
 ```
 
 ---
@@ -588,7 +590,9 @@ Selection policies choose a parent index given a vector of fitnesses. `AdvancedS
 
 **Signature:** `operator()(const std::vector<Fitness>&, mt19937_64&) const → size_t`
 
-`make_selector(policy, fitnesses)` returns a callable `(rng) → size_t` for repeated draws from one fitness vector. It builds the `FitnessProportionate` distribution only once.
+`make_selector(policy, fitnesses)` returns a callable `(rng) → size_t` for repeated draws from one fitness vector. If the policy has `prepare(fitnesses)`, the work that depends only on the fitnesses (sorting, building a distribution) is done once; all built-in policies except `TournamentSelection`, which needs none, provide it.
+
+`FitnessProportionate` throws `ExtinctionError` if no individual has positive fitness. The population is then left as it was before the step, so a program can catch the error and report the extinction.
 
 ---
 
@@ -615,9 +619,9 @@ When `parent0 == parent1`, the offspring is selfed (two independent gametes from
 | Policy | Fields | Description |
 |--------|--------|-------------|
 | `RandomMating` | — | Both parents drawn independently by the selection policy. Default for Wright–Fisher. |
-| `SexualMating` | — | Requires Male + Female. Parent0 = female, Parent1 = male. Applies the selection policy within each sex. |
+| `SexualMating` | — | Requires Male + Female (else throws `ExtinctionError`). Parent0 = female, Parent1 = male. Applies the selection policy within each sex. |
 | `SelfingMating` | `selfing_rate = 0.0` | With probability σ, offspring from one parent (p0 == p1). Otherwise two random parents. |
-| `MonogamousMating` | — (stateful) | Each individual mates with at most one partner. Tracks paired set. Call `reset(N)` each generation. |
+| `MonogamousMating` | — | Random pairs, renewed every generation (female + male if both sexes are present). Selection picks a parent; its partner is the other. Unpaired individuals do not reproduce. |
 | `AssortativeMating` | `trait_index = 0`, `strength = 1.0` | Second parent chosen with fitnesses multiplied by exp(−strength·\|z_i − z_first\|). Requires `Individual::traits` to be filled. |
 | `ClonalMating` | — | Asexual reproduction: both haplotypes copied intact from one parent, then mutated. |
 | `SexualSelfingMating` | `selfing_rate = 0.0`, `hermaphroditic = true` | Combined sexual + selfing pathway for monoecious species. |
@@ -625,6 +629,9 @@ When `parent0 == parent1`, the offspring is selfed (two independent gametes from
 **Signatures:**
 - `operator()(const vector<Individual>&, const vector<Fitness>&, const Selection&, mt19937_64&) const → ParentPair`
 - `operator()(const vector<Individual>&, const vector<Fitness>&, mt19937_64&) const → ParentPair` (uses `FitnessProportionate`)
+- `prepare(const vector<Individual>&, const vector<Fitness>&, const Selection&, mt19937_64&) const` → callable `(rng) → ParentPair`
+
+`AdvancedSimulation` calls `prepare()` once per generation and then draws every offspring's parents from the result. It is optional for custom mating systems, but without it the setup is repeated for every offspring, which makes a generation O(N²).
 
 A custom mating system may provide only the second form, but `AdvancedSimulation` then refuses to compile with any selection policy other than `FitnessProportionate`.
 
@@ -1424,7 +1431,7 @@ public:
 
 **Header:** `serialization.hpp`
 
-Binary checkpoint / restore for simulation state. Version 1 checkpoints still load, with all alleles treated as permanent. Architecture-specific format (not portable across platforms).
+Binary checkpoint / restore for simulation state. In version 1 checkpoints all alleles are treated as permanent. Architecture-specific format (not portable across platforms).
 
 ### Checkpoint format
 
@@ -1433,12 +1440,20 @@ Binary checkpoint / restore for simulation state. Version 1 checkpoints still lo
 [AlleleTable: count(8) + entries×(gen + sel_coeff + dominance + label + state)
               + free ID list + retained fixations]
 [Storage data: Dense(row-by-row) or Sparse(length-prefixed variant list)]
-[RNG state: mt19937_64 << operator]
+[RNG state: mt19937_64 << operator, newline]
+[Individual records: count(8) + entries×(sex + age + position + deme + traits + info)]
+[Initial population size for the demographic schedule (8)]
 ```
+
+Versions 1 and 2, which lack the last two parts, still load. Loading throws `std::runtime_error` if the file is truncated or inconsistent, and then leaves the simulation and allele table unchanged.
 
 ### Functions
 
 ```cpp
+// Save and continue a whole simulation (either driver)
+void save_checkpoint(const std::string& path, const Sim& sim);
+void resume_checkpoint(const std::string& path, Sim& sim);
+
 // Save
 void save_checkpoint(const std::string& path, Generation gen,
                      const DenseHaplotypes& storage,
@@ -1461,12 +1476,17 @@ SparseCheckpoint load_checkpoint_sparse(const std::string& path, AlleleTable& ta
 ### Example: checkpoint every 100 generations
 
 ```cpp
-events.on_generation_end = [&](Generation g, const Pop& p) {
-    if ((g + 1) % 100 == 0)
-        save_checkpoint("sim_gen" + std::to_string(g+1) + ".ckpt",
-                        g+1, p.storage(), p.alleles(), sim.rng());
-};
+for (int k = 0; k < 10; ++k) {
+    sim.run(100);
+    save_checkpoint("sim_gen" + std::to_string(sim.generation()) + ".ckpt", sim);
+}
+
+// Later: build `pop` and `sim` with the same policies, schedule and hooks, then
+resume_checkpoint("sim_gen500.ckpt", sim);
+sim.run(500);                    // identical to the uninterrupted run
 ```
+
+Policies, schedules and hooks are not stored. Ancestry records and GC totals start afresh.
 
 ---
 
@@ -1662,7 +1682,7 @@ All mutation policies use Poisson-scattered placement:
 
 ### Selection performance
 
-`FitnessProportionate` constructs a `std::discrete_distribution` per call. For the basic `Simulation` driver, this is precomputed once per generation (cached). For individual policies called per-offspring, consider caching the distribution externally.
+Both drivers prepare selection and mating once per generation (see `make_selector()` and `prepare()`), so drawing a parent takes O(log N) at most. The exception is `AssortativeMating`, where the second parent's weights depend on the first: O(N) per offspring.
 
 ### GC scheduling
 
@@ -1752,7 +1772,7 @@ for (int t = 0; t < num_threads; ++t)
 | Symptom | Cause | Fix |
 |---------|-------|-----|
 | Memory blowup over time | AlleleTable growing without GC | Enable `sim.set_gc_interval(N)` |
-| `assert` failure in SexualMating | No males or no females in population | Call `pop.assign_sex(0.5, rng)` before simulation |
+| `ExtinctionError` from SexualMating | No males or no females in population | Call `pop.assign_sex(0.5, rng)` before simulation |
 | Negative fitness values | Large deleterious mutations without clamping | AdditiveFitness/MultiplicativeFitness already clamp to 0; verify DFE parameters |
 | All individuals identical | No mutation (μ=0) or very small population | Check mutation rate; increase N or μ |
 | Tajima's D = NaN | 0 segregating sites | Handle this edge case in your analysis code |

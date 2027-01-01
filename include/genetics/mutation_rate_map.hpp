@@ -136,6 +136,7 @@ struct MappedMutation {
     {
         const std::size_t H = storage.num_offspring_haplotypes();
         double total_rate = rate_map.total_rate();
+        if (total_rate <= 0.0) return;
 
         std::poisson_distribution<std::size_t> pois(total_rate);
         auto cw = rate_map.cumulative_weights();
@@ -165,6 +166,7 @@ struct MappedMutation {
     {
         const std::size_t H = storage.num_offspring_haplotypes();
         double total_rate = rate_map.total_rate();
+        if (total_rate <= 0.0) return;
 
         std::poisson_distribution<std::size_t> pois(total_rate);
         auto cw = rate_map.cumulative_weights();
@@ -203,6 +205,7 @@ struct RegionalDFEMutation {
     {
         const std::size_t H = storage.num_offspring_haplotypes();
         double total_rate = rate_map.total_rate();
+        if (total_rate <= 0.0) return;
 
         std::poisson_distribution<std::size_t> pois(total_rate);
         auto cw = rate_map.cumulative_weights();
@@ -241,6 +244,7 @@ struct RegionalDFEMutation {
     {
         const std::size_t H = storage.num_offspring_haplotypes();
         double total_rate = rate_map.total_rate();
+        if (total_rate <= 0.0) return;
 
         std::poisson_distribution<std::size_t> pois(total_rate);
         auto cw = rate_map.cumulative_weights();

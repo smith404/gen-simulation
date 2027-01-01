@@ -34,8 +34,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <numeric>
 #include <random>
+#include <unordered_map>
 #include <vector>
 
 namespace gensim {

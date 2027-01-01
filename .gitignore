@@ -2,6 +2,4 @@
 /gensim.exe
 /main.obj
 /gensim
-/test_inheritance
-/test_demographics
-/test_statistics
+/test_*

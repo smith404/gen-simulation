@@ -152,11 +152,13 @@ static void test_selection_policies() {
     test_best_wins("SexualMating", SexualMating{}, 98, 99);
     test_best_wins("SexualSelfingMating (two sexes)", SexualSelfingMating{0.0, false}, 98, 99);
 
-    // Monogamy removes each pair: the first is {99, 99 or 98}, and every
-    // parent after it must come from the best that remain.
+    // Under monogamy the best individual and its one partner have all offspring.
     auto mono = births(kBestWins, MonogamousMating{});
-    check(mono[0].parent0.index == 99 && mono[1].parent0.index >= 97,
-          "MonogamousMating does not use the selection policy");
+    bool one_pair = true;
+    for (const auto& r : mono)
+        one_pair = one_pair && r.parent1.index == 99 && r.parent0.index % 2 == 0 &&
+                   r.parent0.index == mono[0].parent0.index;
+    check(one_pair, "MonogamousMating does not use the selection policy");
 
     bool top = true;
     for (const auto& r : births(TruncationSelection{0.1}, RandomMating{}))
