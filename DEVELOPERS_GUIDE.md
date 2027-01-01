@@ -38,6 +38,7 @@ A comprehensive reference for developers extending, integrating, or contributing
 30. [Thread Safety](#30-thread-safety)
 31. [Extending the Library](#31-extending-the-library)
 32. [Troubleshooting & Common Pitfalls](#32-troubleshooting--common-pitfalls)
+33. [The Web App](#33-the-web-app)
 
 ---
 
@@ -141,19 +142,21 @@ All headers are included by **`gensim.hpp`** for single-include convenience.
 | Compiler | Minimum version | Command |
 |----------|----------------|---------|
 | MSVC | 2022 (v19.30+) | `cl /O2 /std:c++20 /EHsc /Iinclude src\main.cpp /Fe:gensim.exe` |
-| GCC | 12+ | `g++ -O3 -std=c++20 -Iinclude -o gensim src/main.cpp` |
-| Clang | 15+ | `clang++ -O3 -std=c++20 -Iinclude -o gensim src/main.cpp` |
+| GCC | 12+ | `g++ -O3 -std=c++20 -Iinclude -pthread -o gensim src/main.cpp` |
+| Clang | 15+ | `clang++ -O3 -std=c++20 -Iinclude -pthread -o gensim src/main.cpp` |
 
 ### Tests
 
 ```bash
 for t in tests/test_*.cpp; do
     n=$(basename "$t" .cpp)
-    g++ -O2 -std=c++20 -Iinclude -o "$n" "$t" && ./"$n" || echo "FAILED: $n"
+    g++ -O2 -std=c++20 -Iinclude -pthread -o "$n" "$t" && ./"$n" || echo "FAILED: $n"
 done
 ```
 
-`tests/test_inheritance.cpp` checks Mendelian transmission, neutral diversity against theory, that selection policies take effect with every mating system, and clonal reproduction versus selfing. `tests/test_demographics.cpp` checks population-size schedules and that genotypes, mutation, sexes and genetic drift are right while the size changes. `tests/test_statistics.cpp` compares the statistics with brute-force calculations and with theory. `tests/test_core.cpp` covers monogamy, extinction, zero rates, mixture DFEs and checkpoints.
+`tests/test_inheritance.cpp` checks Mendelian transmission, neutral diversity against theory, that selection policies take effect with every mating system, and clonal reproduction versus selfing. `tests/test_demographics.cpp` checks population-size schedules and that genotypes, mutation, sexes and genetic drift are right while the size changes. `tests/test_statistics.cpp` compares the statistics with brute-force calculations and with theory. `tests/test_core.cpp` covers monogamy, extinction, zero rates, mixture DFEs and checkpoints. `tests/test_app.cpp` checks the web app (§33): its statistics against the library, its results against theory, exact repetition of saved runs, and the HTTP server.
+
+ThreadSanitizer reports a race on `signgam` inside `lgamma`, called by `std::poisson_distribution`. It is harmless: nothing reads that variable.
 
 ### VS Code IntelliSense
 
@@ -1785,6 +1788,31 @@ for (int t = 0; t < num_threads; ++t)
 - When using `AdvancedSimulation`, prefer hooks over modifying the step loop directly.
 - For multi-population migration: share a single `AlleleTable` by reference.
 - When checkpointing: save the RNG state along with the genotype data to ensure reproducibility.
+
+---
+
+## 33. The Web App
+
+**Location:** `src/app/`. It uses the library but is not part of it: `gensim.hpp` does not include it.
+
+| File | Role |
+|------|------|
+| `engine.hpp` | `Settings`, `Engine` (replicates, demes, events, sampling), `Census` (statistics), theory |
+| `api.hpp` | Turns JSON requests into `Engine` calls; keeps up to 4 simulations, one per open page |
+| `server.hpp` | Single-threaded HTTP server using `poll()`, POSIX only |
+| `cli.hpp` | `gensim serve`, `gensim run`, `gensim help` |
+| `json.hpp` | JSON values, parser and writer |
+| `web/index.html` | The page: plain HTML, CSS and JavaScript, no build step. Read from disk for every request, so reloading the browser shows an edit |
+
+**How it works.** The library fixes its models at compile time. `Engine` uses one `Population` type whose policies can be adjusted at run time: `DFEMutation` with a `MixtureDFE`, `MultiBreakpoint`, `LiveFitness` and `LiveMating`. The page drives the simulation: each `/api/advance` request runs some generations within a time budget and returns samples. Nothing runs between requests.
+
+**Repeatable runs.** Results depend only on the settings and on the events with their generations, never on timing, sampling or the number of threads. Keep it that way when adding features: draw random numbers for events from `Replicate::event_rng`, and change a running simulation only through `Engine::apply()`, which logs the event. `test_repeatable` checks this.
+
+**Adding a setting.** Add the member and its row in `Settings::fields()`, use it in the engine, then add a form field with the same `id` and an entry in `DEFAULTS` (and `RANGE`) in the page.
+
+**Speed.** Each replicate runs several generations in a row, because together the replicates rarely fit in the processor's cache. For the same reason larger ones use only two threads.
+
+**Access.** The server listens on 127.0.0.1 only. It checks the `Host` and `Origin` headers and accepts only JSON requests, so that other web sites open in the browser cannot use it.
 
 ---
 

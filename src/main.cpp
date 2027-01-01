@@ -36,6 +36,9 @@
 #include "genetics/statistics.hpp"
 #include "genetics/types.hpp"
 
+#include "app/cli.hpp"
+
+#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -415,6 +418,10 @@ static void run_migration_demo(std::uint64_t seed)
 // =====================================================================
 int main(int argc, char* argv[])
 {
+    // `gensim serve`, `gensim run` and `gensim help`; anything else is the demo.
+    if (argc >= 2 && !std::isdigit(static_cast<unsigned char>(argv[1][0])))
+        return gensim::app::command_line(argc, argv);
+
     std::size_t        N    = 200;
     std::size_t        L    = 2000;
     gensim::Generation G    = 40;
