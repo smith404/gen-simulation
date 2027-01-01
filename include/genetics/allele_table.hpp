@@ -147,7 +147,7 @@ public:
         return static_cast<std::size_t>(users_.token.use_count() - 1);
     }
 
-    // ── Query (size() counts slots, including free ones) ───────────────────────────────────────────────────────────────
+    // ── Query (size() counts slots, including free ones) ────────────────────
     [[nodiscard]] const AlleleInfo& operator[](AlleleID id) const noexcept {
         return entries_[id];
     }

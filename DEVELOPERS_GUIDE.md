@@ -46,35 +46,23 @@ A comprehensive reference for developers extending, integrating, or contributing
 
 gensim is a **header-only C++20 library** that uses **compile-time polymorphism** throughout — no virtual functions in the hot path.  Every configurable aspect (storage, mutation, recombination, fitness, selection, mating) is a template parameter or lightweight policy object.
 
-```
-┌──────────────────────────────────────────────────────────────────┐
-│                         User Code                                │
-│  (configure policies, build Population, run Simulation)          │
-└──────────────┬───────────────────────────────────────────────────┘
-               │
-       ┌───────▼────────┐     ┌─────────────────┐
-       │  Simulation /  │────▶│ SimulationEvents │ (pre/post hooks)
-       │  Advanced      │     └─────────────────┘
-       │  Simulation    │────▶ DemographicSchedule
-       │                │────▶ AncestryTracker
-       └───────┬────────┘────▶ MatingSystem
-               │
-       ┌───────▼────────┐
-       │   Population   │     Policy objects:
-       │   <Storage,    │       • MutationPolicy
-       │    Mut, Rec,   │       • RecombinationPolicy
-       │    Fit>        │       • FitnessPolicy
-       └───────┬────────┘
-               │
-       ┌───────▼────────┐
-       │    Storage     │     DenseHaplotypes
-       │    Backend     │     SparseVariants
-       │                │     (or custom)
-       └───────┬────────┘
-               │
-       ┌───────▼────────┐
-       │  AlleleTable   │     Shared allele registry
-       └────────────────┘
+```mermaid
+flowchart TD
+    user["Your program<br>chooses policies, builds a population, runs it"]
+    sim["Simulation / AdvancedSimulation<br>the generation loop"]
+    pop["Population"]
+    store["Storage<br>DenseHaplotypes, SparseVariants or your own"]
+    table["AlleleTable<br>effect, dominance and origin of every allele"]
+    opts["Options of AdvancedSimulation<br>selection, mating system, demographic schedule,<br>demes and migration, hooks, ancestry, garbage collection"]
+    policies["Policies of the population<br>mutation, recombination, fitness"]
+    analysis["Analysis and output<br>statistics, LD, Fst, traits, VCF, PLINK, checkpoints"]
+
+    user --> sim --> pop --> store
+    pop --> table
+    opts -.-> sim
+    policies -.-> pop
+    store --> analysis
+    table --> analysis
 ```
 
 ### Key design principles
@@ -87,43 +75,18 @@ gensim is a **header-only C++20 library** that uses **compile-time polymorphism*
 | **Composability** | Mix and match any combination of storage × mutation × recombination × fitness × selection × mating policies. |
 | **Shared allele table** | `AlleleTable` is passed by reference, enabling multi-population scenarios (migration, metapopulations). |
 
-### Header dependency graph (simplified)
+### Headers by layer
 
-```
-types.hpp ──────┐
-                ▼
-concepts.hpp ───┤
-                ▼
-allele_table.hpp ────────┐
-                         ▼
-dense_haplotypes.hpp ────┤◀── sparse_variants.hpp
-                         ▼
-dfe.hpp ─────────────────┤
-                         ▼
-mutation_model.hpp ──────┤
-recombination_model.hpp ─┤
-fitness_model.hpp ───────┤
-selection.hpp ───────────┤
-mating_system.hpp ───────┤
-                         ▼
-population.hpp ──────────┤
-                         ▼
-events.hpp ──────────────┤
-demographics.hpp ────────┤
-ancestry.hpp ────────────┤
-gc.hpp ──────────────────┤
-                         ▼
-simulation.hpp ──────────┤
-                         ▼
-statistics.hpp ──────────┤
-ld.hpp ──────────────────┤
-fst.hpp ─────────────────┤
-serialization.hpp ───────┤
-chromosome.hpp ──────────┤
-quantitative_trait.hpp ──┤
-mutation_rate_map.hpp ───┤
-output_formats.hpp ──────┘
-```
+Each layer uses only the ones above it, and headers within a layer may use each other.
+
+| Layer | Headers |
+|-------|---------|
+| Basics | `types`, `concepts`, `allele_table` |
+| Genotype storage | `dense_haplotypes`, `sparse_variants` |
+| Models | `dfe`, `mutation_model`, `mutation_rate_map`, `recombination_model`, `fitness_model`, `selection`, `mating_system`, `quantitative_trait`, `chromosome` |
+| Population | `population` |
+| Simulation | `demographics`, `migration`, `ancestry`, `gc`, `events`, `simulation` |
+| Analysis and files | `statistics`, `ld`, `fst`, `output_formats`, `serialization` |
 
 All headers are included by **`gensim.hpp`** for single-include convenience.
 
@@ -141,7 +104,7 @@ All headers are included by **`gensim.hpp`** for single-include convenience.
 
 | Compiler | Minimum version | Command |
 |----------|----------------|---------|
-| MSVC | 2022 (v19.30+) | `cl /O2 /std:c++20 /EHsc /Iinclude src\main.cpp /Fe:gensim.exe` |
+| MSVC (not covered by CI) | 2022 (v19.30+) | `cl /O2 /std:c++20 /EHsc /Iinclude src\main.cpp /Fe:gensim.exe` |
 | GCC | 12+ | `g++ -O3 -std=c++20 -Iinclude -pthread -o gensim src/main.cpp` |
 | Clang | 15+ | `clang++ -O3 -std=c++20 -Iinclude -pthread -o gensim src/main.cpp` |
 
@@ -154,27 +117,26 @@ for t in tests/test_*.cpp; do
 done
 ```
 
-`tests/test_inheritance.cpp` checks Mendelian transmission, neutral diversity against theory, that selection policies take effect with every mating system, and clonal reproduction versus selfing. `tests/test_demographics.cpp` checks population-size schedules and that genotypes, mutation, sexes and genetic drift are right while the size changes. `tests/test_statistics.cpp` compares the statistics with brute-force calculations and with theory. `tests/test_core.cpp` covers monogamy, extinction, zero rates, mixture DFEs and checkpoints. `tests/test_app.cpp` checks the web app (§33): its statistics against the library, its results against theory, exact repetition of saved runs, and the HTTP server.
+| Program | Checks |
+|---------|--------|
+| `test_inheritance` | Mendelian transmission, neutral diversity against theory, selection policies with every mating system, cloning versus selfing |
+| `test_chromosome` | X, Y and mitochondrial DNA along lines of descent, independent assortment |
+| `test_demographics` | Population-size schedules; genotypes, mutation, sexes and drift while the size changes |
+| `test_migration` | Where parents come from, for every mating system; Fst against theory; empty demes, checkpoints |
+| `test_statistics` | Statistics against brute-force calculations and theory |
+| `test_traits` | Variance components and heritability against theory and simulated offspring; trait fitness |
+| `test_ancestry` | The recorded pedigree against the genotypes |
+| `test_output` | The exact contents of every export format |
+| `test_core` | Monogamy, extinction, zero rates, mixture DFEs, checkpoints |
+| `test_app` | The web app (§33): statistics, theory, exact repetition of saved runs, HTTP server |
+
+Run `test_app` from the root of the repository. GitHub Actions (`.github/workflows/tests.yml`) builds the demo, the complete programs in the README and all tests with GCC and Clang, with warnings as errors, on every pull request. New files named `tests/test_*.cpp` are included automatically.
 
 ThreadSanitizer reports a race on `signgam` inside `lgamma`, called by `std::poisson_distribution`. It is harmless: nothing reads that variable.
 
 ### VS Code IntelliSense
 
-If the C/C++ extension shows concept errors, configure `.vscode/c_cpp_properties.json`:
-
-```json
-{
-    "configurations": [{
-        "name": "Win32",
-        "includePath": ["${workspaceFolder}/include/**"],
-        "cStandard": "c17",
-        "cppStandard": "c++20",
-        "compilerPath": "cl.exe",
-        "intelliSenseMode": "msvc-x86"
-    }],
-    "version": 4
-}
-```
+If the C/C++ extension reports errors on concepts, set `"cppStandard": "c++20"` and add `"${workspaceFolder}/include"` to `includePath` in `.vscode/c_cpp_properties.json`.
 
 ---
 
@@ -275,6 +237,10 @@ concept PointerAccessStorage = HaplotypeStorage<S> &&
         { s.offspring_hap_ptr(hap) } -> std::same_as<AlleleID*>;
     };
 ```
+
+#### `ResizableOffspringStorage<S>`
+
+Needed only if the population size changes: `resize_offspring(n)` and `num_offspring_haplotypes()`. Both built-in backends satisfy this.
 
 #### `ElementAccessStorage<S>`
 
@@ -452,7 +418,7 @@ DFEs generate the selection coefficient `s` for each new mutation. They are used
 |------|-------------|--------------|
 | `FixedDFE` | `FixedDFE{s}` | Point mass at `s` |
 | `ExponentialDFE` | `ExponentialDFE{mean_s}` | Exponential with sign from `mean_s` |
-| `GammaDFE` | `GammaDFE{mean_s, shape}` | Gamma(shape, \|mean_s\|/shape); `shape < 1` = leptokurtic |
+| `GammaDFE` | `GammaDFE{mean_s, shape}` | Gamma(shape, \|mean_s\|/shape) with sign from `mean_s`; `shape < 1` = leptokurtic |
 | `NormalDFE` | `NormalDFE{mean_s, stddev}` | Normal(mean_s, stddev²) |
 | `UniformDFE` | `UniformDFE{lo, hi}` | Uniform on [lo, hi] |
 | `MixtureDFE` | `MixtureDFE{components}` | Weighted mixture of any of the above |
@@ -503,8 +469,8 @@ Mutation policies apply new mutations to the offspring back buffer after recombi
 
 | Policy | Fields | Description |
 |--------|--------|-------------|
-| `MappedMutation` | `rate_map` (MutationRateMap) | Uniform DFE with variable per-site rates. Sites chosen by cumulative weight binary search. |
-| `RegionalDFEMutation` | `rate_map`, `type_map` (MutationTypeMap) | Different DFEs for different genomic regions (exons, introns, regulatory). |
+| `MappedMutation` | `rate_map` (MutationRateMap) | Neutral infinite-alleles mutation with variable per-site rates. |
+| `RegionalDFEMutation` | `rate_map`, `type_map` (MutationTypeMap) | The same with a DFE and dominance per region; sites in no region mutate neutrally. Different DFEs for different genomic regions (exons, introns, regulatory). |
 
 ### Performance: Poisson-scattered mutations
 
@@ -820,7 +786,7 @@ struct MultiTraitAdditiveModel {
 |----------|-----------|---------|
 | `StabilizingTraitFitness` | `trait_index=0`, `optimum=0`, `Vs=1` | w = exp(−(z−θ)²/(2Vs)) |
 | `DirectionalTraitFitness` | `trait_index=0`, `beta=0.01` | w = max(1+βz, 0) |
-| `CorrelationalTraitFitness` | `trait_1, trait_2, optimum_1, optimum_2, Vs, rho` | Two-trait Gaussian with correlation |
+| `CorrelationalTraitFitness` | `trait_1, trait_2, optimum_1, optimum_2, Vs, rho` | w = exp(−(d₁² + d₂² + 2ρd₁d₂)/(2Vs)), dᵢ = zᵢ − θᵢ. ρ > 0 favours deviations in *opposite* directions; keep −1 < ρ < 1 |
 
 ### Time-varying selection
 
@@ -879,10 +845,15 @@ The second form calculates V_G and V_A from the genotypes. V_A is the variance o
 ### Integration with Population
 
 ```cpp
-pop.compute_traits(my_trait_model, rng);
-// Now every individual's traits vector is populated
-auto stats = compute_trait_statistics(pop.individuals(), 0, 0.1);
+AdditiveTraitModel model{0.1};                 // environmental variance
+pop.compute_traits(model, rng);                // fills Individual::traits
+auto stats = compute_trait_statistics(pop.individuals(), 0, model, pop.storage(), table);
+std::cout << stats.mean << "  h2=" << stats.heritability << "\n";
 ```
+
+`compute_traits()` accepts any callable `(storage, table, Individual&, rng)`; all three trait models are. Traits describe the current individuals, so compute them again after each generation that needs them, for example in `on_post_advance_mut`.
+
+The trait fitness functions take `(individuals, index)` and are not fitness policies of `Population`. To select on a trait whose value is the sum of allele effects, without environmental noise, use `StabilizingSelectionFitness` (§10).
 
 ---
 
@@ -1454,7 +1425,7 @@ public:
                       std::vector<SiteIndex> bp0 = {}, std::vector<SiteIndex> bp1 = {});
 
     const std::vector<BirthRecord>& records() const;
-    std::vector<BirthRecord> offspring_of_generation(Generation g) const;
+    std::vector<const BirthRecord*> offspring_of_generation(Generation g) const;
     std::optional<BirthRecord> find(IndividualID id) const;
     std::vector<IndividualID> trace_lineage(IndividualID start,
                                              size_t max_depth = 100) const;
@@ -1464,6 +1435,11 @@ public:
     size_t size() const;
 };
 ```
+
+- `offspring_of_generation()` returns pointers into the tracker, valid until the next birth is recorded.
+- `trace_lineage()` follows `parent0`, the mother where there are sexes.
+- `effective_breeders()` counts the distinct parents of a generation. It is not the effective population size Ne.
+- `AdvancedSimulation` records the parents but not the breakpoints, so the breakpoint lists are empty unless you call `record_birth()` yourself.
 
 **Memory**: O(N·G) for full pedigree. Use `prune_before()` to manage memory in long runs.
 
@@ -1690,13 +1666,17 @@ struct AgeDependentMating {
 ### Custom selection policy
 
 ```cpp
-struct FrequencyDependentSelection {
-    double operator()(const std::vector<Fitness>& fitnesses,
-                       std::mt19937_64& rng) const {
-        // ... rare-type advantage logic ...
+// The fitter of a random individual and the previous one in the list.
+struct NeighbourSelection {
+    size_t operator()(const std::vector<Fitness>& fitnesses,
+                      std::mt19937_64& rng) const {
+        const size_t n = fitnesses.size();
+        const size_t a = std::uniform_int_distribution<size_t>(0, n - 1)(rng);
+        const size_t b = (a + n - 1) % n;
+        return fitnesses[a] >= fitnesses[b] ? a : b;
     }
 };
-static_assert(gensim::SelectionPolicyConcept<FrequencyDependentSelection>);
+static_assert(gensim::SelectionPolicyConcept<NeighbourSelection>);
 ```
 
 ---
@@ -1731,10 +1711,6 @@ Both drivers prepare selection and mating once per generation (see `make_selecto
 ### GC scheduling
 
 Without GC, the `AlleleTable` grows monotonically. Enable periodic GC via `sim.set_gc_interval(interval)`. Typical intervals: 10–50 generations. GC cost is proportional to 2N·L (Dense) or 2N·V (Sparse). The table then levels off at roughly the live alleles plus the mutations arising between sweeps; each fixation also keeps one entry permanently.
-
-### `thread_local` usage
-
-`SexualMating` and `AssortativeMating` use `thread_local` vectors to avoid per-call heap allocation. This is safe in single-threaded code and efficient in multi-threaded scenarios (each thread gets its own vectors).
 
 ---
 
@@ -1819,15 +1795,16 @@ for (int t = 0; t < num_threads; ++t)
 | `ExtinctionError` from SexualMating | No males or no females in population | Call `pop.assign_sex(0.5, rng)` before simulation |
 | Negative fitness values | Large deleterious mutations without clamping | AdditiveFitness/MultiplicativeFitness already clamp to 0; verify DFE parameters |
 | All individuals identical | No mutation (μ=0) or very small population | Check mutation rate; increase N or μ |
-| Tajima's D = NaN | 0 segregating sites | Handle this edge case in your analysis code |
+| Tajima's D is exactly 0 | No segregating sites: D is undefined, and reported as 0 | Check `segregating_sites` first |
+| `heritability` is NaN | It was calculated from phenotypes alone | Use the overload that takes the trait model and genotypes (§14) |
 
 ### Design conventions
 
-- **Never** modify the front (parent) buffer during a generation. It is read-only.
+- **Never** modify the front (parent) buffer while offspring are being produced. Change genotypes in `on_pre_selection_mut` or `on_post_advance_mut`; fitness has already been calculated in the first.
 - **Always** call `prepare_offspring_buffer()` before writing offspring (critical for `SparseVariants`).
 - **Always** call `compute_fitness()` before selection in a custom loop.
 - When using `AdvancedSimulation`, prefer hooks over modifying the step loop directly.
-- For multi-population migration: share a single `AlleleTable` by reference.
+- For demes connected by migration, use one `Population` with `set_migration()`. Separate `Population`s that exchange genotypes must share one `AlleleTable`.
 - When checkpointing: save the RNG state along with the genotype data to ensure reproducibility.
 
 ---
@@ -1859,32 +1836,32 @@ for (int t = 0; t < num_threads; ++t)
 
 ## Appendix: Complete Header Listing
 
-| Header | Primary exports | Lines |
-|--------|----------------|-------|
-| `types.hpp` | `AlleleID`, `Sex`, `ChromosomeType`, `Individual`, `Position2D` | ~90 |
-| `concepts.hpp` | 8 C++20 concepts | ~140 |
-| `allele_table.hpp` | `AlleleInfo`, `AlleleTable` | ~60 |
-| `dense_haplotypes.hpp` | `DenseHaplotypes` | ~180 |
-| `sparse_variants.hpp` | `Variant`, `SparseVariants` | ~200 |
-| `dfe.hpp` | 6 DFE types, `DFEVariant`, `MixtureDFE` | ~180 |
-| `mutation_model.hpp` | `BernoulliInfiniteAlleles`, `BernoulliFiniteAlleles`, `DFEMutation` | ~200 |
-| `recombination_model.hpp` | `RecombinationMap`, `SingleCrossover`, `MultiBreakpoint`, `MappedCrossover` | ~250 |
-| `fitness_model.hpp` | `NeutralFitness`, `AdditiveFitness`, `MultiplicativeFitness`, `StabilizingSelectionFitness` | ~200 |
-| `selection.hpp` | `FitnessProportionate`, `TournamentSelection`, `TruncationSelection`, `RankSelection`, `BoltzmannSelection` | ~200 |
-| `mating_system.hpp` | 7 mating policies, `ParentPair`, `MatingSystemConcept` | ~340 |
-| `chromosome.hpp` | `ChromosomeSpec`, `GenomeSpec`, `MultiChromGenome` | ~340 |
-| `quantitative_trait.hpp` | 3 trait models, 3 trait fitness functions, `MovingOptimumSchedule`, `FrequencyDependentFitness` | ~420 |
-| `mutation_rate_map.hpp` | `MutationRateMap`, `MutationTypeMap`, `MappedMutation`, `RegionalDFEMutation` | ~280 |
-| `output_formats.hpp` | VCF, MS, PLINK, EIGENSTRAT, genotype matrix exporters | ~280 |
-| `population.hpp` | `Population<Storage, Mut, Rec, Fit>` | ~170 |
-| `demographics.hpp` | `DemographicSchedule`, 3 event types | ~120 |
-| `migration.hpp` | `DemeAssignment`, `MigrationMatrix` | ~170 |
-| `events.hpp` | `SimulationEvents`, `DataRecorder` | ~120 |
-| `simulation.hpp` | `Simulation`, `AdvancedSimulation` | ~310 |
-| `statistics.hpp` | `SummaryStats`, SFS, π, θ_W, Tajima's D, heterozygosity | ~300 |
-| `ld.hpp` | `PairwiseLD`, `LDDecayPoint`, `compute_ld`, `compute_ld_decay` | ~220 |
-| `fst.hpp` | `nei_gst`, `hudson_fst`, `pairwise_fst_matrix`, `individual_fis` | ~180 |
-| `gc.hpp` | `Substitution`, `GCResult`, `gc_sweep`, `gc_sweep_shared` | ~150 |
-| `ancestry.hpp` | `AncestryTracker`, `BirthRecord`, `IndividualID` | ~180 |
-| `serialization.hpp` | `save_checkpoint`, `load_checkpoint_dense/sparse` | ~250 |
-| `gensim.hpp` | Single-include header | ~60 |
+| Header | Primary exports |
+|--------|----------------|
+| `types.hpp` | `AlleleID`, `Sex`, `ChromosomeType`, `Individual`, `Position2D` |
+| `concepts.hpp` | 9 C++20 concepts |
+| `allele_table.hpp` | `AlleleInfo`, `AlleleState`, `AlleleTable` |
+| `dense_haplotypes.hpp` | `DenseHaplotypes` |
+| `sparse_variants.hpp` | `Variant`, `SparseVariants` |
+| `dfe.hpp` | 6 DFE types, `DFEVariant`, `MixtureDFE` |
+| `mutation_model.hpp` | `BernoulliInfiniteAlleles`, `BernoulliFiniteAlleles`, `DFEMutation` |
+| `recombination_model.hpp` | `RecombinationMap`, `SingleCrossover`, `MultiBreakpoint`, `MappedCrossover` |
+| `fitness_model.hpp` | `NeutralFitness`, `AdditiveFitness`, `MultiplicativeFitness`, `StabilizingSelectionFitness` |
+| `selection.hpp` | `FitnessProportionate`, `TournamentSelection`, `TruncationSelection`, `RankSelection`, `BoltzmannSelection` |
+| `mating_system.hpp` | 7 mating policies, `ParentPair`, `MatingSystemConcept` |
+| `chromosome.hpp` | `ChromosomeSpec`, `GenomeSpec`, `MultiChromGenome` |
+| `quantitative_trait.hpp` | 3 trait models, 3 trait fitness functions, `compute_trait_statistics`, `additive_genetic_variance`, `MovingOptimumSchedule`, `FrequencyDependentFitness` |
+| `mutation_rate_map.hpp` | `MutationRateMap`, `MutationTypeMap`, `MappedMutation`, `RegionalDFEMutation` |
+| `output_formats.hpp` | VCF, MS, PLINK, EIGENSTRAT, genotype matrix exporters |
+| `population.hpp` | `Population<Storage, Mut, Rec, Fit>` |
+| `demographics.hpp` | `DemographicSchedule`, 2 event types |
+| `migration.hpp` | `DemeAssignment`, `MigrationMatrix` |
+| `events.hpp` | `SimulationEvents`, `DataRecorder` |
+| `simulation.hpp` | `Simulation`, `AdvancedSimulation` |
+| `statistics.hpp` | `SummaryStats`, SFS, π, θ_W, Tajima's D, heterozygosity |
+| `ld.hpp` | `PairwiseLD`, `LDDecayPoint`, `compute_ld`, `compute_ld_decay` |
+| `fst.hpp` | `nei_gst`, `hudson_fst`, `pairwise_fst_matrix`, `individual_fis` |
+| `gc.hpp` | `Substitution`, `GCResult`, `gc_sweep`, `gc_sweep_shared` |
+| `ancestry.hpp` | `AncestryTracker`, `BirthRecord`, `IndividualID` |
+| `serialization.hpp` | `save_checkpoint`, `resume_checkpoint`, `load_checkpoint_dense/sparse` |
+| `gensim.hpp` | Single-include header |
