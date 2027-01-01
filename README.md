@@ -40,6 +40,7 @@ src/
 tests/
   test_inheritance.cpp     Tests for transmission, selection and mating
   test_demographics.cpp    Tests for population-size changes
+  test_statistics.cpp      Tests for diversity, Fst, Fis and LD
 README.md                  This file
 ```
 
@@ -138,7 +139,8 @@ g++ -O3 -std=c++20 -Iinclude -o gensim.exe src/main.cpp
 ```bash
 g++ -O2 -std=c++20 -Iinclude -o test_inheritance tests/test_inheritance.cpp
 g++ -O2 -std=c++20 -Iinclude -o test_demographics tests/test_demographics.cpp
-./test_inheritance && ./test_demographics
+g++ -O2 -std=c++20 -Iinclude -o test_statistics tests/test_statistics.cpp
+./test_inheritance && ./test_demographics && ./test_statistics
 ```
 
 ---
@@ -233,7 +235,7 @@ Both built-in backends now satisfy both `PointerAccessStorage` (Dense) and `Elem
 | Nei's Gst | `nei_gst(storage, demes)` | `fst.hpp` |
 | Hudson's Fst | `hudson_fst(storage, deme_a, deme_b)` | `fst.hpp` |
 | Pairwise Fst matrix | `pairwise_fst_matrix(storage, demes)` | `fst.hpp` |
-| Inbreeding (Fis) | `individual_fis(storage, ind)` | `fst.hpp` |
+| Inbreeding (Fis) | `individual_fis(storage, ind)`, `mean_fis(storage)` | `fst.hpp` |
 
 ### Mating systems (`mating_system.hpp`)
 

@@ -49,7 +49,7 @@ concept HaplotypeStorage = requires(S s, const S cs,
     // Double-buffer swap
     { s.swap_buffers() };
 
-    // Statistics hook
+    // Statistics hook: number of sites carrying more than one allele
     { cs.count_segregating_sites() } -> std::convertible_to<std::size_t>;
 };
 

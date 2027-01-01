@@ -134,18 +134,17 @@ public:
 
     // ── Statistics helpers ──────────────────────────────────────────────────
 
-    /// Count how many sites have at least one non-reference allele.
+    /// Count sites carrying more than one allele.  A site where every haplotype
+    /// has the same allele is not segregating, even if that allele is derived.
     [[nodiscard]] std::size_t count_segregating_sites() const noexcept {
         std::size_t seg = 0;
         const std::size_t H = 2 * n_;
         // PERF: tiling by small blocks of sites here improves cache behaviour
         // when L is very large (e.g. > 1M).  Left as a loop for clarity.
         for (std::size_t s = 0; s < l_; ++s) {
-            bool has_alt = false;
-            for (std::size_t h = 0; h < H; ++h) {
-                if (front_[h * l_ + s] != kRefAllele) { has_alt = true; break; }
+            for (std::size_t h = 1; h < H; ++h) {
+                if (front_[h * l_ + s] != front_[s]) { ++seg; break; }
             }
-            seg += has_alt;
         }
         return seg;
     }

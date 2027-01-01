@@ -156,12 +156,13 @@ public:
 
     // ── Statistics ──────────────────────────────────────────────────────────
 
+    /// Count sites carrying more than one allele.  A site where every haplotype
+    /// has the same allele is not segregating, even if that allele is derived.
     [[nodiscard]] std::size_t count_segregating_sites() const noexcept {
-        // Every Variant with at least one non-ref allele is segregating.
         std::size_t seg = 0;
         for (auto& v : front_) {
             for (auto a : v.alleles) {
-                if (a != kRefAllele) { ++seg; break; }
+                if (a != v.alleles[0]) { ++seg; break; }
             }
         }
         return seg;

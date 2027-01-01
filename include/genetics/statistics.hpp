@@ -8,6 +8,11 @@
 // template functions (compute_sfs, compute_pi, compute_summary, etc.) auto-
 // dispatch to the best implementation for any conforming storage type.
 //
+// Diversity statistics (S, pi, theta_W, Tajima's D, heterozygosity) compare
+// alleles with each other, so they stay correct at sites with several alleles
+// and at sites where a mutation has replaced the reference allele.  The SFS is
+// different: it counts copies that differ from the original reference.
+//
 // Implemented statistics:
 //   - Site Frequency Spectrum (SFS), folded and unfolded
 //   - Nucleotide diversity (pi)
@@ -29,6 +34,7 @@
 #include <cmath>
 #include <iostream>
 #include <numeric>
+#include <utility>
 #include <vector>
 
 namespace gensim {
@@ -61,6 +67,11 @@ inline double harmonic_a2(std::size_t n) {
 /// For the infinite-alleles model, each site has at most one non-ref allele,
 /// so k is simply the count of that allele.  If multiple non-ref alleles exist
 /// at a site (finite-alleles), k = total non-ref count.
+///
+/// "Reference" means the original allele.  Once a mutation has fixed at a site,
+/// all later variation there falls in sfs[2N], so in long runs the SFS misses
+/// variable sites.  GC prevents this for neutral mutations by resetting fixed
+/// sites to the reference.
 inline std::vector<std::size_t>
 compute_sfs_dense(const DenseHaplotypes& storage) {
     const std::size_t H = storage.num_haplotypes();
@@ -116,14 +127,12 @@ fold_sfs(const std::vector<std::size_t>& sfs) {
 // =============================================================================
 // Nucleotide diversity (pi)
 // =============================================================================
-// pi = (1 / C(n,2)) * sum_sites sum_{i<j} (x_i != x_j)
-//    = (1 / C(n,2)) * sum_sites k*(n-k) / 1  (for biallelic)
-//    where n = 2N (number of haplotypes), k = non-ref count.
-//
-// For multi-allelic sites, the pairwise difference contribution at a site is:
-//   sum_{alleles a} freq_a * (1 - freq_a) * n / (n-1) (per-site heterozygosity)
-// We use the simpler biallelic formula (ref vs non-ref).
+// pi = mean number of differences between two haplotypes, summed over sites
+//    = sum_sites (1 - sum_a p_a^2) * n / (n - 1),   n = 2N haplotypes.
 
+/// Pi from the SFS, which only distinguishes reference from non-reference.
+/// Equals compute_pi() when every variable site has two alleles, one of them
+/// the reference; otherwise it is too low.  Prefer compute_pi().
 inline double compute_pi_from_sfs(const std::vector<std::size_t>& sfs) {
     const std::size_t n = sfs.size() - 1;  // number of haplotypes (2N)
     if (n < 2) return 0.0;
@@ -137,14 +146,6 @@ inline double compute_pi_from_sfs(const std::vector<std::size_t>& sfs) {
     return pi / denom;
 }
 
-/// Convenience: compute pi directly from storage.
-inline double compute_pi_dense(const DenseHaplotypes& s) {
-    return compute_pi_from_sfs(compute_sfs_dense(s));
-}
-inline double compute_pi_sparse(const SparseVariants& s) {
-    return compute_pi_from_sfs(compute_sfs_sparse(s));
-}
-
 // =============================================================================
 // Watterson's theta (theta_W)
 // =============================================================================
@@ -156,7 +157,8 @@ inline double compute_theta_w(std::size_t S, std::size_t n) {
     return static_cast<double>(S) / harmonic_a1(n);
 }
 
-/// Convenience: count S from the SFS (all entries except 0 and n).
+/// Count S from the SFS (all entries except 0 and n).  Misses the same sites as
+/// compute_pi_from_sfs(); prefer storage.count_segregating_sites().
 inline std::size_t segregating_sites_from_sfs(const std::vector<std::size_t>& sfs) {
     std::size_t S = 0;
     const std::size_t n = sfs.size() - 1;
@@ -278,35 +280,55 @@ struct SummaryStats {
     double                   theta_w;              // Watterson's theta
     double                   tajimas_d;            // Tajima's D
     double                   mean_heterozygosity;  // mean H across sites
-    std::vector<std::size_t> sfs;                  // unfolded SFS (size 2N+1)
+    std::vector<std::size_t> sfs;                  // unfolded SFS (size 2N+1), see compute_sfs
 };
 
-inline SummaryStats compute_summary_dense(const DenseHaplotypes& storage) {
+namespace detail {
+
+/// Pi from mean heterozygosity per site, with the n/(n-1) sample correction.
+inline double pi_from_heterozygosity(double mean_h, std::size_t L, std::size_t n) {
+    if (n < 2) return 0.0;
+    return mean_h * static_cast<double>(L) *
+           static_cast<double>(n) / static_cast<double>(n - 1);
+}
+
+template <typename Storage>
+SummaryStats make_summary(const Storage& storage, std::vector<std::size_t> sfs,
+                          double mean_h)
+{
     SummaryStats ss;
-    ss.num_haplotypes = storage.num_haplotypes();
-    ss.num_sites      = storage.num_sites();
-    ss.sfs            = compute_sfs_dense(storage);
-    ss.segregating_sites = segregating_sites_from_sfs(ss.sfs);
-    ss.pi             = compute_pi_from_sfs(ss.sfs);
-    ss.theta_w        = compute_theta_w(ss.segregating_sites, ss.num_haplotypes);
-    ss.tajimas_d      = compute_tajimas_d(ss.pi, ss.theta_w,
-                                           ss.segregating_sites, ss.num_haplotypes);
-    ss.mean_heterozygosity = mean_heterozygosity_dense(storage);
+    ss.num_haplotypes      = storage.num_haplotypes();
+    ss.num_sites           = storage.num_sites();
+    ss.segregating_sites   = storage.count_segregating_sites();
+    ss.mean_heterozygosity = mean_h;
+    ss.pi        = pi_from_heterozygosity(mean_h, ss.num_sites, ss.num_haplotypes);
+    ss.theta_w   = compute_theta_w(ss.segregating_sites, ss.num_haplotypes);
+    ss.tajimas_d = compute_tajimas_d(ss.pi, ss.theta_w,
+                                     ss.segregating_sites, ss.num_haplotypes);
+    ss.sfs       = std::move(sfs);
     return ss;
 }
 
+}  // namespace detail
+
+/// Convenience: compute pi directly from storage.
+inline double compute_pi_dense(const DenseHaplotypes& s) {
+    return detail::pi_from_heterozygosity(mean_heterozygosity_dense(s),
+                                          s.num_sites(), s.num_haplotypes());
+}
+inline double compute_pi_sparse(const SparseVariants& s) {
+    return detail::pi_from_heterozygosity(mean_heterozygosity_sparse(s),
+                                          s.num_sites(), s.num_haplotypes());
+}
+
+inline SummaryStats compute_summary_dense(const DenseHaplotypes& storage) {
+    return detail::make_summary(storage, compute_sfs_dense(storage),
+                                mean_heterozygosity_dense(storage));
+}
+
 inline SummaryStats compute_summary_sparse(const SparseVariants& storage) {
-    SummaryStats ss;
-    ss.num_haplotypes = storage.num_haplotypes();
-    ss.num_sites      = storage.num_sites();
-    ss.sfs            = compute_sfs_sparse(storage);
-    ss.segregating_sites = segregating_sites_from_sfs(ss.sfs);
-    ss.pi             = compute_pi_from_sfs(ss.sfs);
-    ss.theta_w        = compute_theta_w(ss.segregating_sites, ss.num_haplotypes);
-    ss.tajimas_d      = compute_tajimas_d(ss.pi, ss.theta_w,
-                                           ss.segregating_sites, ss.num_haplotypes);
-    ss.mean_heterozygosity = mean_heterozygosity_sparse(storage);
-    return ss;
+    return detail::make_summary(storage, compute_sfs_sparse(storage),
+                                mean_heterozygosity_sparse(storage));
 }
 
 /// Print a compact SFS histogram (non-zero buckets only).
@@ -353,13 +375,6 @@ compute_sfs(const Storage& storage) {
         }
         return sfs;
     }
-}
-
-/// Generic nucleotide diversity.
-template <typename Storage>
-requires ElementAccessStorage<Storage>
-[[nodiscard]] double compute_pi(const Storage& storage) {
-    return compute_pi_from_sfs(compute_sfs(storage));
 }
 
 /// Generic site heterozygosity.
@@ -410,27 +425,21 @@ requires ElementAccessStorage<Storage>
     }
 }
 
+/// Generic nucleotide diversity.
+template <typename Storage>
+requires ElementAccessStorage<Storage>
+[[nodiscard]] double compute_pi(const Storage& storage) {
+    return detail::pi_from_heterozygosity(mean_heterozygosity(storage),
+                                          storage.num_sites(),
+                                          storage.num_haplotypes());
+}
+
 /// Generic summary statistics.
 template <typename Storage>
 requires ElementAccessStorage<Storage>
 [[nodiscard]] SummaryStats compute_summary(const Storage& storage) {
-    if constexpr (std::same_as<Storage, DenseHaplotypes>) {
-        return compute_summary_dense(storage);
-    } else if constexpr (std::same_as<Storage, SparseVariants>) {
-        return compute_summary_sparse(storage);
-    } else {
-        SummaryStats ss;
-        ss.num_haplotypes = storage.num_haplotypes();
-        ss.num_sites      = storage.num_sites();
-        ss.sfs            = compute_sfs(storage);
-        ss.segregating_sites = segregating_sites_from_sfs(ss.sfs);
-        ss.pi             = compute_pi_from_sfs(ss.sfs);
-        ss.theta_w        = compute_theta_w(ss.segregating_sites, ss.num_haplotypes);
-        ss.tajimas_d      = compute_tajimas_d(ss.pi, ss.theta_w,
-                                               ss.segregating_sites, ss.num_haplotypes);
-        ss.mean_heterozygosity = mean_heterozygosity(storage);
-        return ss;
-    }
+    return detail::make_summary(storage, compute_sfs(storage),
+                                mean_heterozygosity(storage));
 }
 
 }  // namespace gensim

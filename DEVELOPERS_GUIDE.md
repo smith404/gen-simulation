@@ -149,10 +149,11 @@ All headers are included by **`gensim.hpp`** for single-include convenience.
 ```bash
 g++ -O2 -std=c++20 -Iinclude -o test_inheritance tests/test_inheritance.cpp
 g++ -O2 -std=c++20 -Iinclude -o test_demographics tests/test_demographics.cpp
-./test_inheritance && ./test_demographics      # exits non-zero on failure
+g++ -O2 -std=c++20 -Iinclude -o test_statistics tests/test_statistics.cpp
+./test_inheritance && ./test_demographics && ./test_statistics      # exits non-zero on failure
 ```
 
-`tests/test_inheritance.cpp` checks Mendelian transmission, neutral diversity against theory, that selection policies take effect with every mating system, and clonal reproduction versus selfing. `tests/test_demographics.cpp` checks population-size schedules and that genotypes, mutation, sexes and genetic drift are right while the size changes.
+`tests/test_inheritance.cpp` checks Mendelian transmission, neutral diversity against theory, that selection policies take effect with every mating system, and clonal reproduction versus selfing. `tests/test_demographics.cpp` checks population-size schedules and that genotypes, mutation, sexes and genetic drift are right while the size changes. `tests/test_statistics.cpp` compares the statistics with brute-force calculations and with theory.
 
 ### VS Code IntelliSense
 
@@ -379,7 +380,7 @@ public:
     void resize(size_t new_n, size_t new_l);
 
     // Statistics
-    size_t count_segregating_sites() const;
+    size_t count_segregating_sites() const;   // sites with more than one allele
     std::vector<std::pair<AlleleID, size_t>> allele_counts(SiteIndex site) const;
 };
 ```
@@ -1256,6 +1257,8 @@ struct SummaryStats {
 };
 ```
 
+S, π, θ_W, Tajima's D and heterozygosity compare alleles with each other. They are correct at sites with several alleles and at sites where a mutation has replaced the reference. The **SFS** instead counts copies that differ from the *original* reference: once a mutation has fixed at a site, later variation there falls in `sfs[2N]`. In long runs the SFS therefore misses variable sites, unless GC resets fixed neutral mutations. Statistics derived from the SFS (`compute_pi_from_sfs`, `segregating_sites_from_sfs`) share this limit.
+
 ### Functions
 
 | Function | Description |
@@ -1263,7 +1266,8 @@ struct SummaryStats {
 | `compute_sfs_dense(storage)` | Unfolded SFS. sfs[k] = sites with k non-ref copies. |
 | `compute_sfs_sparse(storage)` | Same, for SparseVariants |
 | `fold_sfs(sfs)` | Minor allele frequency spectrum |
-| `compute_pi_from_sfs(sfs)` | Nucleotide diversity from SFS |
+| `compute_pi_dense/sparse(storage)` | Nucleotide diversity: mean differences between two haplotypes |
+| `compute_pi_from_sfs(sfs)` | Same, from the SFS (see the limit above) |
 | `compute_theta_w(S, n)` | Watterson's θ = S / a₁ |
 | `compute_tajimas_d(pi, theta_w, S, n)` | Full Tajima 1989 formula |
 | `site_heterozygosity_dense/sparse(storage, site)` | 1 − Σp² at site |
@@ -1276,6 +1280,9 @@ struct SummaryStats {
 ```cpp
 template <ElementAccessStorage Storage>
 auto compute_sfs(const Storage& s) → vector<size_t>;
+
+template <ElementAccessStorage Storage>
+double compute_pi(const Storage& s);
 
 template <ElementAccessStorage Storage>
 auto compute_summary(const Storage& s) → SummaryStats;
@@ -1301,8 +1308,10 @@ struct LDDecayPoint { size_t distance; double mean_r_sq; size_t n_pairs; };
 | Function | Description |
 |----------|-------------|
 | `compute_ld<S>(storage, i, j)` | D, D′, r² between two sites |
-| `compute_ld_decay<S>(storage, bin_size, start, end, max_pairs)` | Mean r² vs physical distance, binned |
+| `compute_ld_decay<S>(storage, bin_size, start, end, max_pairs)` | Mean r² between variable sites vs distance, binned. Above `max_pairs`, pairs are sampled evenly along the genome |
 | `compute_ld_matrix<S>(storage, start, end)` | All pairwise r² in [start, end), upper triangle |
+
+Each site is treated as biallelic: reference vs any other allele, or most common vs any other where the reference has been lost.
 
 `compute_ld` auto-dispatches to a `hap_ptr`-based fast path for Dense storage.
 
@@ -1317,12 +1326,12 @@ All functions require `ElementAccessStorage`.
 | Function | Description |
 |----------|-------------|
 | `nei_gst_site<S>(storage, site, demes)` | Nei's Gst = 1 − H_s/H_t per site |
-| `nei_gst<S>(storage, demes)` | Genome-wide mean Gst |
-| `hudson_fst_site<S>(storage, site, deme_a, deme_b)` | Hudson's Fst per site |
+| `nei_gst<S>(storage, demes)` | Genome-wide Gst = 1 − ΣH_s/ΣH_t |
+| `hudson_fst_site<S>(storage, site, deme_a, deme_b)` | Hudson's Fst per site; different derived alleles count as different |
 | `hudson_fst<S>(storage, deme_a, deme_b)` | Genome-wide ratio-of-averages |
 | `pairwise_fst_matrix<S>(storage, demes)` | D×D symmetric matrix |
-| `individual_fis<S>(storage, individual)` | 1 − H_o (observed heterozygosity) |
-| `mean_fis<S>(storage)` | Mean inbreeding coefficient |
+| `individual_fis<S>(storage, individual)` | 1 − H_o/H_e for one individual, with H_e from population allele frequencies |
+| `mean_fis<S>(storage)` | Mean over all individuals: ≈ 0 under random mating, 1 if fully inbred |
 
 ---
 
@@ -1333,7 +1342,7 @@ All functions require `ElementAccessStorage`.
 Scans the storage for alleles that have either been **fixed** (all haplotypes carry the same non-ref allele) or **lost** (present in no haplotype).
 
 - **Lost** alleles are counted and their `AlleleTable` slots are freed for reuse.
-- **Fixed** alleles are recorded once as substitutions and keep their table entry. Neutral ones are reset to reference. Those with `sel_coeff != 0` stay in the genotypes, so they still count in `count_segregating_sites()`, because removing them would change fitness and trait values.
+- **Fixed** alleles are recorded once as substitutions and keep their table entry. Neutral ones are reset to reference. Those with `sel_coeff != 0` stay in the genotypes, because removing them would change fitness and trait values.
 
 Only alleles from `new_mutation()` are freed or reset. With the built-in fitness and trait models, GC does not change simulation results. `fitness_offset` is informational: do not add it to fitness.
 
