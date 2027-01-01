@@ -65,6 +65,7 @@ tests/
   test_demographics.cpp    Tests for population-size changes
   test_statistics.cpp      Tests for diversity, Fst, Fis and LD
   test_chromosome.cpp      Tests for sex chromosomes and mitochondrial DNA
+  test_traits.cpp          Tests for quantitative traits and heritability
   test_core.cpp            Tests for monogamy, extinction, edge cases and checkpoints
   test_app.cpp             Tests for the web app and its simulation engine
 README.md                  This file
