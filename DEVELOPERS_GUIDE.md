@@ -1550,7 +1550,7 @@ void write_ms(std::ostream& out, const DenseHaplotypes& storage,
 bool write_ms_file(const std::string& filename, ...);
 ```
 
-Biallelic (0/1) format. Positions normalised to [0, 1]. Compatible with **ms**, **msprime**, analysis scripts.
+For programs that read the output of **ms**. Writes the sites where some haplotypes carry the reference (0) and others do not (1), with positions as site / L.
 
 ### PLINK PED/MAP
 
@@ -1568,11 +1568,11 @@ Writes `.ped` and `.map` files. Alleles encoded as 1 (ref) / 2 (alt). Sex is enc
 ### EIGENSTRAT (.geno/.snp/.ind)
 
 ```cpp
-void write_eigenstrat(const std::string& basename, const DenseHaplotypes& storage,
+bool write_eigenstrat(const std::string& basename, const DenseHaplotypes& storage,
                        const std::vector<Individual>& inds = {});
 ```
 
-Writes three files: `.geno` (0/1/2 dosage), `.snp` (SNP info), `.ind` (individual info). Compatible with **SmartPCA**, **EIGENSOFT**.
+Writes three files: `.geno` (copies of the **reference** allele, as the format requires), `.snp` (SNP info, with placeholder bases A = reference, T = other) and `.ind` (individual info). Compatible with **SmartPCA**, **EIGENSOFT**.
 
 ### Genotype matrix (tab-separated)
 

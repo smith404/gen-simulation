@@ -7,6 +7,7 @@
 // =============================================================================
 #include "genetics/gensim.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <random>
@@ -174,6 +175,60 @@ static void test_parent_offspring() {
     check(variance(parent) > 1.2 * va, "the example has real dominance variance");
 }
 
+// ── Using the models with a population ──────────────────────────────────────
+static void test_population() {
+    AlleleTable t;
+    std::mt19937_64 rng(2);
+    using Pop = Population<DenseHaplotypes, DFEMutation, MultiBreakpoint, NeutralFitness>;
+    Pop pop(4000, 20, {1e-3, NormalDFE{0, 1}, 0.9}, {1.0}, {}, t);
+    Simulation<Pop> sim(pop, 1);
+    sim.run(20);
+
+    pop.compute_traits(AdditiveTraitModel{}, rng);
+    bool exact = true;
+    for (std::size_t i = 0; i < pop.size(); ++i)
+        exact = exact && pop.individuals()[i].traits ==
+                         std::vector{AdditiveTraitModel{}.genetic_value(pop.storage(), i, t)};
+    check(exact, "compute_traits: without noise, phenotype = genetic value");
+
+    const DominanceTraitModel noisy{0.5};
+    pop.compute_traits(noisy, rng);
+    const auto ts = compute_trait_statistics(pop.individuals(), 0, noisy, pop.storage(), t);
+    near(ts.variance, ts.genetic_var + 0.5, 0.1, "compute_traits: V_P = V_G + V_E");
+
+    MultiTraitAdditiveModel multi;
+    multi.num_traits = 2;
+    const AlleleID a = t.new_allele({}), b = t.new_allele({});
+    multi.set_effects(a, {1, 10});
+    multi.set_effects(b, {2});                     // none on the second trait
+    AlleleID* h = pop.storage().hap_ptr(0);
+    std::fill(h, h + 40, kRefAllele);              // both haplotypes of individual 0
+    h[3] = a; h[20 + 3] = a; h[7] = b;
+    pop.compute_traits(multi, rng);
+    check(pop.individuals()[0].traits == std::vector<double>{4, 20}, "compute_traits: several traits");
+}
+
+static void test_trait_fitness() {
+    std::vector<Individual> inds(4);
+    inds[0].traits = {1, 2};
+    inds[1].traits = {-200, 0};
+    inds[3].traits = {1.01, 0};
+    near(StabilizingTraitFitness{0, 3, 2}(inds, 0), std::exp(-1), 1e-12, "stabilizing");
+    near(StabilizingTraitFitness{}(inds, 2), 1, 0, "stabilizing, no trait");
+    near(DirectionalTraitFitness{0, 0.01}(inds, 0), 1.01, 1e-12, "directional");
+    near(DirectionalTraitFitness{0, 0.01}(inds, 1), 0, 0, "directional, not below 0");
+    near(CorrelationalTraitFitness{0, 1, 0, 0, 2, 0.5}(inds, 0), std::exp(-7 / 4.0), 1e-12, "correlational");
+    const MovingOptimumSchedule move{1, 0.1, 2, 40};
+    near(move.optimum_at(0), 1, 1e-12, "optimum at the start");
+    near(move.optimum_at(10), 4, 1e-12, "optimum after a quarter period");
+
+    // Bins of width 0.1: individuals 0 and 3 share one, 1 and 2 are alone.
+    const auto f = FrequencyDependentFitness{0.4, 0, 0.1}.compute_adjustments(inds);
+    near(f[0], 1.2, 1e-12, "frequency dependence, common");
+    near(f[1], 1.3, 1e-12, "frequency dependence, rare");
+    near(f[3], 1.2, 1e-12, "frequency dependence, same bin");
+}
+
 static void test_phenotypes_only() {
     std::mt19937_64 rng(6);
     std::normal_distribution<double> z(2, 2);
@@ -194,6 +249,8 @@ int main() {
     test_additive();
     test_backends();
     test_parent_offspring();
+    test_population();
+    test_trait_fitness();
     test_phenotypes_only();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

@@ -183,6 +183,9 @@ inline bool write_vcf_file(const std::string& filename,
 // genetics for exchanging haplotype data.
 //
 // Format:
+//   <command line> <number of haplotypes> 1
+//   0 0 0                                      (ms prints its random seeds here)
+//
 //   //
 //   segsites: <S>
 //   positions: <p1> <p2> ... <pS>
@@ -190,37 +193,37 @@ inline bool write_vcf_file(const std::string& filename,
 //   <haplotype 2: 0s and 1s>
 //   ...
 //
-// Sites are biallelic (0 = ref, 1 = any non-ref).
+// Only sites where haplotypes differ in this respect are written:
+// 0 = reference, 1 = any other allele.  Positions are site / L.
 inline void write_ms(std::ostream& out,
                       const DenseHaplotypes& storage,
                       const std::string& command_line = "gensim")
 {
-    const std::size_t N = storage.num_individuals();
     const std::size_t H = storage.num_haplotypes();
     const std::size_t L = storage.num_sites();
 
     // Find segregating sites.
     std::vector<std::size_t> seg_sites;
     for (std::size_t s = 0; s < L; ++s) {
-        bool has_alt = false;
-        for (std::size_t h = 0; h < H && !has_alt; ++h) {
-            if (storage.get(h, s) != kRefAllele) has_alt = true;
-        }
-        if (has_alt) seg_sites.push_back(s);
+        std::size_t derived = 0;
+        for (std::size_t h = 0; h < H; ++h) derived += storage.get(h, s) != kRefAllele;
+        if (derived > 0 && derived < H) seg_sites.push_back(s);
     }
 
     // Header.
-    out << command_line << "\n";
-    out << N * 2 << " 1\n\n";  // nsamples nreps
+    out << command_line << ' ' << H << " 1\n0 0 0\n\n";
     out << "//\n";
     out << "segsites: " << seg_sites.size() << "\n";
 
     if (!seg_sites.empty()) {
-        out << "positions:";
-        for (auto s : seg_sites) {
-            out << ' ' << std::fixed << std::setprecision(6)
-                << (static_cast<double>(s) / static_cast<double>(L));
-        }
+        // Enough digits to keep neighbouring sites apart.
+        int digits = 6;
+        for (std::size_t x = 100000; x < L; x *= 10) ++digits;
+        std::ostringstream positions;              // leaves the format of `out` alone
+        positions << std::fixed << std::setprecision(digits);
+        for (auto s : seg_sites)
+            positions << ' ' << (static_cast<double>(s) / static_cast<double>(L));
+        out << "positions:" << positions.str();
         out << '\n';
 
         // Haplotype lines.
@@ -242,7 +245,7 @@ inline bool write_ms_file(const std::string& filename,
     std::ofstream ofs(filename);
     if (!ofs) return false;
     write_ms(ofs, storage, command_line);
-    return true;
+    return static_cast<bool>(ofs.flush());
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -312,7 +315,7 @@ inline bool write_plink(const std::string& basename,
     if (!ped || !map) return false;
     write_ped(ped, storage, inds);
     write_map(map, storage.num_sites());
-    return true;
+    return ped.flush() && map.flush();
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -321,11 +324,13 @@ inline bool write_plink(const std::string& basename,
 // Used by SmartPCA and EIGENSOFT for PCA of population structure.
 //
 // .geno: N characters per line (one per individual), S lines (one per SNP)
-//   0 = homozygous ref, 1 = heterozygous, 2 = homozygous alt, 9 = missing
+//   number of copies of the reference allele, the first one in the .snp file:
+//   2 = homozygous ref, 1 = heterozygous, 0 = homozygous alt, 9 = missing
 // .snp: SNP info (one per line)
 // .ind: individual info (one per line)
+// The bases are placeholders: A = reference, T = any other allele.
 
-inline void write_eigenstrat(const std::string& basename,
+inline bool write_eigenstrat(const std::string& basename,
                               const DenseHaplotypes& storage,
                               const std::vector<Individual>& inds = {})
 {
@@ -335,29 +340,32 @@ inline void write_eigenstrat(const std::string& basename,
     // .geno file
     {
         std::ofstream geno(basename + ".geno");
+        if (!geno) return false;
         for (std::size_t s = 0; s < L; ++s) {
             for (std::size_t i = 0; i < N; ++i) {
                 AlleleID a0 = storage.get(2 * i, s);
                 AlleleID a1 = storage.get(2 * i + 1, s);
-                int alt_count = (a0 != kRefAllele ? 1 : 0) +
-                                (a1 != kRefAllele ? 1 : 0);
-                geno << alt_count;
+                geno << (a0 == kRefAllele) + (a1 == kRefAllele);
             }
             geno << '\n';
         }
+        if (!geno.flush()) return false;
     }
 
     // .snp file
     {
         std::ofstream snp(basename + ".snp");
+        if (!snp) return false;
         for (std::size_t s = 0; s < L; ++s) {
-            snp << "snp" << s << "\t1\t0.0\t" << (s + 1) << "\t0\t1\n";
+            snp << "snp" << s << "\t1\t0.0\t" << (s + 1) << "\tA\tT\n";
         }
+        if (!snp.flush()) return false;
     }
 
     // .ind file
     {
         std::ofstream ind(basename + ".ind");
+        if (!ind) return false;
         for (std::size_t i = 0; i < N; ++i) {
             std::string sex_str = "U";
             if (i < inds.size()) {
@@ -366,7 +374,9 @@ inline void write_eigenstrat(const std::string& basename,
             }
             ind << "ind" << i << "\t" << sex_str << "\tPop1\n";
         }
+        if (!ind.flush()) return false;
     }
+    return true;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
