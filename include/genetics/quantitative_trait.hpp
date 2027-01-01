@@ -124,6 +124,14 @@ struct AdditiveTraitModel {
         }
         return g;
     }
+
+    /// For Population::compute_traits(): sets the individual's only trait.
+    template <typename Storage>
+    void operator()(const Storage& storage, const AlleleTable& table,
+                    Individual& ind, std::mt19937_64& rng) const
+    {
+        ind.traits.assign(1, phenotype(storage, ind.index, table, rng));
+    }
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -187,6 +195,14 @@ struct DominanceTraitModel {
             g += noise(rng);
         }
         return g;
+    }
+
+    /// For Population::compute_traits(): sets the individual's only trait.
+    template <typename Storage>
+    void operator()(const Storage& storage, const AlleleTable& table,
+                    Individual& ind, std::mt19937_64& rng) const
+    {
+        ind.traits.assign(1, phenotype(storage, ind.index, table, rng));
     }
 };
 
@@ -258,6 +274,13 @@ struct MultiTraitAdditiveModel {
             }
         }
         return g;
+    }
+
+    /// For Population::compute_traits(): sets all of the individual's traits.
+    void operator()(const DenseHaplotypes& storage, const AlleleTable& /*table*/,
+                    Individual& ind, std::mt19937_64& rng) const
+    {
+        ind.traits = phenotypes(storage, ind.index, rng);
     }
 };
 

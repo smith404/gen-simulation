@@ -8,6 +8,8 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -79,8 +81,66 @@ static void test_vcf() {
     check(!write_vcf_file("/nonexistent/x.vcf", e.g, e.table), "VCF: an unwritable file is reported");
 }
 
+// ── Other formats ───────────────────────────────────────────────────────────
+static void test_ms() {
+    Example e;
+    std::ostringstream os;
+    write_ms(os, e.g, "gensim");
+    os << 0.5;                                     // the stream's format is unchanged
+    check(os.str() == "gensim 6 1\n0 0 0\n\n//\nsegsites: 3\n"
+                      "positions: 0.200000 0.400000 0.800000\n"
+                      "110\n011\n111\n110\n011\n001\n0.5", "ms\n" + os.str());
+
+    DenseHaplotypes none(2, 5);
+    std::ostringstream empty;
+    write_ms(empty, none);
+    check(empty.str() == "gensim 4 1\n0 0 0\n\n//\nsegsites: 0\n", "ms without variation");
+
+    DenseHaplotypes big(1, 3000000);
+    for (std::size_t s : {1999998u, 1999999u}) big.offspring_set(0, s, 1);
+    big.swap_buffers();
+    std::ostringstream close;
+    write_ms(close, big);
+    const auto p = split(split(close.str(), '\n')[5], ' ');
+    check(p.size() == 3 && p[1] != p[2], "ms: neighbouring sites have different positions");
+}
+
+static std::string slurp(const std::string& path) {
+    std::ifstream in(path);
+    return {std::istreambuf_iterator<char>(in), {}};
+}
+
+static void test_files() {
+    Example e;
+    std::vector<Individual> inds(3);
+    inds[0].sex = Sex::Male;
+    inds[1].sex = Sex::Female;
+    const std::string base = (std::filesystem::temp_directory_path() / "gensim_test_output").string();
+
+    check(write_plink(base, e.g, inds), "PLINK: written");
+    check(slurp(base + ".ped") == "FAM1 ind0 0 0 1 -9 1 1 2 1 2 2 2 2 1 2\n"
+                                  "FAM1 ind1 0 0 2 -9 1 1 2 2 2 2 2 2 2 1\n"
+                                  "FAM1 ind2 0 0 0 -9 1 1 1 1 2 1 2 2 2 2\n", "PLINK: .ped");
+    check(split(slurp(base + ".map"), '\n')[4] == "1\tsnp4\t0\t5", "PLINK: .map");
+
+    check(write_eigenstrat(base, e.g, inds), "EIGENSTRAT: written");
+    check(slurp(base + ".geno") == "222\n102\n001\n000\n110\n", "EIGENSTRAT: .geno counts the reference");
+    check(split(slurp(base + ".snp"), '\n')[1] == "snp1\t1\t0.0\t2\tA\tT", "EIGENSTRAT: .snp");
+    check(slurp(base + ".ind") == "ind0\tM\tPop1\nind1\tF\tPop1\nind2\tU\tPop1\n", "EIGENSTRAT: .ind");
+
+    std::ostringstream m;
+    write_genotype_matrix(m, e.g);
+    check(m.str() == "0\t1\t2\t2\t1\n0\t2\t2\t2\t1\n0\t0\t1\t2\t2\n", "genotype matrix");
+
+    for (const char* ext : {".ped", ".map", ".geno", ".snp", ".ind"}) std::filesystem::remove(base + ext);
+    check(!write_ms_file("/nonexistent/x", e.g) && !write_plink("/nonexistent/x", e.g) &&
+          !write_eigenstrat("/nonexistent/x", e.g), "unwritable files are reported");
+}
+
 int main() {
     test_vcf();
+    test_ms();
+    test_files();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

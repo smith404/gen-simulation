@@ -67,6 +67,7 @@ tests/
   test_chromosome.cpp      Tests for sex chromosomes and mitochondrial DNA
   test_traits.cpp          Tests for quantitative traits and heritability
   test_output.cpp          Tests for the export formats
+  test_ancestry.cpp        Tests for the recorded pedigree
   test_core.cpp            Tests for monogamy, extinction, edge cases and checkpoints
   test_app.cpp             Tests for the web app and its simulation engine
 README.md                  This file
@@ -339,7 +340,7 @@ Export simulation data in standard formats for downstream analysis.
 | Function | Format | Tools |
 |---|---|---|
 | `write_vcf()` | VCF 4.2 | bcftools, PLINK, GATK |
-| `write_ms()` | Hudson's ms | ms, msprime, analysis pipelines |
+| `write_ms()` | Hudson's ms | Programs that read ms output |
 | `write_plink()` | PED/MAP | PLINK |
 | `write_eigenstrat()` | .geno/.snp/.ind | SmartPCA, EIGENSOFT |
 | `write_genotype_matrix()` | Tab-separated dosage | R, Python, custom scripts |
