@@ -18,6 +18,7 @@
 #include <list>
 #include <memory>
 #include <random>
+#include <sstream>
 #include <string>
 #include <utility>
 
@@ -37,7 +38,8 @@ public:
         try {
             const Json request = Json::parse(body);
             if (path == "/api/create") return ok(create(request));
-            if (path != "/api/advance" && path != "/api/event" && path != "/api/ld")
+            if (path != "/api/advance" && path != "/api/event" && path != "/api/ld" &&
+                path != "/api/genotypes")
                 return error(404, "No such address");
 
             Engine* engine = find(request["id"].string("id"));
@@ -45,6 +47,12 @@ public:
             Json::Object reply;
             if (path == "/api/ld") {
                 reply["ld"] = engine->ld_decay();
+                return ok(std::move(reply));
+            }
+            if (path == "/api/genotypes") {        // of the first replicate
+                std::ostringstream text;
+                engine->write_genotypes(text, request["format"].string("format"), 0);
+                reply["text"] = text.str();
                 return ok(std::move(reply));
             }
             if (path == "/api/event") {

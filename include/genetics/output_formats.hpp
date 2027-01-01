@@ -84,6 +84,8 @@ alt_alleles_at(const DenseHaplotypes& storage, std::size_t site) {
 /// always A, and the alleles at a site are T, C and G in order of appearance.
 /// Any further ones are written as <A17>, where 17 is the AlleleID.  INFO/AID
 /// gives the AlleleID of every ALT allele, and INFO/LABEL their labels if any.
+/// INFO/S and INFO/DOM give selection and dominance coefficients at sites where
+/// any allele is not neutral.
 inline void write_vcf(std::ostream& out,
                        const DenseHaplotypes& storage,
                        const AlleleTable& table,
@@ -106,6 +108,8 @@ inline void write_vcf(std::ostream& out,
     out << "##INFO=<ID=AID,Number=A,Type=Integer,Description=\"Simulated allele ID; "
            "the bases are placeholders\">\n";
     out << "##INFO=<ID=LABEL,Number=A,Type=String,Description=\"Allele label\">\n";
+    out << "##INFO=<ID=S,Number=A,Type=Float,Description=\"Selection coefficient\">\n";
+    out << "##INFO=<ID=DOM,Number=A,Type=Float,Description=\"Dominance coefficient\">\n";
     std::vector<AlleleID> symbolic;
     for (const auto& site : alts)
         if (site.size() > 3) symbolic.insert(symbolic.end(), site.begin() + 3, site.end());
@@ -149,6 +153,17 @@ inline void write_vcf(std::ostream& out,
                 const auto& label = table[alt[a]].label;
                 out << (a ? "," : "") << (label.empty() ? "." : detail::vcf_escape(label));
             }
+        }
+        if (std::any_of(alt.begin(), alt.end(),
+                        [&](AlleleID a) { return table[a].sel_coeff != 0.0; })) {
+            std::ostringstream numbers;            // not in the format set on `out`
+            numbers << ";S=";
+            for (std::size_t a = 0; a < alt.size(); ++a)
+                numbers << (a ? "," : "") << table[alt[a]].sel_coeff;
+            numbers << ";DOM=";
+            for (std::size_t a = 0; a < alt.size(); ++a)
+                numbers << (a ? "," : "") << table[alt[a]].dominance_h;
+            out << numbers.str();
         }
         out << "\tGT";
 
@@ -256,7 +271,8 @@ inline bool write_ms_file(const std::string& filename,
 // MAP file: one line per marker
 //   CHR SNP_ID GENDIST BP_POS
 
-/// Write PLINK PED file.
+/// Write PLINK PED file.  Individuals that belong to a deme get the family ID
+/// Pop1, Pop2, … for it, and the others `family_id`.
 inline void write_ped(std::ostream& out,
                        const DenseHaplotypes& storage,
                        const std::vector<Individual>& inds = {},
@@ -267,8 +283,11 @@ inline void write_ped(std::ostream& out,
 
     for (std::size_t i = 0; i < N; ++i) {
         // FID IID PAT MAT SEX PHENO
-        out << family_id << ' '
-            << "ind" << i << ' '
+        if (i < inds.size() && inds[i].deme != kNoDeme)
+            out << "Pop" << inds[i].deme + 1;
+        else
+            out << family_id;
+        out << ' ' << "ind" << i << ' '
             << "0 0 ";   // PAT MAT unknown
 
         // Sex: 1=male, 2=female, 0=unknown
@@ -327,7 +346,7 @@ inline bool write_plink(const std::string& basename,
 //   number of copies of the reference allele, the first one in the .snp file:
 //   2 = homozygous ref, 1 = heterozygous, 0 = homozygous alt, 9 = missing
 // .snp: SNP info (one per line)
-// .ind: individual info (one per line)
+// .ind: individual info (one per line), with the deme as population label
 // The bases are placeholders: A = reference, T = any other allele.
 
 inline bool write_eigenstrat(const std::string& basename,
@@ -372,7 +391,8 @@ inline bool write_eigenstrat(const std::string& basename,
                 if (inds[i].sex == Sex::Male) sex_str = "M";
                 else if (inds[i].sex == Sex::Female) sex_str = "F";
             }
-            ind << "ind" << i << "\t" << sex_str << "\tPop1\n";
+            const bool deme = i < inds.size() && inds[i].deme != kNoDeme;
+            ind << "ind" << i << "\t" << sex_str << "\tPop" << (deme ? inds[i].deme + 1 : 1) << "\n";
         }
         if (!ind.flush()) return false;
     }

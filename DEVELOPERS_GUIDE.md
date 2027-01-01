@@ -1532,7 +1532,7 @@ bool write_vcf_file(const std::string& filename, ...);
 
 Only sites with a non-reference allele are written; multi-allelic sites are supported.
 
-The simulator has no nucleotides, so the **bases are placeholders**: REF is always `A`, and the alleles at a site are `T`, `C` and `G` in order of appearance. Any further ones are symbolic, such as `<A17>`. `INFO/AID` gives the `AlleleID` of each ALT allele, and `INFO/LABEL` its label if it has one.
+The simulator has no nucleotides, so the **bases are placeholders**: REF is always `A`, and the alleles at a site are `T`, `C` and `G` in order of appearance. Any further ones are symbolic, such as `<A17>`. `INFO/AID` gives the `AlleleID` of each ALT allele, and `INFO/LABEL` its label if it has one. `INFO/S` and `INFO/DOM` hold selection and dominance coefficients at sites where any allele is not neutral.
 
 ### Hudson's ms format
 
@@ -1555,7 +1555,7 @@ bool write_plink(const std::string& basename, const DenseHaplotypes& storage,
                   const std::vector<Individual>& inds = {});
 ```
 
-Writes `.ped` and `.map` files. Alleles encoded as 1 (ref) / 2 (alt). Sex is encoded from `Individual::sex`.
+Writes `.ped` and `.map` files. Alleles encoded as 1 (ref) / 2 (alt). Sex is encoded from `Individual::sex`, and the family ID is `Pop1`, `Pop2`, … for individuals that belong to a deme.
 
 ### EIGENSTRAT (.geno/.snp/.ind)
 
@@ -1564,7 +1564,7 @@ bool write_eigenstrat(const std::string& basename, const DenseHaplotypes& storag
                        const std::vector<Individual>& inds = {});
 ```
 
-Writes three files: `.geno` (copies of the **reference** allele, as the format requires), `.snp` (SNP info, with placeholder bases A = reference, T = other) and `.ind` (individual info). Compatible with **SmartPCA**, **EIGENSOFT**.
+Writes three files: `.geno` (copies of the **reference** allele, as the format requires), `.snp` (SNP info, with placeholder bases A = reference, T = other) and `.ind` (individual info, with the deme as population label). Compatible with **SmartPCA**, **EIGENSOFT**.
 
 ### Genotype matrix (tab-separated)
 
@@ -1825,6 +1825,8 @@ for (int t = 0; t < num_threads; ++t)
 **How it works.** The library fixes its models at compile time. `Engine` uses one `Population` type whose policies can be adjusted at run time: `DFEMutation` with a `MixtureDFE`, `MultiBreakpoint`, `LiveFitness` and `LiveMating`. The page drives the simulation: each `/api/advance` request runs some generations within a time budget and returns samples. Nothing runs between requests.
 
 **Repeatable runs.** Results depend only on the settings and on the events with their generations, never on timing, sampling or the number of threads. Keep it that way when adding features: draw random numbers for events from `Replicate::event_rng`, and change a running simulation only through `Engine::apply()`, which logs the event. `test_repeatable` checks this.
+
+**Genotype files.** `Engine::write_genotypes()` and `save_genotypes()` use the library's exporters. The page saves the first replicate as VCF; `gensim run --genotypes FILE` saves all of them, in the format of the file name.
 
 **Adding a setting.** Add the member and its row in `Settings::fields()`, use it in the engine, then add a form field with the same `id` and an entry in `DEFAULTS` (and `RANGE`) in the page.
 

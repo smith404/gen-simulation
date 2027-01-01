@@ -25,8 +25,11 @@ inline constexpr const char* kUsage =
     "Usage:\n"
     "  gensim serve [--port 8080] [--web FILE]\n"
     "      Start the interactive web page on this computer.\n"
-    "  gensim run SETTINGS.json [--generations G] [--every K]\n"
+    "  gensim run SETTINGS.json [--generations G] [--every K] [--genotypes FILE]\n"
     "      Run settings saved from the web page and print the results as CSV.\n"
+    "      --genotypes saves the final genotypes.  The format follows from the\n"
+    "      name: .vcf, .ms, .ped (PLINK) or .geno (EIGENSTRAT).  With several\n"
+    "      replicates there is a file for each: out.vcf becomes out-1.vcf, ...\n"
     "  gensim [N L G mu seed]\n"
     "      Run the demo of the library.\n"
     "  gensim help\n";
@@ -58,7 +61,9 @@ inline void write_csv(std::ostream& os, const Json& sample) {
     }
 }
 
-inline int run_settings(const std::string& file, double generations, double every) {
+inline int run_settings(const std::string& file, double generations, double every,
+                        const std::filesystem::path& genotypes = {}) {
+    if (!genotypes.empty()) Engine::check_genotype_file(genotypes);     // before the long part
     std::ifstream in(file, std::ios::binary);
     if (!in) throw std::runtime_error("Cannot open " + file);
     const Json setup = Json::parse(std::string{std::istreambuf_iterator<char>(in), {}});
@@ -78,6 +83,16 @@ inline int run_settings(const std::string& file, double generations, double ever
     }
     if (engine.extinct())
         std::cerr << "All replicates were extinct by generation " << engine.generation() << "\n";
+    if (!genotypes.empty()) {
+        const auto R = std::size_t(engine.settings().replicates);
+        for (std::size_t r = 0; r < R; ++r) {
+            auto name = genotypes;
+            if (R > 1) name.replace_filename(genotypes.stem().string() + "-" + std::to_string(r + 1) +
+                                             genotypes.extension().string());
+            if (engine.extinct(r)) std::cerr << "Replicate " << r + 1 << " died out: no genotypes\n";
+            else                   engine.save_genotypes(name, r);
+        }
+    }
     return 0;
 }
 
@@ -97,7 +112,7 @@ inline int command_line(int argc, char* argv[]) {
     try {
         const std::vector<std::string> args(argv + 1, argv + argc);
         const std::string& command = args[0];
-        std::string file, web;
+        std::string file, web, genotypes;
         double port = 8080, generations = 0, every = 0;
         auto bad = [](const std::string& why) { throw std::invalid_argument(why + "\n\n" + kUsage); };
 
@@ -123,13 +138,14 @@ inline int command_line(int argc, char* argv[]) {
             else if (command == "serve" && a == "--web")       web = value();
             else if (command == "run" && a == "--generations") generations = number(1, 1e9);
             else if (command == "run" && a == "--every")       every = number(1, 1e9);
+            else if (command == "run" && a == "--genotypes")   genotypes = value();
             else if (command == "run" && file.empty() && a[0] != '-') file = a;
             else bad("Unexpected argument: " + a);
         }
         if (command == "serve")
             return serve(static_cast<std::uint16_t>(port), web.empty() ? find_page(argv[0]) : std::filesystem::path(web));
         if (file.empty()) bad("Which settings file?");
-        return run_settings(file, generations, every);
+        return run_settings(file, generations, every, genotypes);
     } catch (const std::exception& e) {
         std::cerr << "gensim: " << e.what() << "\n";
         return 1;

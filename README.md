@@ -17,6 +17,7 @@ Then open <http://localhost:8080>. Everything runs on your own computer, and oth
 - **Change it while it runs**: population size, mutation, recombination, selection, mating and migration.
 - **Cause events**: introduce a mutation and follow its sweep, start a bottleneck, or let the population grow.
 - **Watch** allele frequencies, diversity, fitness, Fst, Fis, the frequency spectrum, linkage disequilibrium and population size, for up to 50 replicates, with theoretical expectations where they are known.
+- **Save the genotypes** as VCF for other programs. `./gensim run gensim-settings.json --genotypes out.vcf` also writes PLINK (`.ped`), EIGENSTRAT (`.geno`) and ms files.
 - **Save the results** as CSV, or **save the settings** and repeat exactly the same run later, in the page or with `./gensim run gensim-settings.json > results.csv`.
 
 `./gensim serve --port 9000` uses another port. The page works on Linux and macOS. Without a command, `./gensim` runs a demo of the library.
