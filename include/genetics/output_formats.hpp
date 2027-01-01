@@ -19,6 +19,7 @@
 #include "dense_haplotypes.hpp"
 #include "types.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <fstream>
 #include <iomanip>
@@ -42,25 +43,76 @@ struct VCFOptions {
     std::size_t ploidy      = 2;          // always 2 for diploid
 };
 
+namespace detail {
+
+/// Distinct non-reference alleles at a site, in order of first appearance.
+[[nodiscard]] inline std::vector<AlleleID>
+alt_alleles_at(const DenseHaplotypes& storage, std::size_t site) {
+    std::vector<AlleleID> alts;
+    for (std::size_t h = 0; h < storage.num_haplotypes(); ++h) {
+        const AlleleID a = storage.get(h, site);
+        if (a != kRefAllele && std::find(alts.begin(), alts.end(), a) == alts.end())
+            alts.push_back(a);
+    }
+    return alts;
+}
+
+/// Percent-encode characters that have a meaning in a VCF INFO field.
+[[nodiscard]] inline std::string vcf_escape(const std::string& text) {
+    static const char* hex = "0123456789ABCDEF";
+    std::string out;
+    for (const char c : text) {
+        const auto u = static_cast<unsigned char>(c);
+        if (u <= ' ' || u == 127 || std::string(":;=%,").find(c) != std::string::npos) {
+            out += '%';
+            out += hex[u >> 4];
+            out += hex[u & 15];
+        } else {
+            out += c;
+        }
+    }
+    return out;
+}
+
+}  // namespace detail
+
 /// Write genotype data in VCF 4.2 format.
 ///
-/// Only segregating sites (sites with at least one non-reference allele)
-/// are written.  Each unique non-reference allele at a site becomes an
-/// ALT allele.  Genotypes are encoded as 0 (ref) or 1..n (alt).
+/// Only sites with at least one non-reference allele are written.
+///
+/// The simulator has no nucleotides, so the bases are placeholders: REF is
+/// always A, and the alleles at a site are T, C and G in order of appearance.
+/// Any further ones are written as <A17>, where 17 is the AlleleID.  INFO/AID
+/// gives the AlleleID of every ALT allele, and INFO/LABEL their labels if any.
 inline void write_vcf(std::ostream& out,
                        const DenseHaplotypes& storage,
                        const AlleleTable& table,
                        const VCFOptions& opts = {},
                        const std::vector<std::string>& sample_names = {})
 {
+    static const char* const kBases[] = {"T", "C", "G"};
     const std::size_t N = storage.num_individuals();
     const std::size_t L = storage.num_sites();
     const char sep = opts.phased ? '|' : '/';
+
+    std::vector<std::vector<AlleleID>> alts(L);
+    for (std::size_t site = 0; site < L; ++site)
+        alts[site] = detail::alt_alleles_at(storage, site);
 
     // ── Header ──────────────────────────────────────────────────────────────
     out << "##fileformat=VCFv4.2\n";
     out << "##source=" << opts.source << "\n";
     out << "##contig=<ID=" << opts.contig_name << ",length=" << L << ">\n";
+    out << "##INFO=<ID=AID,Number=A,Type=Integer,Description=\"Simulated allele ID; "
+           "the bases are placeholders\">\n";
+    out << "##INFO=<ID=LABEL,Number=A,Type=String,Description=\"Allele label\">\n";
+    std::vector<AlleleID> symbolic;
+    for (const auto& site : alts)
+        if (site.size() > 3) symbolic.insert(symbolic.end(), site.begin() + 3, site.end());
+    std::sort(symbolic.begin(), symbolic.end());
+    symbolic.erase(std::unique(symbolic.begin(), symbolic.end()), symbolic.end());
+    for (const AlleleID a : symbolic)
+        out << "##ALT=<ID=A" << a << ",Description=\"Simulated allele " << a << "\">\n";
     out << "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype\">\n";
     out << "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT";
 
@@ -72,59 +124,41 @@ inline void write_vcf(std::ostream& out,
     }
     out << '\n';
 
-    // ── Data lines (one per segregating site) ───────────────────────────────
+    // ── Data lines ──────────────────────────────────────────────────────────
     for (std::size_t site = 0; site < L; ++site) {
-        // Collect unique non-ref alleles at this site.
-        std::vector<AlleleID> alt_alleles;
-        for (std::size_t i = 0; i < N; ++i) {
-            AlleleID a0 = storage.get(2 * i, site);
-            AlleleID a1 = storage.get(2 * i + 1, site);
-            auto maybe_add = [&](AlleleID a) {
-                if (a != kRefAllele) {
-                    auto it = std::find(alt_alleles.begin(), alt_alleles.end(), a);
-                    if (it == alt_alleles.end()) alt_alleles.push_back(a);
-                }
-            };
-            maybe_add(a0);
-            maybe_add(a1);
-        }
+        const auto& alt = alts[site];
+        if (alt.empty()) continue;
 
-        if (alt_alleles.empty()) continue;  // monomorphic ref — skip
+        // CHROM POS ID REF
+        out << opts.contig_name << '\t' << (site + 1) << "\t.\tA\t";
 
-        // CHROM POS ID REF ALT QUAL FILTER INFO FORMAT
-        out << opts.contig_name << '\t'
-            << (site + 1) << '\t'              // 1-based position
-            << '.' << '\t'                     // ID
-            << '0' << '\t';                    // REF = allele 0
-
-        // ALT: comma-separated allele IDs (or labels if available).
-        for (std::size_t a = 0; a < alt_alleles.size(); ++a) {
+        // ALT
+        for (std::size_t a = 0; a < alt.size(); ++a) {
             if (a > 0) out << ',';
-            const auto& info = table[alt_alleles[a]];
-            if (!info.label.empty())
-                out << info.label;
-            else
-                out << alt_alleles[a];
+            if (a < 3) out << kBases[a];
+            else       out << "<A" << alt[a] << '>';
         }
 
-        out << "\t.\t.\t.\tGT";
-
-        // Genotype columns.
-        for (std::size_t i = 0; i < N; ++i) {
-            out << '\t';
-            AlleleID a0 = storage.get(2 * i, site);
-            AlleleID a1 = storage.get(2 * i + 1, site);
-
-            auto allele_idx = [&](AlleleID a) -> int {
-                if (a == kRefAllele) return 0;
-                auto it = std::find(alt_alleles.begin(), alt_alleles.end(), a);
-                if (it != alt_alleles.end())
-                    return static_cast<int>(std::distance(alt_alleles.begin(), it)) + 1;
-                return 0;
-            };
-
-            out << allele_idx(a0) << sep << allele_idx(a1);
+        // QUAL FILTER INFO FORMAT
+        out << "\t.\t.\tAID=";
+        for (std::size_t a = 0; a < alt.size(); ++a) out << (a ? "," : "") << alt[a];
+        if (std::any_of(alt.begin(), alt.end(),
+                        [&](AlleleID a) { return !table[a].label.empty(); })) {
+            out << ";LABEL=";
+            for (std::size_t a = 0; a < alt.size(); ++a) {
+                const auto& label = table[alt[a]].label;
+                out << (a ? "," : "") << (label.empty() ? "." : detail::vcf_escape(label));
+            }
         }
+        out << "\tGT";
+
+        auto index = [&](AlleleID a) {
+            return a == kRefAllele ? 0
+                 : std::find(alt.begin(), alt.end(), a) - alt.begin() + 1;
+        };
+        for (std::size_t i = 0; i < N; ++i)
+            out << '\t' << index(storage.get(2 * i, site))
+                << sep  << index(storage.get(2 * i + 1, site));
         out << '\n';
     }
 }
@@ -139,7 +173,7 @@ inline bool write_vcf_file(const std::string& filename,
     std::ofstream ofs(filename);
     if (!ofs) return false;
     write_vcf(ofs, storage, table, opts, sample_names);
-    return true;
+    return static_cast<bool>(ofs.flush());
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
