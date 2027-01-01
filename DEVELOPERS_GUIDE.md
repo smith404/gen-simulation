@@ -1828,6 +1828,8 @@ for (int t = 0; t < num_threads; ++t)
 
 **Genotype files.** `Engine::write_genotypes()` and `save_genotypes()` use the library's exporters. The page saves the first replicate as VCF; `gensim run --genotypes FILE` saves all of them, in the format of the file name.
 
+**Comparing settings.** `gensim run --set NAME=VALUE,...` runs all combinations one after the other, each with its replicates in parallel, and adds a column per varied setting. All combinations are checked before the first one runs. They use the same random seed unless `seed` is varied too, so compare replicates *within* a combination for the variation by chance.
+
 **Adding a setting.** Add the member and its row in `Settings::fields()`, use it in the engine, then add a form field with the same `id` and an entry in `DEFAULTS` (and `RANGE`) in the page.
 
 **Speed.** Each replicate runs several generations in a row, because together the replicates rarely fit in the processor's cache. For the same reason larger ones use only two threads.

@@ -98,6 +98,60 @@ static void test_genotypes() {
     fs::remove_all(dir);
 }
 
+// ── Comparing settings on the command line ──────────────────────────────────
+struct Output { int status; std::string out, err; };
+static Output command(std::vector<std::string> args) {
+    args.insert(args.begin(), "gensim");
+    std::vector<char*> argv;
+    for (auto& a : args) argv.push_back(a.data());
+    std::ostringstream out, err;
+    auto *o = std::cout.rdbuf(out.rdbuf()), *e = std::cerr.rdbuf(err.rdbuf());
+    const int status = command_line(int(argv.size()), argv.data());
+    std::cout.rdbuf(o);
+    std::cerr.rdbuf(e);
+    return {status, out.str(), err.str()};
+}
+
+static void test_variations() {
+    const auto path = (std::filesystem::temp_directory_path() / "gensim_test_variations.json").string();
+    auto setup = [&](const std::string& json) { std::ofstream(path) << json; };
+    setup(R"({"settings":{"N":20,"sites":50,"replicates":2,"init_sites":10},"generations":4,"every":2,
+              "events":[{"gen":1,"type":"bottleneck","size":8,"duration":1}]})");
+
+    const auto all = command({"run", path, "--set", "N=10,30", "--set", "mating=random,selfing"});
+    check(all.status == 0 && all.out.rfind("N,mating,generation,", 0) == 0, "variations: header");
+    check(std::count(all.out.begin(), all.out.end(), '\n') == 1 + 4 * 3 * 2, "variations: rows");
+    check(all.err.find("[4/4] N=30, mating=selfing") != std::string::npos, "variations: progress");
+
+    // Each combination gives the same as running it alone.
+    auto rows = [](const std::string& csv, const std::string& prefix) {
+        std::string out;
+        std::istringstream is(csv);
+        for (std::string line; std::getline(is, line);)
+            if (line.rfind(prefix, 0) == 0 && line.find("gen") == line.npos) out += line.substr(prefix.size()) + "\n";
+        return out;
+    };
+    setup(R"({"settings":{"N":30,"mating":"selfing","sites":50,"replicates":2,"init_sites":10},"generations":4,"every":2,
+              "events":[{"gen":1,"type":"bottleneck","size":8,"duration":1}]})");
+    const auto alone = command({"run", path});
+    check(!rows(alone.out, "").empty() && rows(all.out, "30,selfing,") == rows(alone.out, ""), "variations: same as alone");
+    check(command({"run", path, "--set", "N=40"}).out.find("\n40,0,1,40,") != std::string::npos, "one value");
+    check(command({"run", path, "--set", "mu=1e-3,0"}).out.find("\n0.001,0,1,") != std::string::npos, "small numbers");
+
+    auto fails = [&](std::vector<std::string> args, const std::string& why) {
+        args.insert(args.begin(), {"run", path});
+        const auto r = command(args);
+        check(r.status == 1 && r.out.empty() && r.err.find(why) != std::string::npos, "rejected: " + why + "\n" + r.err);
+    };
+    fails({"--set", "N=10,1"}, "(with N=1)");
+    fails({"--set", "demes=1,5"}, "(with demes=5)");              // the bottleneck is too small
+    fails({"--set", "size=3"}, "Unknown setting: size");
+    fails({"--set", "N=10", "--set", "N=20"}, "given twice");
+    for (const char* bad : {"N", "N=", "N=1,", "N=,1", "=3"}) fails({"--set", bad}, "NAME=VALUE");
+    fails({"--set", "N=10,20", "--genotypes", "x.vcf"}, "single combination");
+    std::filesystem::remove(path);
+}
+
 // ── JSON ────────────────────────────────────────────────────────────────────
 static void test_json() {
     const std::string text = R"({"a":[1,-2.5,1e-05,0.1,true,false,null],"b":{"c":"x\"\\é"},"d":[],"e":{}})";
@@ -359,6 +413,7 @@ int main() {
     test_json();
     test_settings();
     test_genotypes();
+    test_variations();
     test_census();
     test_repeatable();
     test_sizes();
