@@ -18,7 +18,8 @@
 //   QuantitativeTraitPolicy   – combines any trait model + env noise + fitness fn
 //
 // Statistics:
-//   compute_trait_statistics  – V_A, V_P, h², mean, variance
+//   compute_trait_statistics   – mean, V_P, V_G, V_A, H², h²
+//   additive_genetic_variance  – V_A from genotypes
 //
 // Integration:
 //   The trait model is evaluated each generation via
@@ -35,8 +36,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <numeric>
 #include <random>
+#include <stdexcept>
 #include <unordered_map>
 #include <vector>
 
@@ -46,9 +49,14 @@ namespace gensim {
 struct TraitStatistics {
     double mean          = 0.0;   // mean phenotype
     double variance      = 0.0;   // phenotypic variance V_P
-    double genetic_var   = 0.0;   // additive genetic variance V_A (approx)
+    double genetic_var   = 0.0;   // total genetic variance V_G
     double env_var       = 0.0;   // environmental variance V_E
-    double heritability  = 0.0;   // narrow-sense h² = V_A / V_P
+    double broad_heritability = 0.0;   // broad-sense H² = V_G / V_P
+
+    // These need genotypes, and are NaN if only phenotypes were given.
+    double additive_var  = std::numeric_limits<double>::quiet_NaN();   // V_A
+    double heritability  = std::numeric_limits<double>::quiet_NaN();   // narrow-sense h² = V_A / V_P
+
     double min_val       = 0.0;
     double max_val       = 0.0;
 };
@@ -61,6 +69,14 @@ struct TraitStatistics {
 // for quantitative traits.)
 struct AdditiveTraitModel {
     double env_variance = 0.0;   // σ²_E for environmental noise
+
+    /// Contribution of one site with alleles a0 and a1.
+    [[nodiscard]] double site_value(AlleleID a0, AlleleID a1,
+                                     const AlleleTable& table) const noexcept
+    {
+        return (a0 != kRefAllele ? table[a0].sel_coeff : 0.0) +
+               (a1 != kRefAllele ? table[a1].sel_coeff : 0.0);
+    }
 
     /// Compute genetic value for one individual (Dense backend).
     [[nodiscard]] double genetic_value(const DenseHaplotypes& storage,
@@ -123,6 +139,18 @@ struct AdditiveTraitModel {
 struct DominanceTraitModel {
     double env_variance = 0.0;
 
+    /// Contribution of one site with alleles a0 and a1.
+    [[nodiscard]] double site_value(AlleleID a0, AlleleID a1,
+                                     const AlleleTable& table) const noexcept
+    {
+        if (a0 == a1) return a0 != kRefAllele ? table[a0].sel_coeff : 0.0;
+        double g = 0.0;
+        if (a0 != kRefAllele) g += table[a0].dominance_h * table[a0].sel_coeff;
+        if (a1 != kRefAllele) g += table[a1].dominance_h * table[a1].sel_coeff;
+        return g;
+    }
+
+    /// Compute genetic value for one individual (Dense backend).
     [[nodiscard]] double genetic_value(const DenseHaplotypes& storage,
                                         std::size_t ind,
                                         const AlleleTable& table) const noexcept
@@ -132,21 +160,18 @@ struct DominanceTraitModel {
         const AlleleID* h1 = storage.hap_ptr(2 * ind + 1);
 
         double g = 0.0;
-        for (std::size_t s = 0; s < L; ++s) {
-            const bool alt0 = (h0[s] != kRefAllele);
-            const bool alt1 = (h1[s] != kRefAllele);
-            if (!alt0 && !alt1) continue;
+        for (std::size_t s = 0; s < L; ++s) g += site_value(h0[s], h1[s], table);
+        return g;
+    }
 
-            if (alt0 && alt1 && h0[s] == h1[s]) {
-                g += table[h0[s]].sel_coeff;
-            } else if (alt0 && alt1) {
-                g += table[h0[s]].dominance_h * table[h0[s]].sel_coeff;
-                g += table[h1[s]].dominance_h * table[h1[s]].sel_coeff;
-            } else {
-                AlleleID a = alt0 ? h0[s] : h1[s];
-                g += table[a].dominance_h * table[a].sel_coeff;
-            }
-        }
+    /// Compute genetic value (Sparse backend).
+    [[nodiscard]] double genetic_value(const SparseVariants& storage,
+                                        std::size_t ind,
+                                        const AlleleTable& table) const noexcept
+    {
+        double g = 0.0;
+        for (auto& v : storage.variants())
+            g += site_value(v.alleles[2 * ind], v.alleles[2 * ind + 1], table);
         return g;
     }
 
@@ -375,8 +400,108 @@ private:
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Additive genetic variance.
+// ─────────────────────────────────────────────────────────────────────────────
+namespace detail {
+
+[[nodiscard]] inline double variance_of(const std::vector<double>& v) {
+    if (v.empty()) return 0.0;
+    const double n = static_cast<double>(v.size());
+    const double mean = std::accumulate(v.begin(), v.end(), 0.0) / n;
+    double ss = 0.0;
+    for (double x : v) ss += (x - mean) * (x - mean);
+    return ss / n;
+}
+
+/// Add each individual's breeding value at one site to `bv`.  `alleles` holds
+/// the site's 2N alleles.
+///
+/// The average effects α are the least-squares fit of the genotypic values g to
+/// α(a0) + α(a1).  They solve (diag(n) + P) α = Σg, where n counts the copies
+/// of each allele and P the ordered pairs within individuals, so they are right
+/// for any genotype frequencies, including under inbreeding.
+template <typename TraitModel>
+void add_breeding_values(const TraitModel& model, const std::vector<AlleleID>& alleles,
+                         const AlleleTable& table, std::vector<double>& bv)
+{
+    std::vector<AlleleID> kinds = alleles;
+    std::sort(kinds.begin(), kinds.end());
+    kinds.erase(std::unique(kinds.begin(), kinds.end()), kinds.end());
+    const std::size_t K = kinds.size(), N = bv.size();
+    if (K < 2) return;                        // the same for everyone
+
+    auto kind = [&](std::size_t hap) {
+        return static_cast<std::size_t>(
+            std::lower_bound(kinds.begin(), kinds.end(), alleles[hap]) - kinds.begin());
+    };
+    std::vector<double> g(N);
+    for (std::size_t i = 0; i < N; ++i)
+        g[i] = model.site_value(alleles[2 * i], alleles[2 * i + 1], table);
+    const double mean = std::accumulate(g.begin(), g.end(), 0.0) / static_cast<double>(N);
+
+    std::vector<std::vector<double>> A(K, std::vector<double>(K, 0.0));
+    std::vector<double> alpha(K, 0.0);        // the right-hand side until solved
+    for (std::size_t i = 0; i < N; ++i) {
+        const std::size_t x = kind(2 * i), y = kind(2 * i + 1);
+        A[x][x] += 1; A[y][y] += 1;
+        A[x][y] += 1; A[y][x] += 1;
+        alpha[x] += g[i] - mean;
+        alpha[y] += g[i] - mean;
+    }
+
+    // Gauss-Jordan elimination.  A is positive semidefinite; where it is
+    // singular, any solution gives the same breeding values, so skip the row.
+    std::vector<bool> used(K, false);
+    for (std::size_t k = 0; k < K; ++k) {
+        if (A[k][k] < 1e-9) continue;
+        used[k] = true;
+        for (std::size_t r = 0; r < K; ++r) {
+            if (r == k) continue;
+            const double f = A[r][k] / A[k][k];
+            if (f == 0.0) continue;
+            for (std::size_t c = 0; c < K; ++c) A[r][c] -= f * A[k][c];
+            alpha[r] -= f * alpha[k];
+        }
+    }
+    for (std::size_t k = 0; k < K; ++k) alpha[k] = used[k] ? alpha[k] / A[k][k] : 0.0;
+
+    for (std::size_t i = 0; i < N; ++i) bv[i] += alpha[kind(2 * i)] + alpha[kind(2 * i + 1)];
+}
+
+}  // namespace detail
+
+/// Additive genetic variance V_A: the variance of breeding values, including
+/// covariance between sites in linkage disequilibrium.
+///
+/// `model` needs site_value(a0, a1, table), as AdditiveTraitModel and
+/// DominanceTraitModel have.  Epistasis between sites is not covered.
+template <typename TraitModel, typename Storage>
+[[nodiscard]] double
+additive_genetic_variance(const TraitModel& model, const Storage& storage,
+                          const AlleleTable& table)
+{
+    std::vector<double> bv(storage.num_individuals(), 0.0);
+    if constexpr (requires { storage.variants(); }) {
+        for (const auto& v : storage.variants())
+            detail::add_breeding_values(model, v.alleles, table, bv);
+    } else {
+        std::vector<AlleleID> alleles(storage.num_haplotypes());
+        for (std::size_t s = 0; s < storage.num_sites(); ++s) {
+            for (std::size_t h = 0; h < alleles.size(); ++h) alleles[h] = storage.get(h, s);
+            detail::add_breeding_values(model, alleles, table, bv);
+        }
+    }
+    return detail::variance_of(bv);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Compute summary statistics for quantitative traits.
 // ─────────────────────────────────────────────────────────────────────────────
+
+/// Statistics from phenotypes alone, with V_G estimated as V_P - V_E.
+/// Phenotypes cannot tell additive from dominance variance, so `additive_var`
+/// and `heritability` stay NaN.  For purely additive traits they equal
+/// `genetic_var` and `broad_heritability`; otherwise use the overload below.
 inline TraitStatistics
 compute_trait_statistics(const std::vector<Individual>& inds,
                           std::size_t trait_index,
@@ -408,13 +533,37 @@ compute_trait_statistics(const std::vector<Individual>& inds,
     ts.min_val = *std::min_element(vals.begin(), vals.end());
     ts.max_val = *std::max_element(vals.begin(), vals.end());
 
-    // V_P = V_A + V_E.  We assume V_E is known (env_variance parameter).
+    // V_P = V_G + V_E.  We assume V_E is known (env_variance parameter).
     ts.env_var = env_variance;
     ts.genetic_var = std::max(ts.variance - env_variance, 0.0);
-    ts.heritability = (ts.variance > 0.0)
-                          ? ts.genetic_var / ts.variance
-                          : 0.0;
+    ts.broad_heritability = (ts.variance > 0.0)
+                                ? ts.genetic_var / ts.variance
+                                : 0.0;
 
+    return ts;
+}
+
+/// Statistics from phenotypes and genotypes.  V_G and V_A are calculated from
+/// the genotypes with the trait model, which must be the one that produced the
+/// phenotypes; `storage` must hold the same individuals.
+template <typename TraitModel, typename Storage>
+[[nodiscard]] TraitStatistics
+compute_trait_statistics(const std::vector<Individual>& inds,
+                          std::size_t trait_index,
+                          const TraitModel& model,
+                          const Storage& storage,
+                          const AlleleTable& table)
+{
+    if (inds.size() != storage.num_individuals())
+        throw std::invalid_argument("Individual records do not match the genotypes");
+
+    TraitStatistics ts = compute_trait_statistics(inds, trait_index, model.env_variance);
+    std::vector<double> g(inds.size());
+    for (std::size_t i = 0; i < inds.size(); ++i) g[i] = model.genetic_value(storage, i, table);
+    ts.genetic_var  = detail::variance_of(g);
+    ts.additive_var = additive_genetic_variance(model, storage, table);
+    ts.broad_heritability = ts.variance > 0.0 ? ts.genetic_var / ts.variance : 0.0;
+    ts.heritability       = ts.variance > 0.0 ? ts.additive_var / ts.variance : 0.0;
     return ts;
 }
 

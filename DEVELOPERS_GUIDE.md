@@ -850,16 +850,31 @@ struct FrequencyDependentFitness {
 ```cpp
 struct TraitStatistics {
     double mean, variance;       // mean phenotype, V_P
-    double genetic_var;          // additive genetic variance V_A
+    double genetic_var;          // total genetic variance V_G
     double env_var;              // environmental variance V_E
+    double broad_heritability;   // H² = V_G / V_P
+    double additive_var;         // additive genetic variance V_A
     double heritability;         // h² = V_A / V_P
     double min_val, max_val;
 };
 
+// From phenotypes alone
 TraitStatistics compute_trait_statistics(const std::vector<Individual>& inds,
                                           size_t trait_index,
                                           double env_variance = 0.0);
+
+// From phenotypes and genotypes
+TraitStatistics compute_trait_statistics(const std::vector<Individual>& inds,
+                                          size_t trait_index, const TraitModel& model,
+                                          const Storage& storage, const AlleleTable& table);
+
+double additive_genetic_variance(const TraitModel& model, const Storage& storage,
+                                 const AlleleTable& table);
 ```
+
+Phenotypes alone cannot separate additive from dominance variance, so the first form estimates V_G as V_P − V_E and leaves `additive_var` and `heritability` as NaN. For purely additive traits they equal `genetic_var` and `broad_heritability`.
+
+The second form calculates V_G and V_A from the genotypes. V_A is the variance of breeding values, from a least-squares fit at each site, so it is also right under inbreeding. It includes covariance between linked sites, and can therefore exceed V_G.
 
 ### Integration with Population
 
