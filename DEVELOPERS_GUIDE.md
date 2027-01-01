@@ -148,10 +148,11 @@ All headers are included by **`gensim.hpp`** for single-include convenience.
 
 ```bash
 g++ -O2 -std=c++20 -Iinclude -o test_inheritance tests/test_inheritance.cpp
-./test_inheritance      # exits non-zero on failure
+g++ -O2 -std=c++20 -Iinclude -o test_demographics tests/test_demographics.cpp
+./test_inheritance && ./test_demographics      # exits non-zero on failure
 ```
 
-`tests/test_inheritance.cpp` checks Mendelian transmission, neutral diversity against theory, that selection policies take effect with every mating system, and clonal reproduction versus selfing.
+`tests/test_inheritance.cpp` checks Mendelian transmission, neutral diversity against theory, that selection policies take effect with every mating system, and clonal reproduction versus selfing. `tests/test_demographics.cpp` checks population-size schedules and that genotypes, mutation, sexes and genetic drift are right while the size changes.
 
 ### VS Code IntelliSense
 
@@ -356,6 +357,7 @@ public:
     size_t num_individuals() const;     // N
     size_t num_sites() const;           // L
     size_t num_haplotypes() const;      // 2N
+    size_t num_offspring_haplotypes() const;  // differs while N is changing
 
     // Element access (front buffer = parents)
     AlleleID  get(size_t hap, SiteIndex pos) const;
@@ -372,7 +374,8 @@ public:
                       SiteIndex begin, SiteIndex end);    // uses memcpy
 
     // Lifecycle
-    void swap_buffers();                                  // O(1) vector::swap
+    void swap_buffers();                                  // O(1) unless N changed
+    void resize_offspring(size_t new_n);                  // set offspring count
     void resize(size_t new_n, size_t new_l);
 
     // Statistics
@@ -410,6 +413,8 @@ public:
     void copy_segment(size_t src, size_t dst, SiteIndex begin, SiteIndex end);
     void clear_offspring_buffer();
     void swap_buffers();        // swap + clear back
+    void resize_offspring(size_t new_n);
+    size_t num_offspring_haplotypes() const;
 
     const std::vector<Variant>& variants() const;   // front buffer
     size_t count_segregating_sites() const;
@@ -947,6 +952,8 @@ public:
     void recombine(size_t parent_ind, size_t offspring_hap, mt19937_64& rng);
     void clone(size_t parent_ind, size_t offspring_ind);  // exact diploid copy
     void mutate(Generation gen, mt19937_64& rng);
+    size_t offspring_size() const;                   // size() unless changed
+    void set_offspring_size(size_t new_N, mt19937_64& rng);
     void advance();                                  // swap_buffers()
     void prepare_offspring_buffer();                 // clears back buffer (sparse only)
 
@@ -1040,7 +1047,7 @@ public:
 **Generation loop (advanced):**
 1. `on_generation_start` hook
 2. `compute_fitness()` → `on_post_fitness`
-3. `on_pre_selection_mut` (mutable hook)
+3. `on_pre_selection_mut` (mutable hook), then the demographic schedule sets the offspring count
 4. For each offspring: `mating_(inds, fit, selection, rng)` → `ParentPair` → `recombine()` each, or `clone()` if clonal
 5. `on_post_recombination`
 6. `mutate()` → `on_post_mutation`
@@ -1134,8 +1141,9 @@ Models time-varying population size.
 | Type | Fields | Description |
 |------|--------|-------------|
 | `SizeChangeEvent` | `when`, `new_N` | Instantaneous size change at generation `when` |
-| `ExponentialGrowthEvent` | `when`, `rate`, `base_N` | N(t) = base·exp(rate·(t−when)). `base_N=0` uses current N. |
-| `BottleneckEvent` | `when`, `bottleneck_N`, `duration`, `restore_N` | Reduce to `bottleneck_N` for `duration` gens, then restore |
+| `ExponentialGrowthEvent` | `when`, `rate`, `base_N` | N(t) = base·exp(rate·(t−when)), rounded. `base_N=0` uses the size reached by then. |
+
+`add_bottleneck()` is shorthand for two size changes: to `bottleneck_N` at `when`, and to `restore_N` at `when + duration`.
 
 ### DemographicSchedule
 
@@ -1146,12 +1154,23 @@ public:
     void add_exponential_growth(Generation when, double rate, size_t base_N = 0);
     void add_bottleneck(Generation when, size_t bottleneck_N,
                         Generation duration, size_t restore_N);
-    size_t population_size(Generation gen, size_t current_N) const;
+    size_t size_at(Generation gen, size_t initial_N) const;
     bool empty() const;
 };
 ```
 
-Events are kept sorted by `when`. The `population_size()` method returns at least 1.
+Events are kept sorted by `when`, and each one holds until the next; of two events in the same generation, the one added last wins. Growth is unlimited, so end a growth phase with a size change.
+
+`size_at()` returns the size at `gen` for a population that had `initial_N` individuals before the first event (at least 1). It can be called for any generation in any order; `initial_N` is always the starting size, never the previous result.
+
+### How a size change is applied
+
+`AdvancedSimulation` evaluates the schedule in each step `g`. The current parents, however many there are, produce `size_at(g)` offspring; genotypes are never copied or dropped separately. `pop.size()` changes when the offspring replace the parents, so `on_generation_end(g)` sees the new size.
+
+- **Per-individual records** (sex, deme, position, …) stay with their slots: shrinking keeps a random subset and growing copies random ones. Both sexes are kept when N ≥ 2.
+- **`DemeAssignment` is separate** from the population and is not resized.
+- **Without a schedule**, call `pop.set_offspring_size(n, rng)` from `on_pre_selection_mut`.
+- **Custom storage backends** must satisfy `ResizableOffspringStorage`; otherwise a size change throws `std::logic_error`.
 
 ### Example: bottleneck + recovery
 
@@ -1159,6 +1178,7 @@ Events are kept sorted by `when`. The `population_size()` method returns at leas
 DemographicSchedule sched;
 sched.add_bottleneck(50, /*bottleneck*/20, /*duration*/10, /*restore*/500);
 sched.add_exponential_growth(100, /*rate*/0.05);
+sched.add_size_change(130, 2000);   // stop growing
 
 sim.set_demographics(std::move(sched));
 ```
@@ -1539,6 +1559,8 @@ struct MyMutation {
                     Generation gen, std::mt19937_64& rng) const {
         // Add mutations to the back (offspring) buffer
         // Use storage.offspring_set() or storage.offspring_hap_ptr()
+        // Loop over storage.num_offspring_haplotypes(), not num_haplotypes():
+        // they differ when the population size is changing
         // Register alleles with table.new_mutation() so that GC can reclaim them
     }
 

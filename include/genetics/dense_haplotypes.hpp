@@ -18,6 +18,7 @@
 #include <cassert>
 #include <cstring>     // std::memcpy
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace gensim {
@@ -29,7 +30,7 @@ public:
     DenseHaplotypes() = default;
 
     DenseHaplotypes(std::size_t num_individuals, std::size_t num_sites)
-        : n_{num_individuals}, l_{num_sites}
+        : n_{num_individuals}, back_n_{num_individuals}, l_{num_sites}
     {
         const std::size_t total = 2 * n_ * l_;
         front_.assign(total, kRefAllele);   // all ancestral
@@ -41,6 +42,10 @@ public:
     [[nodiscard]] std::size_t num_individuals() const noexcept { return n_; }
     [[nodiscard]] std::size_t num_sites()       const noexcept { return l_; }
     [[nodiscard]] std::size_t num_haplotypes()  const noexcept { return 2 * n_; }
+
+    /// Haplotypes in the BACK (offspring) buffer.  Differs from
+    /// num_haplotypes() only while the population size is changing.
+    [[nodiscard]] std::size_t num_offspring_haplotypes() const noexcept { return 2 * back_n_; }
 
     /// Pointer to the first site of haplotype `hap` in the FRONT (parent) buffer.
     [[nodiscard]] const AlleleID* hap_ptr(std::size_t hap) const noexcept {
@@ -55,12 +60,12 @@ public:
 
     /// Pointer into the BACK (offspring) buffer — used during offspring creation.
     [[nodiscard]] AlleleID* offspring_hap_ptr(std::size_t hap) noexcept {
-        assert(hap < 2 * n_);
+        assert(hap < 2 * back_n_);
         return back_.data() + hap * l_;
     }
 
     [[nodiscard]] const AlleleID* offspring_hap_ptr(std::size_t hap) const noexcept {
-        assert(hap < 2 * n_);
+        assert(hap < 2 * back_n_);
         return back_.data() + hap * l_;
     }
 
@@ -77,13 +82,13 @@ public:
 
     /// Read allele for haplotype `hap` at site `pos` in the BACK buffer.
     [[nodiscard]] AlleleID offspring_get(std::size_t hap, SiteIndex pos) const noexcept {
-        assert(hap < 2 * n_ && pos < l_);
+        assert(hap < 2 * back_n_ && pos < l_);
         return back_[hap * l_ + pos];
     }
 
     /// Write allele for haplotype `hap` at site `pos` in the BACK buffer.
     void offspring_set(std::size_t hap, SiteIndex pos, AlleleID allele) noexcept {
-        assert(hap < 2 * n_ && pos < l_);
+        assert(hap < 2 * back_n_ && pos < l_);
         back_[hap * l_ + pos] = allele;
     }
 
@@ -104,13 +109,23 @@ public:
 
     // ── Buffer management ───────────────────────────────────────────────────
 
-    /// Swap front/back so that offspring become the current generation.
-    void swap_buffers() noexcept { front_.swap(back_); }
+    /// Set the number of offspring individuals.  Call before writing any.
+    void resize_offspring(std::size_t new_n) {
+        back_.resize(2 * new_n * l_, kRefAllele);
+        back_n_ = new_n;
+    }
 
-    // ── Resize (e.g. population-size change — not needed in basic sim) ──────
+    /// Swap front/back so that offspring become the current generation.
+    void swap_buffers() {
+        front_.swap(back_);
+        std::swap(n_, back_n_);
+        if (back_n_ != n_) resize_offspring(n_);
+    }
+
+    // ── Reset to a new shape; all genotypes become reference ────────────────
 
     void resize(std::size_t new_n, std::size_t new_l) {
-        n_ = new_n;
+        n_ = back_n_ = new_n;
         l_ = new_l;
         const std::size_t total = 2 * n_ * l_;
         front_.assign(total, kRefAllele);
@@ -153,7 +168,8 @@ public:
     }
 
 private:
-    std::size_t n_ = 0;   // diploid individuals
+    std::size_t n_ = 0;   // diploid individuals (front)
+    std::size_t back_n_ = 0;   // offspring individuals (back)
     std::size_t l_ = 0;   // sites
     std::vector<AlleleID> front_;
     std::vector<AlleleID> back_;

@@ -74,7 +74,7 @@ public:
 
     /// Execute a single generation step.
     void step(Generation g) {
-        const std::size_t N = pop_.size();
+        const std::size_t N = pop_.offspring_size();
 
         // ── 1. Fitness evaluation ───────────────────────────────────────────
         pop_.compute_fitness();
@@ -170,8 +170,11 @@ public:
         return *this;
     }
 
-    /// Attach a demographic schedule.
+    /// Attach a demographic schedule.  Event generations count from the start
+    /// of the simulation.  The population's size now is taken as its size
+    /// before the first event.
     AdvancedSimulation& set_demographics(DemographicSchedule sched) {
+        initial_N_  = pop_.size();
         demo_sched_ = std::move(sched);
         return *this;
     }
@@ -205,17 +208,9 @@ public:
 
     /// Execute a single generation step.
     void step(Generation g) {
-        const std::size_t N = pop_.size();
-
         // ── Event: generation start ─────────────────────────────────────────
         if (events_.on_generation_start)
             events_.on_generation_start(g, pop_);
-
-        // ── Demographics: resize if needed ──────────────────────────────────
-        // Note: resizing genotype data for a Population is non-trivial.
-        // For now, demographic changes are reported via the mutable hook
-        // so users can handle resize logic appropriate for their scenario.
-        // A full resize implementation is left to the user / a future update.
 
         // ── 1. Fitness evaluation ───────────────────────────────────────────
         pop_.compute_fitness();
@@ -226,6 +221,13 @@ public:
         // ── Mutable pre-selection hook ──────────────────────────────────────
         if (events_.on_pre_selection_mut)
             events_.on_pre_selection_mut(g, pop_);
+
+        // ── Demographics: set the number of offspring ───────────────────────
+        // The current parents produce however many offspring the schedule asks
+        // for, so a size change needs no resampling of genotypes.
+        if (!demo_sched_.empty())
+            pop_.set_offspring_size(demo_sched_.size_at(g, initial_N_), rng_);
+        const std::size_t N = pop_.offspring_size();
 
         // ── 2–3. Selection & recombination ──────────────────────────────────
         pop_.prepare_offspring_buffer();
@@ -339,6 +341,7 @@ private:
 
     SimulationEvents<PopType>      events_;
     DemographicSchedule            demo_sched_;
+    std::size_t                    initial_N_ = 0;  // size before its first event
     std::optional<AncestryTracker> tracker_;
     Generation                     gc_interval_ = 0;
     double                         fitness_offset_ = 0.0;

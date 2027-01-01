@@ -39,6 +39,7 @@ src/
   main.cpp                 Runnable demo (all features)
 tests/
   test_inheritance.cpp     Tests for transmission, selection and mating
+  test_demographics.cpp    Tests for population-size changes
 README.md                  This file
 ```
 
@@ -136,7 +137,8 @@ g++ -O3 -std=c++20 -Iinclude -o gensim.exe src/main.cpp
 
 ```bash
 g++ -O2 -std=c++20 -Iinclude -o test_inheritance tests/test_inheritance.cpp
-./test_inheritance
+g++ -O2 -std=c++20 -Iinclude -o test_demographics tests/test_demographics.cpp
+./test_inheritance && ./test_demographics
 ```
 
 ---

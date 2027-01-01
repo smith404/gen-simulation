@@ -44,7 +44,7 @@ public:
     SparseVariants() = default;
 
     SparseVariants(std::size_t num_individuals, std::size_t num_sites)
-        : n_{num_individuals}, l_{num_sites}
+        : n_{num_individuals}, back_n_{num_individuals}, l_{num_sites}
     {
         // Variants vectors start empty — all sites are reference.
         // Reserve a reasonable amount to avoid early reallocs.
@@ -57,6 +57,10 @@ public:
     [[nodiscard]] std::size_t num_individuals() const noexcept { return n_; }
     [[nodiscard]] std::size_t num_sites()       const noexcept { return l_; }
     [[nodiscard]] std::size_t num_haplotypes()  const noexcept { return 2 * n_; }
+
+    /// Haplotypes in the BACK (offspring) buffer.  Differs from
+    /// num_haplotypes() only while the population size is changing.
+    [[nodiscard]] std::size_t num_offspring_haplotypes() const noexcept { return 2 * back_n_; }
 
     // NOTE: hap_ptr() is NOT provided for the sparse backend because there is
     // no contiguous per-haplotype row.  Instead, we expose per-site accessors.
@@ -99,7 +103,7 @@ public:
         if (it == back_.end() || it->pos != pos) {
             Variant v;
             v.pos = pos;
-            v.alleles.assign(2 * n_, kRefAllele);
+            v.alleles.assign(2 * back_n_, kRefAllele);
             v.alleles[hap] = allele;
             back_.insert(it, std::move(v));
         } else {
@@ -129,15 +133,22 @@ public:
 
     void clear_offspring_buffer() { back_.clear(); }
 
+    /// Set the number of offspring individuals.  Discards any already written.
+    void resize_offspring(std::size_t new_n) {
+        back_.clear();
+        back_n_ = new_n;
+    }
+
     void swap_buffers() {
         front_.swap(back_);
+        n_ = back_n_;
         back_.clear();           // fresh buffer for next generation
     }
 
     // ── Resize ──────────────────────────────────────────────────────────────
 
     void resize(std::size_t new_n, std::size_t new_l) {
-        n_ = new_n;
+        n_ = back_n_ = new_n;
         l_ = new_l;
         front_.clear();
         back_.clear();
@@ -182,7 +193,8 @@ public:
     [[nodiscard]]       std::vector<Variant>& back_variants()       noexcept { return back_; }
 
 private:
-    std::size_t n_ = 0;
+    std::size_t n_ = 0;        // individuals (front)
+    std::size_t back_n_ = 0;   // offspring individuals (back)
     std::size_t l_ = 0;
     std::vector<Variant> front_;   // current-generation variants
     std::vector<Variant> back_;    // offspring-generation variants

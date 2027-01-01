@@ -11,6 +11,7 @@
 //   HaplotypeStorage       — any double-buffered genotype container
 //   PointerAccessStorage   — storage with contiguous per-haplotype memory
 //   ElementAccessStorage   — storage with per-element get/set
+//   ResizableOffspringStorage — offspring count may differ from parents
 //   MutationPolicyFor<S>   — callable that mutates an offspring buffer
 //   RecombinationPolicyFor<S> — callable that recombines parental haplotypes
 //   FitnessPolicyFor<S>    — callable that evaluates individual fitness
@@ -74,6 +75,20 @@ concept ElementAccessStorage = HaplotypeStorage<S> &&
         { cs.get(hap, site)                  } -> std::convertible_to<AlleleID>;
         { cs.offspring_get(hap, site)        } -> std::convertible_to<AlleleID>;
         { s.offspring_set(hap, site, a)      };
+    };
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ResizableOffspringStorage — the offspring generation may differ in size from
+// the parents.  Needed only for populations whose size changes.
+//
+// resize_offspring(n) sets the number of offspring individuals in the back
+// buffer.  After swap_buffers() the back buffer matches the new front size.
+// ─────────────────────────────────────────────────────────────────────────────
+template <typename S>
+concept ResizableOffspringStorage = HaplotypeStorage<S> &&
+    requires(S s, const S cs, std::size_t n) {
+        { s.resize_offspring(n) };
+        { cs.num_offspring_haplotypes() } -> std::convertible_to<std::size_t>;
     };
 
 // ─────────────────────────────────────────────────────────────────────────────

@@ -20,12 +20,16 @@
 #pragma once
 
 #include "allele_table.hpp"
+#include "concepts.hpp"
 #include "types.hpp"
 
+#include <algorithm>
 #include <cassert>
+#include <iterator>
 #include <memory>
 #include <numeric>
 #include <random>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -122,9 +126,66 @@ public:
         mut_policy_(storage_, allele_table_, gen, rng);
     }
 
+    /// Number of offspring to produce this generation: size() unless changed
+    /// by set_offspring_size().
+    [[nodiscard]] std::size_t offspring_size() const noexcept {
+        if constexpr (ResizableOffspringStorage<Storage>)
+            return storage_.num_offspring_haplotypes() / 2;
+        else
+            return size();
+    }
+
+    /// Make the next generation `new_N` individuals.  Call after fitness
+    /// evaluation and before producing offspring; size() changes at advance().
+    ///
+    /// Per-individual records (sex, deme, position, …) belong to slots that
+    /// persist between generations.  Shrinking keeps a random subset of them;
+    /// growing adds copies of random ones.  Each sex that is present is kept
+    /// (if new_N >= 2), so that sexual mating remains possible.
+    void set_offspring_size(std::size_t new_N, std::mt19937_64& rng) {
+        if (new_N == offspring_size()) return;
+        if (new_N == 0)
+            throw std::invalid_argument("Population size must be at least 1");
+
+        if constexpr (ResizableOffspringStorage<Storage>) {
+            storage_.resize_offspring(new_N);
+            next_individuals_.clear();
+            if (new_N == size()) return;
+
+            std::sample(individuals_.begin(), individuals_.end(),
+                        std::back_inserter(next_individuals_), new_N, rng);
+            std::uniform_int_distribution<std::size_t> pick(0, size() - 1);
+            while (next_individuals_.size() < new_N)
+                next_individuals_.push_back(individuals_[pick(rng)]);
+            for (std::size_t i = 0; i < new_N; ++i) next_individuals_[i].index = i;
+
+            auto has = [](const std::vector<Individual>& v, Sex s) {
+                return std::any_of(v.begin(), v.end(),
+                                   [s](const Individual& x) { return x.sex == s; });
+            };
+            if (new_N >= 2) {
+                if (has(individuals_, Sex::Female) && !has(next_individuals_, Sex::Female))
+                    next_individuals_[0].sex = Sex::Female;
+                if (has(individuals_, Sex::Male) && !has(next_individuals_, Sex::Male))
+                    next_individuals_[1].sex = Sex::Male;
+            }
+        } else {
+            throw std::logic_error("This storage backend does not support "
+                                   "changing the population size");
+        }
+    }
+
     /// Swap the offspring buffer to become the current generation.
     void advance() {
+        const std::size_t new_N = offspring_size();
         storage_.swap_buffers();
+        if (new_N != size()) {
+            individuals_ = std::move(next_individuals_);
+            next_individuals_.clear();
+            // The cache still describes the parents, as it always does until
+            // compute_fitness(); keep its mean but match the new size.
+            fitness_cache_.assign(new_N, mean_fitness());
+        }
     }
 
     /// Prepare offspring buffer for sparse backend.
@@ -182,6 +243,7 @@ private:
     AlleleTable&            allele_table_;
     std::shared_ptr<const int> table_usage_;  // lets GC detect shared tables
     std::vector<Individual> individuals_;
+    std::vector<Individual> next_individuals_;  // used only while N changes
     std::vector<Fitness>    fitness_cache_;
 };
 

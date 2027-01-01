@@ -16,7 +16,8 @@
 //
 // Extension point: users can write any callable with signature
 //   void operator()(Storage&, AlleleTable&, Generation, RNG&) const;
-// and pass it as a mutation policy.
+// and pass it as a mutation policy.  Loop over num_offspring_haplotypes(), not
+// num_haplotypes(): they differ when the population size is changing.
 // =============================================================================
 #pragma once
 
@@ -49,7 +50,7 @@ struct BernoulliInfiniteAlleles {
     void operator()(DenseHaplotypes& storage, AlleleTable& table,
                     Generation gen, std::mt19937_64& rng) const
     {
-        const std::size_t H = storage.num_haplotypes();
+        const std::size_t H = storage.num_offspring_haplotypes();
         const std::size_t L = storage.num_sites();
         const double lambda = mu * static_cast<double>(L);
 
@@ -75,7 +76,7 @@ struct BernoulliInfiniteAlleles {
     void operator()(SparseVariants& storage, AlleleTable& table,
                     Generation gen, std::mt19937_64& rng) const
     {
-        const std::size_t H = storage.num_haplotypes();
+        const std::size_t H = storage.num_offspring_haplotypes();
         const std::size_t L = storage.num_sites();
         const double lambda = mu * static_cast<double>(L);
 
@@ -108,7 +109,7 @@ struct BernoulliFiniteAlleles {
                     Generation /* gen */, std::mt19937_64& rng) const
     {
         table.ensure_permanent(K);  // allele states need table entries
-        const std::size_t H = storage.num_haplotypes();
+        const std::size_t H = storage.num_offspring_haplotypes();
         const std::size_t L = storage.num_sites();
         const double lambda = mu * static_cast<double>(L);
 
@@ -133,7 +134,7 @@ struct BernoulliFiniteAlleles {
                     Generation /* gen */, std::mt19937_64& rng) const
     {
         table.ensure_permanent(K);  // allele states need table entries
-        const std::size_t H = storage.num_haplotypes();
+        const std::size_t H = storage.num_offspring_haplotypes();
         const std::size_t L = storage.num_sites();
         const double lambda = mu * static_cast<double>(L);
 
@@ -170,7 +171,7 @@ struct DFEMutation {
     void operator()(DenseHaplotypes& storage, AlleleTable& table,
                     Generation gen, std::mt19937_64& rng) const
     {
-        const std::size_t H = storage.num_haplotypes();
+        const std::size_t H = storage.num_offspring_haplotypes();
         const std::size_t L = storage.num_sites();
         const double lambda = mu * static_cast<double>(L);
 
@@ -198,7 +199,7 @@ struct DFEMutation {
     void operator()(SparseVariants& storage, AlleleTable& table,
                     Generation gen, std::mt19937_64& rng) const
     {
-        const std::size_t H = storage.num_haplotypes();
+        const std::size_t H = storage.num_offspring_haplotypes();
         const std::size_t L = storage.num_sites();
         const double lambda = mu * static_cast<double>(L);
 

@@ -134,7 +134,7 @@ struct MappedMutation {
     void operator()(DenseHaplotypes& storage, AlleleTable& table,
                     Generation gen, std::mt19937_64& rng) const
     {
-        const std::size_t H = storage.num_haplotypes();
+        const std::size_t H = storage.num_offspring_haplotypes();
         double total_rate = rate_map.total_rate();
 
         std::poisson_distribution<std::size_t> pois(total_rate);
@@ -163,7 +163,7 @@ struct MappedMutation {
     void operator()(SparseVariants& storage, AlleleTable& table,
                     Generation gen, std::mt19937_64& rng) const
     {
-        const std::size_t H = storage.num_haplotypes();
+        const std::size_t H = storage.num_offspring_haplotypes();
         double total_rate = rate_map.total_rate();
 
         std::poisson_distribution<std::size_t> pois(total_rate);
@@ -201,7 +201,7 @@ struct RegionalDFEMutation {
     void operator()(DenseHaplotypes& storage, AlleleTable& table,
                     Generation gen, std::mt19937_64& rng) const
     {
-        const std::size_t H = storage.num_haplotypes();
+        const std::size_t H = storage.num_offspring_haplotypes();
         double total_rate = rate_map.total_rate();
 
         std::poisson_distribution<std::size_t> pois(total_rate);
@@ -239,7 +239,7 @@ struct RegionalDFEMutation {
     void operator()(SparseVariants& storage, AlleleTable& table,
                     Generation gen, std::mt19937_64& rng) const
     {
-        const std::size_t H = storage.num_haplotypes();
+        const std::size_t H = storage.num_offspring_haplotypes();
         double total_rate = rate_map.total_rate();
 
         std::poisson_distribution<std::size_t> pois(total_rate);

@@ -246,53 +246,24 @@ static void run_demography_demo(std::uint64_t seed)
     SingleCrossover          rec;
     NeutralFitness           fit;
 
-    // We'll manually drive the sim loop so we can resize the population
-    // according to the demographic schedule.
-    // For simplicity we re-create the population when N changes.
-    // In production code you'd add a resize() method to Population.
-
-    std::size_t current_N = N0;
     using Pop = Population<DenseHaplotypes, BernoulliInfiniteAlleles,
                            SingleCrossover, NeutralFitness>;
+    Pop pop(N0, L, mut, rec, fit, table);
+    AdvancedSimulation<Pop> sim(pop, seed);
 
-    // We need to manage pop lifetime carefully.  Use a pointer.
-    auto pop = std::make_unique<Pop>(current_N, L, mut, rec, fit, table);
-    std::mt19937_64 rng(seed);
-
-    for (Generation g = 0; g < G; ++g) {
-        std::size_t new_N = sched.population_size(g, current_N);
-
-        if (new_N != current_N) {
-            // Rebuild population with new size.
-            // In a real simulator, you'd copy genotypes from the old
-            // population (sampling with replacement to grow, or truncating
-            // to shrink).  Here we just start fresh at the new size to
-            // demonstrate the schedule.
-            current_N = new_N;
-            pop = std::make_unique<Pop>(current_N, L, mut, rec, fit, table);
-        }
-
-        // Run one generation step manually.
-        pop->compute_fitness();
-        pop->prepare_offspring_buffer();
-        const auto& fv = pop->fitness();
-        std::discrete_distribution<std::size_t> pdist(fv.begin(), fv.end());
-        for (std::size_t i = 0; i < current_N; ++i) {
-            pop->recombine(pdist(rng), 2 * i,     rng);
-            pop->recombine(pdist(rng), 2 * i + 1, rng);
-        }
-        pop->mutate(g, rng);
-        pop->advance();
-
+    SimulationEvents<Pop> events;
+    events.on_generation_end = [](Generation g, const Pop& p) {
         if ((g + 1) % 5 == 0 || g == 0) {
-            auto ss = compute_summary_dense(pop->storage());
+            auto ss = compute_summary_dense(p.storage());
             std::cout << "gen " << std::setw(3) << (g + 1)
-                      << "  N=" << std::setw(4) << current_N
+                      << "  N=" << std::setw(4) << p.size()
                       << "  seg=" << ss.segregating_sites
                       << "  pi=" << std::fixed << std::setprecision(4) << ss.pi
                       << "\n";
         }
-    }
+    };
+    sim.set_events(std::move(events)).set_demographics(sched);
+    sim.run(G);
     std::cout << "\n";
 }
 

@@ -65,7 +65,9 @@ struct SimulationEvents {
     //   - Injecting migrants
     //   - Changing selection coefficients (fluctuating environments)
     //   - Imposing artificial selection / culling
-    //   - Triggering population resize for demographic events
+    //   - Changing population size: pop.set_offspring_size(n, rng) in
+    //     on_pre_selection_mut (only without a DemographicSchedule, which
+    //     sets the size itself)
 
     /// Mutable access before selection begins (e.g., change fitness model).
     std::function<void(Generation, PopType&)> on_pre_selection_mut;
