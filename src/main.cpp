@@ -26,6 +26,7 @@
 #include "genetics/dense_haplotypes.hpp"
 #include "genetics/dfe.hpp"
 #include "genetics/fitness_model.hpp"
+#include "genetics/fst.hpp"
 #include "genetics/gc.hpp"
 #include "genetics/migration.hpp"
 #include "genetics/mutation_model.hpp"
@@ -366,50 +367,22 @@ static void run_migration_demo(std::uint64_t seed)
                   << " individuals\n";
     }
 
-    std::mt19937_64 rng(seed);
-
-    for (Generation g = 0; g < G; ++g) {
-        pop.compute_fitness();
-        pop.prepare_offspring_buffer();
-
-        const auto& fv = pop.fitness();
-
-        // For each offspring, determine its deme, then sample source deme
-        // via the migration matrix, then pick a parent from that source deme.
-        for (std::size_t i = 0; i < N_total; ++i) {
-            DemeID offspring_deme = demes.deme_of(i);
-
-            for (int hap_idx = 0; hap_idx < 2; ++hap_idx) {
-                // Where does this parent come from?
-                DemeID src = mig.sample_source_deme(offspring_deme, rng);
-                const auto& members = demes.individuals_in(src);
-
-                // Build fitness weights for just this deme's members.
-                std::vector<double> deme_fit;
-                deme_fit.reserve(members.size());
-                for (auto m : members) deme_fit.push_back(fv[m]);
-
-                std::discrete_distribution<std::size_t> ddist(
-                    deme_fit.begin(), deme_fit.end());
-                std::size_t parent = members[ddist(rng)];
-
-                pop.recombine(parent, 2 * i + hap_idx, rng);
-            }
-        }
-
-        pop.mutate(g, rng);
-        pop.advance();
-
+    AdvancedSimulation<Pop> sim(pop, seed);
+    SimulationEvents<Pop> events;
+    events.on_generation_end = [&](Generation g, const Pop& p) {
         if ((g + 1) % 10 == 0 || g == 0) {
-            auto ss = compute_summary_dense(pop.storage());
+            auto ss = compute_summary_dense(p.storage());
             std::cout << "gen " << std::setw(3) << (g + 1)
                       << "  seg=" << ss.segregating_sites
                       << "  pi=" << std::fixed << std::setprecision(4)
                       << ss.pi
                       << "  thetaW=" << ss.theta_w
+                      << "  Gst=" << nei_gst(p.storage(), demes)
                       << "\n";
         }
-    }
+    };
+    sim.set_events(std::move(events)).set_migration(demes, mig);
+    sim.run(G);
     std::cout << "\n";
 }
 

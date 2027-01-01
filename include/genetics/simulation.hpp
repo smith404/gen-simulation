@@ -12,6 +12,7 @@
 //      - Pluggable selection policies (see selection.hpp)
 //      - SimulationEvents hooks (see events.hpp)
 //      - DemographicSchedule with automatic population resize
+//      - Demes with migration (see migration.hpp)
 //      - Optional AncestryTracker (see ancestry.hpp)
 //      - Periodic garbage collection
 //      - Early-stop predicates
@@ -33,6 +34,7 @@
 #include "events.hpp"
 #include "gc.hpp"
 #include "mating_system.hpp"
+#include "migration.hpp"
 #include "population.hpp"
 #include "selection.hpp"
 #include "types.hpp"
@@ -40,8 +42,13 @@
 #include <concepts>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <iostream>
+#include <optional>
 #include <random>
+#include <stdexcept>
+#include <utility>
+#include <string>
 #include <vector>
 
 namespace gensim {
@@ -150,6 +157,7 @@ private:
 //   • Pluggable mating system (sex-based, selfing, assortative, etc.)
 //   • SimulationEvents hooks (pre/post each phase, early stop)
 //   • DemographicSchedule integration (automatic N changes)
+//   • Demes connected by a migration matrix, with any mating system
 //   • Optional AncestryTracker (pedigree recording)
 //   • Periodic GC for fixed/lost mutations
 //   • Cumulative fitness offset tracking from GC
@@ -183,6 +191,33 @@ public:
     AdvancedSimulation& set_demographics(DemographicSchedule sched) {
         initial_N_  = pop_.size();
         demo_sched_ = std::move(sched);
+        return *this;
+    }
+
+    /// Divide the population into demes connected by migration.  Each offspring
+    /// belongs to the deme of its slot, Individual::deme.  Its parents come from
+    /// deme j with probability matrix(deme, j), and are both chosen within that
+    /// deme by the mating system and selection policy.
+    ///
+    /// A deme without individuals sends no migrants; the others then take its
+    /// share.  Throws ExtinctionError in a step that needs parents from a deme
+    /// where nobody can reproduce.
+    AdvancedSimulation& set_migration(MigrationMatrix matrix) {
+        if (matrix.num_demes() == 0 || !matrix.is_valid())
+            throw std::invalid_argument("The rows of a migration matrix must be "
+                                        "non-negative and sum to 1");
+        migration_ = std::move(matrix);
+        return *this;
+    }
+
+    /// The same, after assigning the individuals to demes.
+    AdvancedSimulation& set_migration(const DemeAssignment& demes, MigrationMatrix matrix) {
+        if (demes.total_size() != pop_.size() || demes.num_demes() != matrix.num_demes())
+            throw std::invalid_argument("The demes do not match the population or the "
+                                        "migration matrix");
+        set_migration(std::move(matrix));
+        for (std::size_t i = 0; i < pop_.size(); ++i)
+            pop_.individuals()[i].deme = demes.deme_of(i);
         return *this;
     }
 
@@ -245,13 +280,18 @@ public:
         if (tracker_) tracker_->begin_generation(g);
 
         // Throws ExtinctionError if nobody can reproduce.
-        auto next_parents = prepare_mating(inds, fit);
+        // The mating system combines the selection policy with biological
+        // constraints (sex, selfing, assortative, etc.).
+        std::function<ParentPair(std::size_t)> next_parents;
+        if (migration_)
+            next_parents = prepare_demes(inds, fit);
+        else
+            next_parents = [draw = prepare_mating(inds, fit), this](std::size_t) mutable {
+                return draw(rng_);
+            };
 
         for (std::size_t i = 0; i < N; ++i) {
-            // Use the mating system to produce a parent pair.
-            // The mating system combines the selection policy with
-            // biological constraints (sex, selfing, assortative, etc.).
-            ParentPair pair = next_parents(rng_);
+            ParentPair pair = next_parents(i);
             std::size_t p0 = pair.parent0;
             std::size_t p1 = pair.parent1;
 
@@ -368,6 +408,68 @@ private:
         }
     }
 
+    // Parents of each offspring when there are demes.  Everything that can fail
+    // happens here, before any offspring is produced.
+    std::function<ParentPair(std::size_t)>
+    prepare_demes(const std::vector<Individual>& inds, const std::vector<Fitness>& fit)
+    {
+        struct Deme {
+            std::vector<std::size_t> members;      // indices in the population
+            std::vector<Individual>  inds;
+            std::vector<Fitness>     fit;
+            std::function<ParentPair(std::mt19937_64&)> draw;
+        };
+        const std::size_t D = migration_->num_demes();
+        auto demes = std::make_shared<std::vector<Deme>>(D);
+        auto deme_of = [D](const Individual& ind) {
+            if (ind.deme >= D)
+                throw std::invalid_argument("Individual::deme is not one of the demes "
+                                            "of the migration matrix");
+            return ind.deme;
+        };
+        for (std::size_t i = 0; i < inds.size(); ++i)
+            (*demes)[deme_of(inds[i])].members.push_back(i);
+
+        // Where each offspring's parents live.
+        std::vector<std::optional<std::discrete_distribution<std::size_t>>> sources(D);
+        std::vector<std::size_t> source;
+        for (const Individual& child : pop_.offspring_individuals()) {
+            const DemeID d = deme_of(child);
+            if (!sources[d]) {
+                std::vector<double> weights(D);
+                double total = 0.0;
+                for (std::size_t j = 0; j < D; ++j)
+                    if (!(*demes)[j].members.empty())
+                        total += weights[j] = migration_->get(d, static_cast<DemeID>(j));
+                if (!(total > 0.0))
+                    throw ExtinctionError("All demes that deme " + std::to_string(d) +
+                                          " receives offspring from are empty");
+                sources[d].emplace(weights.begin(), weights.end());
+            }
+            source.push_back((*sources[d])(rng_));
+        }
+
+        std::vector<bool> needed(D, false);
+        for (const std::size_t j : source) needed[j] = true;
+        for (std::size_t j = 0; j < D; ++j) {
+            if (!needed[j]) continue;
+            Deme& deme = (*demes)[j];
+            for (const std::size_t i : deme.members) {
+                deme.inds.push_back(inds[i]);
+                deme.fit.push_back(fit[i]);
+            }
+            deme.draw = prepare_mating(deme.inds, deme.fit);
+        }
+
+        return [this, demes, source = std::move(source)](std::size_t i) {
+            Deme& deme = (*demes)[source[i]];
+            ParentPair pair = deme.draw(rng_);
+            pair.parent0 = deme.members[pair.parent0];
+            pair.parent1 = deme.members[pair.parent1];
+            return pair;
+        };
+    }
+
     PopType&                       pop_;
     std::mt19937_64                rng_;
     SelectionPolicy                sel_policy_;
@@ -377,6 +479,7 @@ private:
     SimulationEvents<PopType>      events_;
     DemographicSchedule            demo_sched_;
     std::size_t                    initial_N_ = 0;  // size before its first event
+    std::optional<MigrationMatrix> migration_;
     std::optional<AncestryTracker> tracker_;
     Generation                     gc_interval_ = 0;
     double                         fitness_offset_ = 0.0;

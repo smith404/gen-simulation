@@ -72,6 +72,12 @@ public:
     [[nodiscard]] const std::vector<Individual>& individuals() const noexcept { return individuals_; }
     [[nodiscard]]       std::vector<Individual>& individuals()       noexcept { return individuals_; }
 
+    /// Records of the offspring being produced: individuals(), unless the
+    /// population size is changing (see set_offspring_size()).
+    [[nodiscard]] const std::vector<Individual>& offspring_individuals() const noexcept {
+        return next_individuals_.empty() ? individuals_ : next_individuals_;
+    }
+
     // ── Policy access (for inspection / hot-swap) ───────────────────────────
     [[nodiscard]] const MutationPolicy& mutation_policy() const noexcept { return mut_policy_; }
     [[nodiscard]] const RecombPolicy&   recomb_policy()   const noexcept { return rec_policy_; }
