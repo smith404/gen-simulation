@@ -1060,6 +1060,8 @@ public:
     // Fluent configuration
     auto& set_events(SimulationEvents<PopType> ev);
     auto& set_demographics(DemographicSchedule sched);
+    auto& set_migration(MigrationMatrix matrix);          // demes from Individual::deme
+    auto& set_migration(const DemeAssignment& demes, MigrationMatrix matrix);
     auto& enable_ancestry(bool flag = true);
     auto& set_gc_interval(Generation interval);
 
@@ -1082,7 +1084,7 @@ public:
 1. `on_generation_start` hook
 2. `compute_fitness()` → `on_post_fitness`
 3. `on_pre_selection_mut` (mutable hook), then the demographic schedule sets the offspring count
-4. For each offspring: `mating_(inds, fit, selection, rng)` → `ParentPair` → `recombine()` each, or `clone()` if clonal
+4. With demes, draw each offspring's source deme. For each offspring: mating system → `ParentPair` → `recombine()` each, or `clone()` if clonal
 5. `on_post_recombination`
 6. `mutate()` → `on_post_mutation`
 7. `advance()` (swap buffers)
@@ -1202,7 +1204,7 @@ Events are kept sorted by `when`, and each one holds until the next; of two even
 `AdvancedSimulation` evaluates the schedule in each step `g`. The current parents, however many there are, produce `size_at(g)` offspring; genotypes are never copied or dropped separately. `pop.size()` changes when the offspring replace the parents, so `on_generation_end(g)` sees the new size.
 
 - **Per-individual records** (sex, deme, position, …) stay with their slots: shrinking keeps a random subset and growing copies random ones. Both sexes are kept when N ≥ 2.
-- **`DemeAssignment` is separate** from the population and is not resized.
+- **`DemeAssignment` objects** are not resized. Make a new one from `pop.individuals()`.
 - **Without a schedule**, call `pop.set_offspring_size(n, rng)` from `on_pre_selection_mut`.
 - **Custom storage backends** must satisfy `ResizableOffspringStorage`; otherwise a size change throws `std::logic_error`.
 
@@ -1230,6 +1232,8 @@ class DemeAssignment {
 public:
     DemeAssignment(size_t N, size_t num_demes);       // equal-size demes
     DemeAssignment(std::vector<DemeID> assignments);  // explicit
+    DemeAssignment(const std::vector<Individual>& individuals,
+                   size_t num_demes = 0);             // from Individual::deme
 
     DemeID deme_of(size_t individual) const;
     size_t num_demes() const;
@@ -1248,26 +1252,38 @@ class MigrationMatrix {
 public:
     MigrationMatrix(size_t num_demes);           // identity (no migration)
     static MigrationMatrix island_model(size_t num_demes, double m);
+    static MigrationMatrix stepping_stone(size_t num_demes, double m);
 
     void set(DemeID target, DemeID source, double prob);
     double get(DemeID target, DemeID source) const;
     DemeID sample_source_deme(DemeID target, mt19937_64& rng) const;
-    bool is_valid(double tol = 1e-6) const;      // rows sum to ~1
+    bool is_valid(double tol = 1e-6) const;      // no negatives, rows sum to ~1
 };
 ```
 
-The `island_model()` builder creates a symmetric matrix: M[i][i] = 1−m, M[i][j] = m/(D−1).
+M[i][j] is the probability that an offspring in deme i comes from parents in deme j. `island_model()` sets M[i][i] = 1−m and M[i][j] = m/(D−1). `stepping_stone()` connects neighbours in a line, with m/2 in each direction.
 
-### Example: 3-deme island model
+### Simulating demes
 
 ```cpp
-auto demes = DemeAssignment(N, 3);
-auto mig = MigrationMatrix::island_model(3, 0.05);  // 5% migration
+pop.assign_sex(0.5, rng);
+AdvancedSimulation<Pop, FitnessProportionate, SexualMating> sim(pop, 42);
+sim.set_migration(DemeAssignment(pop.size(), 3),
+                  MigrationMatrix::island_model(3, 0.05));
+sim.run(500);
 
-// In manual sim loop: for each offspring in deme d,
-DemeID source = mig.sample_source_deme(d, rng);
-// then pick a parent from demes.individuals_in(source)
+DemeAssignment demes(pop.individuals());      // also right after size changes
+double gst = nei_gst(pop.storage(), demes);
 ```
+
+`set_migration()` works with every mating system and selection policy. For each offspring, the source deme is drawn from the matrix, and then both parents within that deme. Parents are therefore only compared with others in their deme, and a deme's size does not depend on its fitness (soft selection).
+
+- **Demes** are stored in `Individual::deme` and belong to slots, like sex. To use demes of unequal size, pass an explicit `DemeAssignment`, or set `Individual::deme` and call `set_migration(matrix)`.
+- **Size changes** keep a random subset of slots or copy random ones, so deme sizes change in proportion on average. A deme that has become empty sends no migrants, and the others take its share.
+- **Extinction:** a step throws `ExtinctionError` if it needs parents from a deme where nobody can reproduce, for example because it has no males.
+- **Checkpoints** store the demes but not the matrix. Call `set_migration(matrix)` before `resume_checkpoint()`.
+
+The basic `Simulation` driver ignores demes. The web app has its own version (`LiveMating`), whose migration rate can change while running.
 
 ---
 

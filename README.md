@@ -68,6 +68,7 @@ tests/
   test_traits.cpp          Tests for quantitative traits and heritability
   test_output.cpp          Tests for the export formats
   test_ancestry.cpp        Tests for the recorded pedigree
+  test_migration.cpp       Tests for demes and migration
   test_core.cpp            Tests for monogamy, extinction, edge cases and checkpoints
   test_app.cpp             Tests for the web app and its simulation engine
 README.md                  This file
@@ -372,7 +373,7 @@ Export simulation data in standard formats for downstream analysis.
 - **File I/O**: add VCF, PLINK, or tree-sequence exporters using the element-access API.
 - **Non-Wright–Fisher models**: replace the selection step via events or a custom simulation loop.
 - **Epistasis**: extend `FitnessPolicy` to consider allele interactions across sites.
-- **Spatial models**: use `on_pre_selection_mut` hooks to implement stepping-stone or continuous-space migration.
+- **Continuous space**: `Individual::position` is stored but not used; write a mating system that prefers nearby mates.
 - **Environmental fluctuation**: change selection coefficients or fitness model parameters via `on_pre_selection_mut`.
 
 ---

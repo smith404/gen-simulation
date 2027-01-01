@@ -3,20 +3,17 @@
 //
 // Implements a metapopulation model where individuals are assigned to demes.
 // Migration is modelled by a migration matrix M where M[i][j] is the
-// probability that an offspring in deme i has a parent from deme j.
-// Rows must sum to 1.0 (or be normalised automatically).
+// probability that an offspring in deme i comes from parents in deme j.
+// Rows must sum to 1.0.
 //
 // This module provides:
 //   - DemeAssignment: maps individual index -> DemeID
 //   - MigrationMatrix: stores M[i][j] and samples a source deme
-//   - Helpers for the Simulation to use during parent selection
 //
-// Integration with the existing design:
-//   The Population class remains unchanged.  The Simulation driver uses
-//   DemeAssignment to partition individuals and MigrationMatrix to decide
-//   which deme to draw each parent from.  This is a "soft" migration model
-//   (backward-looking: where did the parent come from?) which is standard
-//   in Wright-Fisher simulators.
+// AdvancedSimulation::set_migration() uses both: it draws the source deme of
+// every offspring from the matrix, and both parents from that deme with the
+// simulation's mating system.  Deme sizes do not depend on fitness (soft
+// selection), and the demes are stored in Individual::deme.
 // =============================================================================
 #pragma once
 
@@ -24,6 +21,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <numeric>
 #include <random>
 #include <stdexcept>
@@ -43,10 +41,25 @@ public:
     DemeAssignment(std::size_t N, std::size_t num_demes)
         : num_demes_{num_demes}
     {
+        if (num_demes == 0) throw std::invalid_argument("There must be at least one deme");
         assignment_.resize(N);
         for (std::size_t i = 0; i < N; ++i) {
             assignment_[i] = static_cast<DemeID>(i * num_demes / N);
         }
+        rebuild_index();
+    }
+
+    /// The demes recorded in Individual::deme, as used by AdvancedSimulation.
+    /// Give `num_demes` if the last ones may be empty.
+    explicit DemeAssignment(const std::vector<Individual>& individuals,
+                            std::size_t num_demes = 0)
+    {
+        for (const auto& ind : individuals) {
+            if (ind.deme == kNoDeme)
+                throw std::invalid_argument("An individual has not been assigned to a deme");
+            assignment_.push_back(ind.deme);
+        }
+        num_demes_ = std::max<std::size_t>(num_demes, 1);
         rebuild_index();
     }
 
@@ -91,6 +104,8 @@ public:
 
     /// Rebuild the per-deme member lists.  Call after batch set_deme() calls.
     void rebuild_index() {
+        for (const DemeID d : assignment_)
+            num_demes_ = std::max<std::size_t>(num_demes_, std::size_t{d} + 1);
         deme_members_.clear();
         deme_members_.resize(num_demes_);
         for (std::size_t i = 0; i < assignment_.size(); ++i) {
@@ -105,7 +120,7 @@ private:
 };
 
 // ── MigrationMatrix ─────────────────────────────────────────────────────────
-/// M[i][j] = probability that an offspring in deme i has a parent from deme j.
+/// M[i][j] = probability that an offspring in deme i comes from parents in deme j.
 /// Diagonal entries M[i][i] = probability of local mating (no migration).
 ///
 /// For a symmetric island model with migration rate m:
@@ -126,12 +141,30 @@ public:
 
     /// Construct a symmetric island model with migration rate m.
     static MigrationMatrix island_model(std::size_t num_demes, double m) {
+        if (!(m >= 0.0 && m <= 1.0))
+            throw std::invalid_argument("The migration rate must be from 0 to 1");
         MigrationMatrix mm(num_demes);
+        if (num_demes < 2) return mm;
         double off_diag = m / static_cast<double>(num_demes - 1);
         for (std::size_t i = 0; i < num_demes; ++i) {
             for (std::size_t j = 0; j < num_demes; ++j) {
                 mm.matrix_[i][j] = (i == j) ? (1.0 - m) : off_diag;
             }
+        }
+        return mm;
+    }
+
+    /// Stepping stones in a line: a fraction m of the offspring comes from the
+    /// neighbouring demes, half from each.  Demes at the ends have one
+    /// neighbour and receive m/2.
+    static MigrationMatrix stepping_stone(std::size_t num_demes, double m) {
+        if (!(m >= 0.0 && m <= 1.0))
+            throw std::invalid_argument("The migration rate must be from 0 to 1");
+        MigrationMatrix mm(num_demes);
+        for (std::size_t i = 0; i + 1 < num_demes; ++i) {
+            mm.matrix_[i][i + 1] = mm.matrix_[i + 1][i] = m / 2;
+            mm.matrix_[i][i]         -= m / 2;
+            mm.matrix_[i + 1][i + 1] -= m / 2;
         }
         return mm;
     }
@@ -158,12 +191,14 @@ public:
     /// Number of demes.
     [[nodiscard]] std::size_t num_demes() const noexcept { return D_; }
 
-    /// Validate: check that all rows sum to ~1.
+    /// Validate: no entry is negative and all rows sum to ~1.
     [[nodiscard]] bool is_valid(double tol = 1e-6) const noexcept {
         for (std::size_t i = 0; i < D_; ++i) {
             double sum = std::accumulate(matrix_[i].begin(),
                                           matrix_[i].end(), 0.0);
-            if (std::abs(sum - 1.0) > tol) return false;
+            if (!(std::abs(sum - 1.0) <= tol)) return false;
+            if (std::any_of(matrix_[i].begin(), matrix_[i].end(),
+                            [](double x) { return !(x >= 0.0); })) return false;
         }
         return true;
     }
