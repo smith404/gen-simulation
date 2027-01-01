@@ -1538,7 +1538,9 @@ void write_vcf(std::ostream& out, const DenseHaplotypes& storage,
 bool write_vcf_file(const std::string& filename, ...);
 ```
 
-Only segregating sites are written. Multi-allelic sites are fully supported. Compatible with **bcftools**, **PLINK**, **GATK**.
+Only sites with a non-reference allele are written; multi-allelic sites are supported.
+
+The simulator has no nucleotides, so the **bases are placeholders**: REF is always `A`, and the alleles at a site are `T`, `C` and `G` in order of appearance. Any further ones are symbolic, such as `<A17>`. `INFO/AID` gives the `AlleleID` of each ALT allele, and `INFO/LABEL` its label if it has one.
 
 ### Hudson's ms format
 
