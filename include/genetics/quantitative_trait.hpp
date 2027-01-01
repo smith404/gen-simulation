@@ -313,7 +313,7 @@ struct CorrelationalTraitFitness {
     std::size_t trait_1 = 0, trait_2 = 1;
     double optimum_1 = 0.0, optimum_2 = 0.0;
     double Vs = 1.0;
-    double rho = 0.0;  // correlation between trait optima
+    double rho = 0.0;  // > 0 favours deviations in opposite directions; keep |rho| < 1
 
     [[nodiscard]] Fitness operator()(const std::vector<Individual>& inds,
                                      std::size_t ind) const noexcept;

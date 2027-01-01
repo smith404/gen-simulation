@@ -143,7 +143,6 @@ concept DFEConcept = requires(D d, std::mt19937_64& rng) {
 };
 
 // Note: MatingSystemConcept is defined in mating_system.hpp (requires
-// Individual, ParentPair), and QuantitativeTraitFor is defined in
-// quantitative_trait.hpp (requires Individual, AlleleTable).
+// Individual, ParentPair).
 
 }  // namespace gensim

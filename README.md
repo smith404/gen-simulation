@@ -23,6 +23,10 @@ Then open <http://localhost:8080>. Everything runs on your own computer, and oth
 
 ---
 
+See the [Developer's Guide](DEVELOPERS_GUIDE.md) for the full reference.
+
+---
+
 ## Repository layout
 
 ```
@@ -72,6 +76,7 @@ tests/
   test_core.cpp            Tests for monogamy, extinction, edge cases and checkpoints
   test_app.cpp             Tests for the web app and its simulation engine
 README.md                  This file
+DEVELOPERS_GUIDE.md        Reference for the whole library and the web app
 ```
 
 ---
@@ -80,6 +85,7 @@ README.md                  This file
 
 ```cpp
 #include "genetics/gensim.hpp"   // single include — everything
+#include <iostream>
 
 using namespace gensim;
 
@@ -105,6 +111,7 @@ int main() {
 
 ```cpp
 #include "genetics/gensim.hpp"
+#include <iostream>
 
 using namespace gensim;
 
@@ -170,6 +177,8 @@ g++ -O3 -std=c++20 -Iinclude -o gensim.exe src/main.cpp
 
 ### Tests
 
+Run from the root of the repository:
+
 ```bash
 for t in tests/test_*.cpp; do
     n=$(basename "$t" .cpp)
@@ -181,37 +190,25 @@ done
 
 ## Architecture overview
 
-The library uses **compile-time polymorphism** throughout.  Every configurable aspect is a template parameter or a lightweight policy object — no virtual functions in the hot path.
+Every configurable part is a template parameter or a small policy object, so the compiler can inline it.
 
-```
-┌──────────────────────────────────────────────────────────────────┐
-│                         User Code                                │
-│  (configure policies, build Population, run Simulation)          │
-└──────────────┬───────────────────────────────────────────────────┘
-               │
-       ┌───────▼───────┐     ┌─────────────────┐
-       │  Simulation /  │────▶│  SimulationEvents│  (hooks)
-       │  Advanced      │     └─────────────────┘
-       │  Simulation    │────▶ DemographicSchedule
-       │                │────▶ AncestryTracker
-       └───────┬───────┘
-               │
-       ┌───────▼───────┐
-       │   Population   │     Policy objects:
-       │   <Storage,    │       • MutationPolicy
-       │    Mut, Rec,   │       • RecombinationPolicy
-       │    Fit>        │       • FitnessPolicy
-       └───────┬───────┘       • SelectionPolicy
-               │
-       ┌───────▼───────┐
-       │    Storage     │     DenseHaplotypes
-       │    Backend     │     SparseVariants
-       │                │     (or custom — satisfy concepts)
-       └───────┬───────┘
-               │
-       ┌───────▼───────┐
-       │  AlleleTable   │     Shared allele registry
-       └───────────────┘
+```mermaid
+flowchart TD
+    user["Your program<br>chooses policies, builds a population, runs it"]
+    sim["Simulation / AdvancedSimulation<br>the generation loop"]
+    pop["Population"]
+    store["Storage<br>DenseHaplotypes, SparseVariants or your own"]
+    table["AlleleTable<br>effect, dominance and origin of every allele"]
+    opts["Options of AdvancedSimulation<br>selection, mating system, demographic schedule,<br>demes and migration, hooks, ancestry, garbage collection"]
+    policies["Policies of the population<br>mutation, recombination, fitness"]
+    analysis["Analysis and output<br>statistics, LD, Fst, traits, VCF, PLINK, checkpoints"]
+
+    user --> sim --> pop --> store
+    pop --> table
+    opts -.-> sim
+    policies -.-> pop
+    store --> analysis
+    table --> analysis
 ```
 
 ### C++20 Concepts (`concepts.hpp`)
@@ -226,6 +223,7 @@ Every pluggable interface is formalised as a concept:
 | `MutationPolicyFor<S>` | Mutation callables for a given storage |
 | `RecombinationPolicyFor<S>` | Recombination callables |
 | `FitnessPolicyFor<S>` | Fitness evaluation callables |
+| `ResizableOffspringStorage` | Backends whose population size can change |
 | `SelectionPolicyConcept` | Parent selection algorithms |
 | `MatingSystemConcept` | Mating system parent-pairing (in `mating_system.hpp`) |
 | `DFEConcept` | Selection-coefficient distributions |
@@ -238,7 +236,7 @@ Every pluggable interface is formalised as a concept:
 | `SparseVariants` | Low mutation rate, few segregating sites | Per-site binary search |
 | Custom | Your scenario | Satisfy `HaplotypeStorage` (+ optionally `ElementAccessStorage`) |
 
-Both built-in backends now satisfy both `PointerAccessStorage` (Dense) and `ElementAccessStorage` (both), so generic algorithms work with either.
+Both built-in backends provide per-element access, so the generic algorithms work with either. Only `DenseHaplotypes` has contiguous memory per haplotype.
 
 ### Policy catalogue
 
@@ -252,6 +250,7 @@ Both built-in backends now satisfy both `PointerAccessStorage` (Dense) and `Elem
 | **DFE** | `FixedDFE`, `ExponentialDFE`, `GammaDFE`, `NormalDFE`, `UniformDFE`, `MixtureDFE` | `dfe.hpp` |
 | **Trait** | `AdditiveTraitModel`, `DominanceTraitModel`, `MultiTraitAdditiveModel` | `quantitative_trait.hpp` |
 | **Trait fitness** | `StabilizingTraitFitness`, `DirectionalTraitFitness`, `CorrelationalTraitFitness`, `FrequencyDependentFitness` | `quantitative_trait.hpp` |
+| **Demes** | `DemeAssignment`, `MigrationMatrix` | `migration.hpp` |
 | **Output** | `write_vcf`, `write_ms`, `write_plink`, `write_eigenstrat`, `write_genotype_matrix` | `output_formats.hpp` |
 
 ### Statistics
@@ -308,6 +307,19 @@ MultiChromGenome mcg(100, genome);  // 100 individuals
 mcg.reproduce(mother, father, offspring, Sex::Male, rng);
 ```
 
+### Demes and migration (`migration.hpp`)
+
+```cpp
+AdvancedSimulation<Pop> sim(pop, 42);
+sim.set_migration(DemeAssignment(pop.size(), 4),
+                  MigrationMatrix::island_model(4, 0.01));   // or stepping_stone(4, 0.01)
+sim.run(1000);
+
+double gst = nei_gst(pop.storage(), DemeAssignment(pop.individuals()));
+```
+
+Works with every mating system, population-size schedules, ancestry tracking and checkpoints.
+
 ### Quantitative traits (`quantitative_trait.hpp`)
 
 Map genotype → phenotype → fitness with the standard P = G + E model.
@@ -322,6 +334,7 @@ Map genotype → phenotype → fitness with the standard P = G + E model.
 | `CorrelationalTraitFitness` | Two-trait fitness with correlation |
 | `MovingOptimumSchedule` | Time-varying optimum (linear + sinusoidal) |
 | `FrequencyDependentFitness` | Rare-allele advantage/disadvantage |
+| `compute_trait_statistics()` | V_P, V_G, V_A, and heritability in the broad (H²) and narrow (h²) sense |
 
 ### Variable mutation rates (`mutation_rate_map.hpp`)
 
@@ -352,13 +365,12 @@ Export simulation data in standard formats for downstream analysis.
 
 | Decision | Rationale |
 |---|---|
-| **Compile-time polymorphism (templates)** | Zero-overhead dispatch; the compiler can inline policy calls and devirtualise storage access. |
+| **Policies as template parameters** | The compiler can inline policy calls and storage access. |
 | **C++20 concepts** | Machine-readable interface contracts, better error messages, auto-validation of custom backends/policies. |
 | **Double-buffered storage** | Parents are read-only while offspring are written. No aliasing issues, enables future lock-free parallel offspring production. `swap_buffers()` is O(1). |
 | **Poisson-scattered mutations** | When μ·L ≪ 1 we avoid touching every site. Expected work is O(μ·L·2N) per generation. |
-| **AlleleTable as external shared object** | Passed by reference, not copied. Allows multiple populations to share one table (e.g., migration models). |
+| **AlleleTable as external shared object** | Passed by reference, not copied, so several populations can share one table. |
 | **Separate Dense / Sparse backends** | Dense is cache-friendly and uses memcpy; Sparse saves memory when few sites are polymorphic. User picks at compile time. |
-| **Policy objects (not inheritance)** | Lightweight structs with `operator()`. Users compose custom policies by wrapping or inheriting; no vtable overhead. |
 | **Two simulation drivers** | `Simulation` for simplicity; `AdvancedSimulation` for full feature integration. No overhead when advanced features aren't used. |
 | **Event hooks (not inheritance)** | `std::function` callbacks attached to named phases. Users inject behaviour without subclassing. |
 
@@ -370,7 +382,7 @@ Export simulation data in standard formats for downstream analysis.
 - **Custom selection**: write any callable `(const vector<Fitness>&, RNG&) → size_t` and pass it to `AdvancedSimulation`.
 - **Compressed haplotype blocks**: implement a run-length or PBWT-based backend satisfying the concepts.
 - **Parallel offspring production**: the loop in `Simulation::step()` is embarrassingly parallel. Give each thread its own RNG and local AlleleTable batch.
-- **File I/O**: add VCF, PLINK, or tree-sequence exporters using the element-access API.
+- **Other file formats**: add exporters to `output_formats.hpp`.
 - **Non-Wright–Fisher models**: replace the selection step via events or a custom simulation loop.
 - **Epistasis**: extend `FitnessPolicy` to consider allele interactions across sites.
 - **Continuous space**: `Individual::position` is stored but not used; write a mating system that prefers nearby mates.
@@ -380,7 +392,7 @@ Export simulation data in standard formats for downstream analysis.
 
 ## Thread safety
 
-The library is single-threaded by default.  The code is annotated with `Thread-safety note` comments at every point where parallelism is possible:
+The library is single-threaded. Separate simulations, each with its own population and `AlleleTable`, can run in parallel; the web app does this with replicates. Within one simulation, these steps could be parallelised:
 
 - **Fitness evaluation**: read-only, trivially parallel.
 - **Offspring production**: per-individual, needs per-thread RNG.
