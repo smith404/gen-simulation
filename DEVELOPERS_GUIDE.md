@@ -124,6 +124,7 @@ done
 | `test_demographics` | Population-size schedules; genotypes, mutation, sexes and drift while the size changes; size that follows from fitness, mutational meltdown |
 | `test_space` | The landscape and its edges, neighbours against a search of everybody, distances between mates and from the mother, habitat choice, clumping with and without competition, isolation by distance |
 | `test_niche` | An environment per deme and per grid cell; frequency and environment against the expected course, with its overshoot; demes and places of their own |
+| `test_epigenetics` | Share and age of marks against the expectation; marks at their sites only; two kinds at once; a trait that follows a swinging optimum; marks first and mutations later when the optimum stays |
 | `test_migration` | Where parents come from, for every mating system; Fst against theory; empty demes, checkpoints |
 | `test_statistics` | Statistics against brute-force calculations and theory |
 | `test_traits` | Variance components and heritability against theory and simulated offspring; trait fitness |
@@ -479,6 +480,37 @@ Mutation policies apply new mutations to the offspring back buffer after recombi
 |--------|--------|-------------|
 | `MappedMutation` | `rate_map` (MutationRateMap) | Neutral infinite-alleles mutation with variable per-site rates. |
 | `RegionalDFEMutation` | `rate_map`, `type_map` (MutationTypeMap) | The same with a DFE and dominance per region; sites in no region mutate neutrally. Different DFEs for different genomic regions (exons, introns, regulatory). |
+
+### Epigenetic marks (`epigenetics.hpp`)
+
+`Epimutation<Base>` runs the mutation policy `Base` and then, at the sites in `sites`, adds and removes marks:
+
+| Member | Meaning |
+|---|---|
+| `base` | The mutation policy for the DNA |
+| `sites` | The sites that can be marked |
+| `rate` | Chance per generation that an unmarked copy is marked |
+| `loss` | Chance per generation that a mark is lost |
+| `lifetime` | Generations after which a mark is removed; 0 for never |
+| `effect`, `dominance` | `sel_coeff` and `dominance_h` of a mark: what the fitness and trait models use |
+| `label` | Label of the marks in the allele table, `"epimark"`; give each kind its own |
+
+```cpp
+Epimutation<DFEMutation> mut;
+mut.base = DFEMutation{1e-5, NormalDFE{0.0, 0.5}, 0.5};
+mut.sites = {0, 1, 2, 3, 4};
+mut.rate = 0.02;  mut.lifetime = 8;  mut.effect = 0.25;
+```
+
+- **A mark is an allele.** It is stored in the genotypes, inherited and recombined like a mutation; nothing in the storage changes. Its age is `gen − origin_gen` of its allele, so marks made in different generations are different alleles, and statistics count them as such. Use `pop.mutation_policy().is_mark(allele)` and `share_marked(storage)` to count marks as one kind. Ask the policy that the population holds: it is a copy of the one you gave.
+- **The allele table stays small.** With a lifetime there are `lifetime + 1` alleles, used in turn: a mark made in generation g is gone after g + lifetime. Without one there is a single allele.
+- **To begin with marks**, write `pop.mutation_policy().allele_for(table, gen)` into the genotypes.
+- **Mutations at the same sites.** A copy that carries a mutation at a site for marks is left alone.
+- **Several kinds**, for instance with opposite effects: `Epimutation<Epimutation<Base>>`, with different `sites` and `label`.
+- **Expectation.** `mark_share_expected(rate, loss, lifetime)` is the share of marked copies where nothing selects. A mark lasts `lifetime` generations, or 1/`loss`, or (1 − (1 − loss)^lifetime)/loss with both; an unmarked copy waits 1/`rate`.
+- **What to expect with selection.** With an optimum that swings (`MovingOptimumFitness`), the trait follows it far better than with mutations alone, and mean fitness is higher if the swings are wide; with narrower swings the variation that marks add can offset the gain. When the optimum moves and stays, marks respond within a few generations and mutations with the same effect replace most of them later, if the marks alone do not reach the optimum. `test_epigenetics` shows both.
+- Tree sequences record a new mark, and its removal, as mutations. After a checkpoint the marks are found again by their label.
+- Cost: one pass over the offspring for every site in `sites`.
 
 ### Performance: Poisson-scattered mutations
 
@@ -2305,6 +2337,7 @@ Small populations gain nothing: starting the threads costs more than they save.
 | `mating_system.hpp` | 7 mating policies, `ParentPair`, `MatingSystemConcept` |
 | `chromosome.hpp` | `ChromosomeSpec`, `GenomeSpec`, `ChromosomeRecombination`, `BasicChromosomeRecombination`, `ChromosomeFitness`, `ChromosomeCopies`, `MultiChromGenome` |
 | `quantitative_trait.hpp` | 3 trait models, 3 trait fitness functions, `compute_trait_statistics`, `additive_genetic_variance`, `MovingOptimumSchedule`, `FrequencyDependentFitness` |
+| `epigenetics.hpp` | `Epimutation`, `mark_share_expected` |
 | `mutation_rate_map.hpp` | `MutationRateMap`, `MutationTypeMap`, `MappedMutation`, `RegionalDFEMutation` |
 | `output_formats.hpp` | VCF, MS, PLINK, EIGENSTRAT, genotype matrix exporters |
 | `population.hpp` | `Population<Storage, Mut, Rec, Fit>` |
