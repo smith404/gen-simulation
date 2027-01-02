@@ -11,6 +11,13 @@
 //   /api/state    {id}                                   → {state}
 //   /api/ld       {id}                                   → {ld, along}
 //       linkage by distance and along the genome: Engine::ld_decay(), ld_along()
+//   /api/analysis {id}                                   → {ld, along, pca}
+//       what is worked out from the genotypes of the first replicate: the
+//       above and Engine::pca()
+//   /api/tree     {id, site, individuals}                → {tree}
+//       Engine::family_tree() of that many random individuals (2 to 50) at a
+//       site.  The first request after the simulation has moved on repeats the
+//       run to record the ancestry; further ones for other sites are quick.
 //   /api/export   {id, format, replicates, sample}       → a file, or several as .zip
 //       format: see Engine::export_genotypes(); replicates: [1, 2, …] or null for
 //       all that have not died out; sample: number of individuals, or null for all
@@ -29,6 +36,7 @@
 #include <cstdint>
 #include <list>
 #include <memory>
+#include <optional>
 #include <random>
 #include <set>
 #include <string>
@@ -52,15 +60,33 @@ public:
             const Json request = Json::parse(body);
             if (path == "/api/create") return ok(create(request));
             if (path != "/api/advance" && path != "/api/event" && path != "/api/cancel" &&
-                path != "/api/state" && path != "/api/ld" && path != "/api/export")
+                path != "/api/state" && path != "/api/ld" && path != "/api/export" &&
+                path != "/api/analysis" && path != "/api/tree")
                 return error(404, "No such address");
 
-            Engine* engine = find(request["id"].string("id"));
-            if (!engine) return error(410, "This simulation is no longer in memory. Restart it to continue.");
+            Session* session = find(request["id"].string("id"));
+            if (!session) return error(410, "This simulation is no longer in memory. Restart it to continue.");
+            Engine* engine = session->engine.get();
             Json::Object reply;
-            if (path == "/api/ld") {
+            if (path == "/api/ld" || path == "/api/analysis") {
                 reply["ld"]    = engine->ld_decay();
                 reply["along"] = engine->ld_along();
+                if (path == "/api/analysis") reply["pca"] = engine->pca();
+                return ok(std::move(reply));
+            }
+            if (path == "/api/tree") {
+                auto whole = [&](const char* key, double min, double max) {
+                    const double x = request[key].number(key);
+                    if (!(x >= min && x <= max && x == std::floor(x))) throw std::invalid_argument(std::string("Invalid ") + key);
+                    return std::size_t(x);
+                };
+                const std::size_t individuals = whole("individuals", 2, 50);
+                auto& known = session->ancestry;
+                if (!known || known->generation != engine->generation() || session->ancestry_of != individuals) {
+                    known = engine->ancestry(individuals);
+                    session->ancestry_of = individuals;
+                }
+                reply["tree"] = engine->family_tree(*known, whole("site", 0, 1e9));
                 return ok(std::move(reply));
             }
             if (path == "/api/export") return export_files(*engine, request);
@@ -90,7 +116,12 @@ public:
     }
 
 private:
-    struct Session { std::string id; std::unique_ptr<Engine> engine; };
+    struct Session {
+        std::string id;
+        std::unique_ptr<Engine> engine;
+        std::optional<Engine::Ancestry> ancestry = {};   // as last asked for, for /api/tree
+        std::size_t ancestry_of = 0;                     // individuals
+    };
 
     static Generation until(const Json& request) {
         return request["until"].is_null() ? 0 : Engine::generation_of(request["until"]);
@@ -142,11 +173,11 @@ private:
         return reply;
     }
 
-    Engine* find(const std::string& id) {           // most recently used first
+    Session* find(const std::string& id) {          // most recently used first
         for (auto it = sessions_.begin(); it != sessions_.end(); ++it)
             if (it->id == id) {
                 sessions_.splice(sessions_.begin(), sessions_, it);
-                return sessions_.front().engine.get();
+                return &sessions_.front();
             }
         return nullptr;
     }

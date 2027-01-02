@@ -75,7 +75,13 @@ fieldset > button, .group > button { margin-top: 10px; width: 100%; }
 .tile .label { color: var(--ink-2); font-size: 12px; }
 .tile .value { font-size: 22px; font-weight: 600; }
 .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr)); gap: 12px; }
+.tabs { display: flex; flex-wrap: wrap; gap: 2px 4px; margin-bottom: 12px; border-bottom: 1px solid var(--border); }
+.tabs button { border: 0; border-bottom: 3px solid transparent; border-radius: 6px 6px 0 0; background: none; padding: 7px 12px 5px; color: var(--ink-2); }
+.tabs button[aria-selected=true] { color: var(--ink); font-weight: 600; border-bottom-color: var(--s1); }
 .card { padding: 12px; margin: 0; min-width: 0; }
+.controls { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin: 4px 0 6px; font-size: 12px; color: var(--ink-2); }
+.controls input { width: 84px; padding: 3px 6px; }
+.controls button { padding: 3px 10px; }
 .card.stale .plot { opacity: .5; }
 .card header { all: unset; display: flex; align-items: baseline; gap: 8px; }
 .card h2 { font-size: 14px; margin: 0; flex: 1; }
@@ -218,7 +224,8 @@ dialog h2 { margin: 0 0 12px; font-size: 18px; }
 </aside>
 <main>
   <div class="tiles" id="tiles"></div>
-  <div class="charts" id="charts"></div>
+  <div class="tabs" id="tabs" role="tablist" aria-label="Charts"></div>
+  <div class="charts" id="charts" role="tabpanel"></div>
 </main>
 </div>
 <div id="tip" hidden></div>
@@ -292,46 +299,46 @@ const QUESTIONS = [
       events: [{ gen: 200, type: 'bottleneck', size: 10, duration: 20 }] },
   ]],
   ['Selection', [
-    { q: 'How does a beneficial mutation spread?', stop: 400, keys: ['N', 'crossovers'], open: ['events'],
+    { q: 'How does a beneficial mutation spread?', tab: 'Selection', stop: 400, keys: ['N', 'crossovers'], open: ['events'],
       watch: 'A mutation with a 10% advantage appears in generation 50. Most new mutations are lost by chance, so it is introduced again until it catches on. As it spreads it drags its neighbours along, and diversity dips.',
       settings: { N: 500, init_sites: 150, init_freq: 0.3, mu: 1e-5, crossovers: 0.5, replicates: 6 },
       events: [{ gen: 50, type: 'sweep', s: 0.1, h: 0.5, copies: 1, reintroduce: true }] },
-    { q: 'How can selection keep two variants?', stop: 600, keys: ['N'], open: ['events'],
+    { q: 'How can selection keep two variants?', tab: 'Selection', stop: 600, keys: ['N'], open: ['events'],
       watch: 'Carriers of one copy of the new mutation are fitter than carriers of none or two. Selection then holds it at an intermediate frequency, 60% here, instead of letting it take over.',
       settings: { N: 1000, sites: 200, mu: 0, replicates: 6 },
       events: [{ gen: 20, type: 'sweep', s: 0.05, h: 3, copies: 20, reintroduce: true }] },
-    { q: 'What do harmful mutations cost?', stop: 1000, keys: ['mu', 'frac_deleterious', 'mean_deleterious', 'dominance'],
+    { q: 'What do harmful mutations cost?', tab: 'Selection', stop: 1000, keys: ['mu', 'frac_deleterious', 'mean_deleterious', 'dominance'],
       watch: 'Nine in ten mutations are harmful. Selection removes them, but never all of them: see how far mean fitness stays below 1, and how few harmful variants become common.',
       settings: { N: 200, mu: 1e-4, frac_deleterious: 0.9, mean_deleterious: 0.05, dominance: 0.3, crossovers: 3 } },
-    { q: 'How does a trait follow a moving optimum?', stop: 400, keys: ['width', 'effect_sd', 'N'], open: ['events'],
+    { q: 'How does a trait follow a moving optimum?', tab: 'Selection', stop: 400, keys: ['width', 'effect_sd', 'N'], open: ['events'],
       watch: 'The trait is the sum of many small effects. In generation 50 its best value moves from 0 to 8. The mean follows by shifts in the frequencies of variants that were there already.',
       settings: { N: 500, fitness: 'trait', init_sites: 60, effect_sd: 0.5, width: 5, mu: 1e-5, crossovers: 10, replicates: 6 },
       events: [{ gen: 50, type: 'set', values: { optimum: 8 } }] },
-    { q: 'How much of a trait is passed on?', stop: 60, keys: ['env_sd', 'breeding_share', 'N'],
+    { q: 'How much of a trait is passed on?', tab: 'Selection', stop: 60, keys: ['env_sd', 'breeding_share', 'N'],
       watch: 'Only the fifth with the largest trait values breeds, as breeders of animals and plants do. Part of every value is due to the environment and not inherited: the larger that part, the lower the heritability and the slower the response.',
       settings: { N: 500, fitness: 'trait_directional', selection: 'truncation', breeding_share: 0.2, env_sd: 3, init_sites: 100, effect_sd: 0.3, mu: 1e-5, crossovers: 10, replicates: 6 } },
   ]],
   ['Populations in space', [
-    { q: 'What happens when a population splits?', stop: 1000, keys: ['N', 'migration'], open: ['events'],
+    { q: 'What happens when a population splits?', tab: 'Structure', stop: 1000, keys: ['N', 'migration'], open: ['events'],
       watch: 'In generation 200 the population splits in two that do not exchange migrants. They drift apart (Fst rises) until migration starts in generation 600.',
       settings: { N: 400, init_sites: 100, init_freq: 0.3, mu: 2e-5, migration: 0, replicates: 6 },
       events: [{ gen: 200, type: 'split', demes: 2 }, { gen: 600, type: 'set', values: { migration: 0.05 } }] },
-    { q: 'How much migration keeps populations alike?', stop: 1000, keys: ['migration', 'N'],
+    { q: 'How much migration keeps populations alike?', tab: 'Structure', stop: 1000, keys: ['migration', 'N'],
       watch: 'Four populations exchange a few migrants. What counts is their number per generation, individuals × migration rate: with more than about one, the populations stay much alike.',
       settings: { N: 400, demes: 4, migration: 0.005, init_sites: 50, mu: 2e-5, replicates: 10 } },
-    { q: 'Does it matter who the neighbours are?', stop: 1000, keys: ['migration_pattern', 'migration'],
-      watch: 'Eight populations in a row exchange migrants with their neighbours only. They come to differ more than when migrants arrive from anywhere: change “Migrants come from” to compare.',
+    { q: 'Does it matter who the neighbours are?', tab: 'Structure', stop: 1000, keys: ['migration_pattern', 'migration'],
+      watch: 'Eight populations in a row exchange migrants with their neighbours only. They come to differ more than when migrants arrive from anywhere, and the more the further apart they are: change “Migrants come from” to compare.',
       settings: { N: 800, demes: 8, migration: 0.05, migration_pattern: 'stepping', init_sites: 100, mu: 2e-5, replicates: 6 } },
   ]],
   ['Mating and the genome', [
-    { q: 'What does inbreeding do?', stop: 1000, keys: ['selfing_rate', 'N'],
+    { q: 'What does inbreeding do?', tab: 'Variation', stop: 1000, keys: ['selfing_rate', 'N'],
       watch: 'Four in five offspring have a single parent. Individuals then carry two copies of the same variant more often than by chance (Fis), and the population keeps less diversity.',
       settings: { N: 300, mating: 'selfing', selfing_rate: 0.8, init_sites: 50, mu: 2e-5 } },
-    { q: 'Why do the sex chromosomes vary less?', stop: 3000, keys: ['N', 'mu'],
+    { q: 'Why do the sex chromosomes vary less?', tab: 'Variation', stop: 3000, keys: ['N', 'mu'],
       watch: 'For every four copies of an autosome there are three X chromosomes and one Y. Fewer copies drift faster: diversity on the X settles near ¾, and on the Y near ¼, of that on the autosomes.',
       settings: { N: 200, mating: 'sexual', chromosomes: 3, sex_chromosomes: 1, sites: 1500, mu: 5e-5, replicates: 10 } },
-    { q: 'What do recombination hotspots do?', stop: 400, keys: ['hotspot_share', 'crossovers', 'N'],
-      watch: 'Nine in ten crossovers fall into three hotspots. Between them variants are inherited together, in blocks; across a hotspot the association breaks down. See “Linkage along the genome”.',
+    { q: 'What do recombination hotspots do?', tab: 'Linkage', stop: 400, keys: ['hotspot_share', 'crossovers', 'N'],
+      watch: 'Nine in ten crossovers fall into three hotspots. Between them variants are inherited together, in blocks; across a hotspot the association breaks down.',
       settings: { N: 300, sites: 1200, init_sites: 400, mu: 1e-5, crossovers: 3, hotspots: 3, hotspot_share: 0.9, replicates: 3 } },
   ]],
 ];
@@ -432,7 +439,7 @@ async function replaceSimulation() {
   try {
     const settings = readForm();
     const r = await call('create', () => ({ settings, events: plan, replaces: sim ? sim.id : null, until: stopAt() }));
-    sim = { id: r.id, initial: settings, samples: [], lines: new Map(), every: 1, ld: [], along: [] };
+    sim = { id: r.id, initial: settings, samples: [], lines: new Map(), every: 1, ld: [], along: [], pca: null, tree: null };
     addSamples([r.sample]);
     setState(r.state);
     fetchLD();
@@ -518,9 +525,22 @@ function pause() {
 async function fetchLD() {
   const s = sim;
   try {
-    const r = await call('ld', () => ({ id: s.id }));
-    if (s === sim) { s.ld = r.ld; s.along = r.along; render(); }
+    const r = await call('analysis', () => ({ id: s.id }));
+    if (s === sim) { s.ld = r.ld; s.along = r.along; s.pca = r.pca; render(); }
   } catch (e) { /* the next request reports any problem */ }
+}
+async function fetchTree() {
+  const s = sim, button = $('tree-draw');
+  clearErrors();
+  pause();
+  button.disabled = true;
+  button.textContent = 'Drawing…';
+  try {
+    const r = await call('tree', () => ({ id: s.id, site: Number($('tree-site').value), individuals: Number($('tree-n').value) }));
+    if (s === sim) s.tree = r.tree;
+  } catch (e) { fail(e); }
+  button.textContent = 'Draw';
+  render();
 }
 /// Carry out an event now, or plan it for generation `gen`.
 async function sendEvent(event, gen = null) {
@@ -602,8 +622,9 @@ class Card {
     Object.assign(this, spec);
     this.node = document.createElement('figure');
     this.node.className = 'card';
-    this.node.innerHTML = '<header><h2></h2><button class="plain">Table</button></header><p></p><div class="keys"></div><div class="plot"></div><div class="table" hidden></div>';
-    [this.title_, this.text_, this.keys_, this.plot_, this.table_] = ['h2', 'p', '.keys', '.plot', '.table'].map(q => this.node.querySelector(q));
+    this.node.innerHTML = '<header><h2></h2><button class="plain">Table</button></header><p></p><div class="controls" hidden></div><div class="keys"></div><div class="plot"></div><div class="table" hidden></div>';
+    [this.title_, this.text_, this.controls_, this.keys_, this.plot_, this.table_] = ['h2', 'p', '.controls', '.keys', '.plot', '.table'].map(q => this.node.querySelector(q));
+    if (this.controls) { this.controls_.hidden = false; this.controls(this.controls_); }
     this.title_.textContent = this.title;
     this.text_.textContent = this.text;
     this.button = this.node.querySelector('button');
@@ -638,7 +659,7 @@ class Card {
     $('charts').append(this.node);
   }
   update() {
-    this.node.hidden = !this.shown();
+    this.node.hidden = !(this.shown() && this.tab === tab);
     if (this.node.hidden) return;
     if (this.tabular) return this.fillTable();
     this.width = this.plot_.clientWidth;
@@ -648,7 +669,8 @@ class Card {
     const r = this.draw(this) || {};
     this.keys_.replaceChildren(...(r.keys || []).map(key));
     const theory = (r.keys || []).some(k => k[1] === 'expected');
-    this.text_.textContent = this.text + (theory && this.expectation ? ' Expected: ' + this.expectation : '');
+    this.text_.textContent = this.text + (r.note ? ' ' + r.note : '') + (theory && this.expectation ? ' Expected: ' + this.expectation : '');
+    this.node.classList.toggle('stale', !!r.stale);
     this.svg.setAttribute('aria-label', this.title + '. ' + (r.summary || ''));
     this.stops = r.stops;
     this.onHover = r.hover;
@@ -722,6 +744,7 @@ function key([label, kind, color]) {
   const s = document.createElement('span'), svg = add(s, 'svg', { width: 18, height: 10 });
   svg.style.width = '18px';
   if (kind === 'bar') add(svg, 'rect', { x: 4, y: 0, width: 10, height: 10, rx: 2, fill: color });
+  else if (kind === 'dot' || kind === 'ring') add(svg, 'circle', { cx: 9, cy: 5, r: 4, fill: kind === 'dot' ? color : 'var(--surface)', stroke: color, 'stroke-width': 1.5 });
   else add(svg, 'line', { x1: 1, x2: 17, y1: 5, y2: 5, stroke: color, ...STYLE[kind] });
   s.append(label);
   return s;
@@ -737,8 +760,8 @@ function eventRows(x, px) {
 }
 
 /// A statistic over time: every replicate thin, their mean bold, theory dashed.
-function timeCard({ reference = 'Expected', title, text, expectation, field, expected, constant, floor, ceiling, shown = () => true, single = false }) {
-  const expect = s => expected && s[expected] !== undefined ? s[expected] : constant ? sim.state.theory[constant] : undefined;
+function timeCard({ reference = 'Expected', title, text, expectation, field, expected, constant, baseline, floor, ceiling, shown = () => true, single = false }) {
+  const expect = s => expected && s[expected] !== undefined ? s[expected] : constant ? sim.state.theory[constant] : baseline;
   const values = s => single ? [s[field]] : s[field] || [];
   return new Card({
     title, text, expectation, shown,
@@ -884,6 +907,7 @@ const cards = [
           const g = generation(p);
           $('ev-gen').value = g > now ? g : '';
           showPlanning();
+          $('g-events').open = true;
           $('ev-gen').focus();
         },
       };
@@ -933,12 +957,15 @@ const cards = [
     series: [{ field: 'pi_auto', label: 'Autosomes', color: 'var(--s1)' },
              { field: 'pi_x', label: 'X', color: 'var(--s2)', expected: s => s.pi_auto && 0.75 * stats(s.pi_auto).mean },
              { field: 'pi_y', label: 'Y', color: 'var(--s3)', expected: s => s.pi_auto && 0.25 * stats(s.pi_auto).mean }] }),
+  timeCard({ title: 'Variable sites', text: 'Sites at which the individuals differ.', field: 'seg', floor: 0 }),
+  timeCard({ title: 'Tajima’s D', text: 'Compares the diversity with the number of variable sites. Negative: many rare variants, as after growth or a sweep. Positive: few, as after a bottleneck or with subpopulations.',
+    reference: 'Constant size, no selection', field: 'tajd', baseline: 0, shown: () => sim.samples.some(s => s.tajd?.some(v => v !== null)) }),
   timeCard({ title: 'Trait mean', text: 'Mean trait value in each replicate.', reference: 'Best value', field: 'trait_mean', expected: 'optimum', shown: () => onTrait() }),
   timeCard({ title: 'Genetic variance of the trait', text: 'Variance among individuals of the inherited part of their trait values.', field: 'trait_var', floor: 0, shown: () => onTrait() }),
   timeCard({ title: 'Heritability', text: 'Share of the variance of the trait that is inherited, the rest being due to the environment.', field: 'h2', floor: 0, ceiling: 1,
     shown: () => sim.samples.some(s => s.h2) }),
   timeCard({ title: 'Mean fitness', text: 'Compared with an individual without mutations or, for a trait, at the best value.', field: 'w',
-    shown: () => sim.state.settings.fitness !== 'trait_directional' }),
+    shown: () => sim.state.settings.fitness !== 'trait_directional' && sim.samples.some(s => s.w.some(v => v !== null && v !== 1)) }),
   timeCard({ title: 'Differentiation (Fst)', text: 'Between subpopulations.', expectation: 'long-term value for neutral mutations.', field: 'fst', constant: 'fst', shown: () => sim.samples.some(s => s.fst) }),
   timeCard({ title: 'Inbreeding (Fis)', text: 'Shortage of heterozygotes compared with random mating.', field: 'fis', constant: 'fis' }),
   new Card({
@@ -1016,7 +1043,162 @@ const cards = [
     },
     table: () => ({ head: ['Site', 'Mean r² across it', 'Pairs'], rows: sim.along }),
   }),
+  new Card({
+    title: 'Fst between pairs', text: 'Differentiation between every two subpopulations, mean of the replicates. Darker: more different.',
+    shown: () => (sim.state.fst_pairs?.length ?? 0) >= 3,
+    draw(c) {
+      const F = sim.state.fst_pairs, D = F.length, hi = Math.max(...F.flat(), 1e-9);
+      const size = Math.min((c.width - M.l - M.r) / D, (H - M.t - M.b) / D), left = (c.width - size * D) / 2;
+      const cell = (i, j) => ({ x: left + j * size, y: M.t + i * size });
+      for (let i = 0; i < D; ++i) {
+        add(c.svg, 'text', { x: left - 8, y: M.t + (i + 0.5) * size + 4, 'text-anchor': 'end' }, i + 1);
+        add(c.svg, 'text', { x: left + (i + 0.5) * size, y: M.t + D * size + 15, 'text-anchor': 'middle' }, i + 1);
+        for (let j = 0; j < D; ++j)
+          if (i !== j) add(c.svg, 'rect', { ...cell(i, j), width: size - 2, height: size - 2, rx: 3, fill: 'var(--s1)', 'fill-opacity': (0.08 + 0.92 * Math.max(0, F[i][j]) / hi).toFixed(3) });
+      }
+      add(c.svg, 'text', { x: c.width / 2, y: H - 4, 'text-anchor': 'middle' }, 'Subpopulation');
+      const stops = F.map((_, j) => left + (j + 0.5) * size);
+      return {
+        stops, keys: [['0', 'bar', 'color-mix(in srgb, var(--s1) 8%, var(--surface))'], [fmt(hi), 'bar', 'var(--s1)']],
+        summary: `Largest: ${fmt(hi)}.`,
+        hover(p, layer) {
+          const j = Math.floor((p.x - left) / size), i = Math.max(0, Math.min(D - 1, Math.floor((p.y - M.t) / size)));
+          if (j < 0 || j >= D || i === j) return null;
+          add(layer, 'rect', { ...cell(i, j), width: size - 2, height: size - 2, rx: 3, fill: 'none', stroke: 'var(--ink)', 'stroke-width': 2 });
+          const rows = [`Subpopulations ${i + 1} and ${j + 1}`, [fmt(F[i][j]), 'Fst']];
+          rows.x = left + (j + 1) * size;
+          return rows;
+        },
+      };
+    },
+    table: () => ({ head: ['Subpopulation', ...sim.state.fst_pairs.map((_, j) => String(j + 1))], rows: sim.state.fst_pairs.map((row, i) => [String(i + 1), ...row]) }),
+  }),
+  new Card({
+    title: 'Principal components', text: 'Individuals of the first replicate placed by their genotypes, along the two directions in which they differ most. Those that share ancestry lie together.',
+    shown: () => (sim.pca?.points.length ?? 0) > 0 && (structured() > 0 || ['selfing', 'clonal'].includes(sim.state.settings.mating)),
+    draw(c) {
+      const P = sim.pca.points, [e1, e2] = sim.pca.explained, demes = Math.max(...P.map(p => p[2] || 1));
+      const range = k => { const v = P.map(p => p[k]), lo = Math.min(...v), hi = Math.max(...v), pad = (hi - lo) * 0.08 || 1; return [lo - pad, hi + pad]; };
+      const [x0, x1] = range(0), [y0, y1] = range(1);
+      const { x, y } = c.axes(x0, x1, y0, y1, `First direction: ${(100 * e1).toFixed(1)}% of the variation`);
+      for (const p of P) add(c.svg, 'circle', { cx: x(p[0]), cy: y(p[1]), r: 3.5, fill: demeColor(p[2], demes), 'fill-opacity': 0.75 });
+      return {
+        keys: demes > 1 ? Array.from({ length: demes }, (_, d) => ['Subpopulation ' + (d + 1), 'dot', demeColor(d + 1, demes)]) : [],
+        note: `Up: the second direction, ${(100 * e2).toFixed(1)}%.`, summary: `${P.length} individuals.`, stops: P.map(p => x(p[0])).sort((a, b) => a - b),
+        hover(q, layer) {
+          let best = null, d = 20 * 20;
+          for (const p of P) { const e = (x(p[0]) - q.x) ** 2 + (y(p[1]) - q.y) ** 2; if (e < d) { d = e; best = p; } }
+          if (!best) return null;
+          add(layer, 'circle', { cx: x(best[0]), cy: y(best[1]), r: 6, fill: 'none', stroke: 'var(--ink)', 'stroke-width': 2 });
+          const rows = [best[2] ? 'Individual of subpopulation ' + best[2] : 'Individual', [fmt(best[0]), 'first direction'], [fmt(best[1]), 'second direction']];
+          rows.x = x(best[0]);
+          return rows;
+        },
+      };
+    },
+    table: () => ({ head: ['First direction', 'Second direction', 'Subpopulation'], rows: sim.pca.points }),
+  }),
+  new Card({
+    title: 'Family tree', text: 'How some gene copies of the first replicate are related at one site: where two lines meet, they have an ancestor in common.', shown: () => true,
+    controls(box) {
+      box.innerHTML = '<label>Site <input type="number" id="tree-site" min="0" step="1"></label><label>Individuals <input type="number" id="tree-n" min="2" max="50" step="1" value="12"></label><button id="tree-draw">Draw</button><span id="tree-note"></span>';
+      box.querySelector('button').onclick = fetchTree;
+    },
+    draw(c) {
+      const T = sim.tree, site = $('tree-site');
+      site.max = sim.state.settings.sites - 1;
+      if (site.value === '' || Number(site.value) > Number(site.max)) site.value = sim.state.sweep?.site ?? Math.floor(sim.state.settings.sites / 2);
+      $('tree-note').textContent = sim.gen === 0 ? 'Run the simulation first.' : T ? '' : 'To draw it, gensim repeats the run: it takes as long as the run did.';
+      $('tree-draw').disabled = sim.gen === 0;
+      if (!T) { add(c.svg, 'text', { x: c.width / 2, y: H / 2, 'text-anchor': 'middle' }, 'No tree drawn yet'); return {}; }
+      // nodes: [parent, age, haplotype, subpopulation, mutated]; the gene copies come first
+      const N = T.nodes, kids = N.map(() => []), at = new Array(N.length), demes = sim.state.settings.demes;
+      N.forEach((n, k) => { if (n[0] !== null) kids[n[0]].push(k); });
+      let leaves = 0;
+      const place = k => at[k] = kids[k].length ? kids[k].map(place).reduce((a, b) => a + b, 0) / kids[k].length : leaves++;
+      N.forEach((n, k) => { if (n[0] === null) place(k); });
+      const oldest = Math.max(...N.map(n => n[1]), 1);
+      const { x, y } = c.axes(-0.5, leaves - 0.5, 0, oldest * 1.06, 'Gene copies of ' + leaves / 2 + ' individuals', () => '');
+      let lines = '';
+      N.forEach((n, k) => {
+        if (n[0] !== null) lines += `M${x(at[k]).toFixed(1)} ${y(n[1]).toFixed(1)}V${y(N[n[0]][1]).toFixed(1)}`;
+        if (kids[k].length > 1) lines += `M${x(Math.min(...kids[k].map(j => at[j]))).toFixed(1)} ${y(n[1]).toFixed(1)}H${x(Math.max(...kids[k].map(j => at[j]))).toFixed(1)}`;
+      });
+      add(c.svg, 'path', { d: lines, fill: 'none', stroke: 'var(--ink-2)', 'stroke-width': 1.2, 'stroke-linejoin': 'round' });
+      N.forEach((n, k) => {
+        if (n.length < 5) return;
+        const color = demeColor(n[3], demes);
+        add(c.svg, 'circle', { cx: x(at[k]), cy: y(0), r: 4, fill: n[4] ? color : 'var(--surface)', stroke: color, 'stroke-width': 1.5 });
+      });
+      const keys = N.some(n => n[4]) ? [['With a mutation at the site', 'dot', 'var(--ink-2)'], ['Without', 'ring', 'var(--ink-2)']] : [];
+      if (demes > 1) for (let d = 1; d <= demes; ++d) keys.push(['Subpopulation ' + d, 'dot', demeColor(d, demes)]);
+      const roots = N.filter(n => n[0] === null).length, px = N.map((_, k) => x(at[k]));
+      return {
+        keys, stale: T.generation !== sim.gen, stops: [...new Set(px)].sort((a, b) => a - b),
+        note: `Site ${T.site} in generation ${T.generation}; up: generations ago.` + (roots > 1 ? ` ${roots} lines go back to the start of the run without meeting.` : ''),
+        summary: `${leaves} gene copies; the oldest ancestor shown lived ${fmt(oldest)} generations ago.`,
+        hover(q, layer) {
+          let best = -1, d = 30 * 30;
+          N.forEach((n, k) => { const e = (px[k] - q.x) ** 2 + (y(n[1]) - q.y) ** 2; if (e < d) { d = e; best = k; } });
+          if (best < 0) return null;
+          const n = N[best], count = k => kids[k].length ? kids[k].map(count).reduce((a, b) => a + b, 0) : 1;
+          add(layer, 'circle', { cx: px[best], cy: y(n[1]), r: 6, fill: 'none', stroke: 'var(--ink)', 'stroke-width': 2 });
+          const rows = n.length === 5
+            ? ['Gene copy ' + (n[2] % 2 + 1) + ' of individual ' + Math.floor(n[2] / 2), ...(n[3] ? [[String(n[3]), 'subpopulation']] : []), [n[4] ? 'yes' : 'no', 'mutation at the site']]
+            : ['Common ancestor', [fmt(n[1]), 'generations ago'], [String(count(best)), 'of the gene copies descend from it']];
+          rows.x = px[best];
+          return rows;
+        },
+      };
+    },
+    table: () => ({ head: ['Node', 'Parent', 'Generations ago', 'Individual', 'Subpopulation', 'Mutation at the site'],
+      rows: (sim.tree?.nodes || []).map((n, k) => [String(k), n[0] === null ? '' : String(n[0]), n[1], n.length === 5 ? String(Math.floor(n[2] / 2)) : '', n[3] ? String(n[3]) : '', n.length === 5 ? (n[4] ? 'yes' : 'no') : '']) }),
+  }),
 ];
+
+// ── Tabs ────────────────────────────────────────────────────────────────────
+// Charts by what they are about.  A tab is there while one of its charts has
+// something to show.
+const TABS = [
+  ['Population', ['Population history', 'Allele frequencies', 'Genetic diversity (π)']],
+  ['Variation', ['Variable sites', 'Tajima’s D', 'Frequency spectrum', 'Inbreeding (Fis)', 'Diversity by chromosome']],
+  ['Selection', ['Introduced mutation', 'Mean fitness', 'Trait mean', 'Genetic variance of the trait', 'Heritability']],
+  ['Structure', ['Differentiation (Fst)', 'Fst between pairs', 'Principal components']],
+  ['Linkage', ['Linkage disequilibrium', 'Linkage along the genome']],
+  ['Family tree', ['Family tree']],
+];
+let tab = TABS[0][0], wanted = tab;      // the one shown, and the one asked for: it may not be there yet
+for (const [name, titles] of TABS) {
+  const b = document.createElement('button');
+  Object.assign(b, { textContent: name, onclick: () => showTab(name) });
+  b.setAttribute('role', 'tab');
+  $('tabs').append(b);
+  for (const title of titles) { const c = cards.find(c => c.title === title); c.tab = name; $('charts').append(c.node); }
+}
+$('tabs').onkeydown = e => {
+  const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key], open = [...$('tabs').children].filter(b => !b.hidden);
+  if (!d) return;
+  const next = open[(open.indexOf(document.activeElement) + d + open.length) % open.length];
+  next.focus();
+  next.click();
+};
+function showTab(name) {
+  wanted = name;
+  if (sim?.state) draw();
+}
+function showTabs() {
+  const open = TABS.filter(([name]) => cards.some(c => c.tab === name && c.shown())).map(t => t[0]);
+  tab = open.includes(wanted) ? wanted : open.includes(tab) ? tab : open[0];
+  for (const b of $('tabs').children) {
+    b.hidden = !open.includes(b.textContent);
+    b.setAttribute('aria-selected', b.textContent === tab);
+    b.tabIndex = b.textContent === tab ? 0 : -1;
+  }
+}
+/// One colour for each subpopulation.
+function demeColor(d, demes) {
+  return !d || demes <= 1 ? 'var(--s1)' : d <= 3 && demes <= 3 ? `var(--s${d})` : `hsl(${Math.round(210 + (d - 1) * 360 / demes) % 360} 62% 50%)`;
+}
 
 // ── Page ────────────────────────────────────────────────────────────────────
 let scheduled = false;
@@ -1046,6 +1228,7 @@ function draw() {
   const demes = S.history[S.history.length - 1][2];
   if (demes > 1) tiles.splice(2, 0, tile('Subpopulations', String(demes)));
   $('tiles').replaceChildren(...tiles);
+  showTabs();
   for (const c of cards) c.update();
 
   $('planned').replaceChildren(...S.pending.map((e, index) => {
@@ -1081,6 +1264,7 @@ function ask(q) {
   $('focus').hidden = !q;
   for (const g of GROUPS) g.open = !q || (q.open || []).includes(g.id.slice(2));
   for (const b of $('themes').querySelectorAll('button')) b.toggleAttribute('aria-current', b.textContent === q?.q);
+  wanted = q?.tab || TABS[0][0];
   if (!q) return;
   $('q-title').textContent = q.q;
   $('q-watch').textContent = q.watch;
@@ -1161,8 +1345,8 @@ $('save-settings').onclick = () => {
 };
 // ── Export ──────────────────────────────────────────────────────────────────
 function resultsTable() {
-  const rows = ['generation,replicate,individuals,pi,segregating_sites,mean_fitness,fis,fst,tracked_frequency,trait_mean,trait_variance,heritability,pi_autosomes,pi_x,pi_y'];
-  for (const s of sim.samples) s.pi.forEach((_, r) => rows.push([s.g, r + 1, s.n, ...['pi', 'seg', 'w', 'fis', 'fst', 'track', 'trait_mean', 'trait_var', 'h2', 'pi_auto', 'pi_x', 'pi_y'].map(f => s[f]?.[r] ?? '')].join(',')));
+  const rows = ['generation,replicate,individuals,pi,segregating_sites,mean_fitness,fis,fst,tracked_frequency,trait_mean,trait_variance,tajimas_d,heritability,pi_autosomes,pi_x,pi_y'];
+  for (const s of sim.samples) s.pi.forEach((_, r) => rows.push([s.g, r + 1, s.n, ...['pi', 'seg', 'w', 'fis', 'fst', 'track', 'trait_mean', 'trait_var', 'tajd', 'h2', 'pi_auto', 'pi_x', 'pi_y'].map(f => s[f]?.[r] ?? '')].join(',')));
   return rows.join('\n') + '\n';
 }
 /// A chart as an SVG file: title and legend included, always in light colours.
@@ -1244,6 +1428,7 @@ $('x-save').onclick = async () => {
       save('gensim-results.csv', 'text/csv', resultsTable());
     } else if (what === 'charts') {
       const card = cards.find(c => c.title === $('x-chart').value), table = card.tabular;
+      showTab(card.tab);                             // only charts that are shown have a size
       if (table) card.button.click();
       const svg = chartImage(card), name = 'gensim-' + card.title.toLowerCase().replace(/[^a-z]+/g, '-').replace(/-$/, '');
       if (table) card.button.click();
