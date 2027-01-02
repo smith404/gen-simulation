@@ -113,6 +113,13 @@ dialog h2 { margin: 0 0 12px; font-size: 18px; }
 .themes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 4px 24px; }
 .themes h3 { font-size: 12px; font-weight: 600; color: var(--ink-2); margin: 10px 0 6px; text-transform: uppercase; letter-spacing: .04em; }
 .themes button { display: block; width: 100%; text-align: left; margin-bottom: 6px; padding: 7px 10px; }
+#runs-panel { width: min(760px, calc(100vw - 24px)); }
+#runs-panel > form > p { color: var(--ink-2); margin: -6px 0 14px; }
+#runs-list { list-style: none; margin: 0; padding: 0; max-height: 55vh; overflow-y: auto; }
+#runs-list li { display: flex; gap: 8px; align-items: center; padding: 8px 0; border-top: 1px solid var(--grid); }
+#runs-list li > div { flex: 1; min-width: 0; }
+#runs-list small { display: block; color: var(--ink-2); }
+#runs-list li[aria-current] b::after { content: ' (shown)'; font-weight: 400; color: var(--ink-2); }
 .themes button[aria-current] { border-color: var(--s1); box-shadow: inset 3px 0 0 var(--s1); }
 </style>
 </head>
@@ -132,6 +139,7 @@ dialog h2 { margin: 0 0 12px; font-size: 18px; }
   <label>Stop at <input type="number" id="stop" min="1" max="1000000" value="2000"></label>
   <span class="spacer"></span>
   <button id="ask">Questions</button>
+  <button id="past">Runs</button>
   <button id="export">Export</button>
   <button id="save-settings">Save settings</button>
   <button id="load-settings">Load settings</button>
@@ -236,6 +244,16 @@ dialog h2 { margin: 0 0 12px; font-size: 18px; }
     <p>Each question sets up a simulation and shows the few settings that matter for it.</p>
     <div class="themes" id="themes"></div>
     <div class="actions"><button value="own" id="own">Set up everything myself</button><button value="close">Close</button></div>
+  </form>
+</dialog>
+
+<dialog id="runs-panel" aria-labelledby="runs-title">
+  <form method="dialog">
+    <h2 id="runs-title">Runs</h2>
+    <p>A simulation goes on when this page is closed, up to the generation under “Stop at”. Open one to see how far it is, or to continue it.</p>
+    <ul id="runs-list"></ul>
+    <p id="runs-none" hidden>There is none yet. A run is kept from its first generation on.</p>
+    <div class="actions"><button value="close">Close</button></div>
   </form>
 </dialog>
 
@@ -344,7 +362,7 @@ const QUESTIONS = [
 ];
 
 // ── State ───────────────────────────────────────────────────────────────────
-let sim = null;          // {id, initial, samples, lines, state, ld, gen}
+let sim = null;          // {id, initial, samples, lines, state, ld, gen, last: generation of the last sample received, analysis: its version}
 let plan = [];           // events with their generations: from a question or settings file, or planned here
 let question = null;     // the one of QUESTIONS that was asked, if any
 let running = 0;         // id of the active loop, 0 when paused
@@ -438,13 +456,17 @@ async function replaceSimulation() {
   pause();
   try {
     const settings = readForm();
-    const r = await call('create', () => ({ settings, events: plan, replaces: sim ? sim.id : null, until: stopAt() }));
-    sim = { id: r.id, initial: settings, samples: [], lines: new Map(), every: 1, ld: [], along: [], pca: null, tree: null };
+    const r = await call('create', () => ({ settings, events: plan, replaces: sim ? sim.id : null, until: stopAt(), title: question ? question.q : 'Own settings' }));
+    sim = newSim(r.id, settings);
     addSamples([r.sample]);
     setState(r.state);
     fetchLD();
     if (keep) run();
   } catch (e) { fail(e); }
+}
+
+function newSim(id, initial) {
+  return { id, initial, samples: [], lines: new Map(), every: 1, ld: [], along: [], pca: null, tree: null, last: -1, analysis: 0 };
 }
 
 function setState(state) {
@@ -457,9 +479,10 @@ function setState(state) {
 function addSamples(samples) {
   for (const s of samples) {
     sim.samples.push(s);
-    for (const a of s.alleles) {
+    sim.last = Math.max(sim.last, s.g);
+    for (const a of s.alleles) {                     // a.g: if not of this sample’s generation
       if (!sim.lines.has(a.k)) sim.lines.set(a.k, { site: a.site, s: a.s, points: [] });
-      sim.lines.get(a.k).points.push([s.g, a.f]);
+      sim.lines.get(a.k).points.push([a.g ?? s.g, a.f]);
     }
     delete s.alleles;
   }
@@ -480,13 +503,22 @@ function addSamples(samples) {
 async function advance(generations, budget, every) {
   const s = sim;
   const r = await call('advance', () => ({ id: s.id, generations, every: every || s.every, budget_ms: budget, until: stopAt() }));
+  show(s, r);
+}
+
+/// Take over what the server says about a run: the reply to run, pause, poll, open or advance.
+let repeating = false;
+function show(s, r) {
   if (s !== sim) return;
-  addSamples(r.samples);
+  if (r.samples) addSamples(r.samples.filter(x => x.g > s.last));
+  if (r.analysis) Object.assign(s, { ld: r.analysis.ld, along: r.analysis.along, pca: r.analysis.pca });
+  if ('analysis' in r) s.analysis = r.analysis_version;
   setState(r.state);
-  if (r.state.extinct.every(x => x)) {
-    pause();
-    message('The population died out: no individual could reproduce.');
-  }
+  if (r.replaying) message(`This run was no longer in memory: repeating it up to generation ${r.generation.toLocaleString('en')}…`);
+  else if (repeating) message('');
+  repeating = r.replaying;
+  if (r.error) throw new Error(r.error);
+  if (r.state.extinct.every(x => x)) message('The population died out: no individual could reproduce.');
 }
 
 function stopAt() { return Math.max(1, Math.floor(Number($('stop').value)) || 1); }
@@ -496,31 +528,96 @@ async function run() {
   if (!sim || running) return;
   if (sim.gen >= stopAt()) { message('The simulation has reached the generation set under “Stop at”. Increase it to continue.'); return; }
   message('');
-  if (sim.gen === 0 && Number($('speed').value) === 0)   // no need to sample what will be dropped
-    while (stopAt() / sim.every > 600 && sim.every < 8) sim.every *= 2;
-  const me = running = ++runs;
+  watch(true);
+}
+/// The simulation advances in gensim, also when nobody watches.  Here: start it
+/// if asked to, and show how far it is until it stops.
+let sent = '';
+async function watch(start) {
+  const me = running = ++runs, s = sim;
+  const asked = () => JSON.stringify({ id: s.id, until: stopAt(), speed: Number($('speed').value) });
   $('run').textContent = 'Pause';
-  let nextLD = 0;                                  // at most a tenth of the time goes into LD
+  sent = start ? '' : asked();
   try {
     while (running === me) {
-      const start = performance.now(), speed = Number($('speed').value), left = stopAt() - sim.gen;
-      if (left <= 0) break;
-      const perTick = speed === 0 ? 1e5 : Math.max(1, speed / 10);
-      await advance(Math.min(left, perTick), 80);
-      if (running === me && performance.now() > nextLD) {
-        const t = performance.now();
-        await fetchLD();
-        nextLD = performance.now() + Math.max(1000, 10 * (performance.now() - t));
+      if (asked() !== sent) {                        // at first, and when the speed or “Stop at” changes
+        const want = sent = asked();
+        show(s, await call('run', () => JSON.parse(want)));
+        if (running !== me) return;
       }
-      const wait = (speed === 0 ? 0 : perTick / speed * 1000) - (performance.now() - start);
-      await new Promise(done => setTimeout(done, Math.max(wait, 5)));
+      const r = await call('poll', () => ({ id: s.id, after: s.last, analysis: s.analysis }));
+      if (running !== me) return;
+      show(s, r);
+      if (!r.running) break;
+      await new Promise(done => setTimeout(done, 100));
     }
   } catch (e) { if (running === me) fail(e); }
-  if (running === me) { pause(); fetchLD(); }
+  if (running === me) { running = 0; $('run').textContent = 'Run'; }
 }
 function pause() {
+  if (!running) return;
   running = 0;
   $('run').textContent = 'Run';
+  const s = sim;                                     // gensim stops it, and says how far it came
+  call('pause', () => ({ id: s.id }))
+    .then(() => call('poll', () => ({ id: s.id, after: s.last, analysis: s.analysis })))
+    .then(r => { show(s, r); if (s === sim) return fetchLD(); })
+    .catch(() => { /* the next request reports any problem */ });
+}
+
+// ── Runs ────────────────────────────────────────────────────────────────────
+const when = t => new Date(t * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+async function listRuns() {
+  let list;
+  try { list = (await call('runs', () => ({}))).runs; } catch (e) { return fail(e); }
+  $('runs-none').hidden = list.length > 0;
+  countRuns(list);
+  $('runs-list').replaceChildren(...list.map(r => {
+    const li = document.createElement('li'), text = document.createElement('div'), title = document.createElement('b'), about = document.createElement('small');
+    const button = (label, act) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = label; b.onclick = act; b.setAttribute('aria-label', `${label} “${r.title}” of ${when(r.created)}`); return b; };
+    title.textContent = r.title || 'Run';
+    about.textContent = `${when(r.created)} · ${r.settings.N.toLocaleString('en')} individuals, ${r.settings.replicates} replicate${r.settings.replicates > 1 ? 's' : ''} · ` +
+      (r.running ? `running: generation ${r.generation.toLocaleString('en')} of ${r.target.toLocaleString('en')}` : `generation ${r.generation.toLocaleString('en')}`);
+    text.append(title, about);
+    li.toggleAttribute('aria-current', r.id === sim?.id);
+    li.append(text, button('Open', () => { $('runs-panel').close(); openRun(r.id); }),
+      button('Delete', async () => {
+        if (r.id === sim?.id) return message('This run is shown. Restart or open another one first.', true), $('runs-panel').close();
+        try { await call('delete', () => ({ id: r.id })); } catch (e) { /* gone already */ }
+        listRuns();
+      }));
+    return li;
+  }));
+}
+function countRuns(list) {
+  const going = list.filter(r => r.running && r.id !== sim?.id).length;
+  $('past').textContent = going ? `Runs (${going} running)` : 'Runs';
+}
+/// Show a run that gensim has kept, and watch it if it is still advancing.
+async function openRun(id) {
+  clearErrors();
+  await creating;
+  if (id === sim?.id) return;
+  const old = sim, was = running;
+  running = 0;                                       // the one shown goes on, unwatched
+  $('run').textContent = 'Run';
+  try {
+    const r = await call('open', () => ({ id }));
+    if (old && old.gen === 0) call('delete', () => ({ id: old.id })).catch(() => {});
+    ask(null, true);
+    plan = r.state.pending.map(e => ({ ...e }));
+    sim = newSim(id, r.initial);
+    writeForm({ ...DEFAULTS, ...r.state.settings });
+    $('stop').value = Math.max(r.target, r.generation, 1);
+    if ([...$('speed').options].some(o => Number(o.value) === r.speed)) $('speed').value = r.speed;
+    show(sim, r);
+    if (r.running) watch(false);
+    else if (r.live) fetchLD();
+    call('runs', () => ({})).then(x => countRuns(x.runs)).catch(() => {});
+  } catch (e) {
+    fail(e);
+    if (was && old === sim) watch(false);
+  }
 }
 async function fetchLD() {
   const s = sim;
@@ -1258,13 +1355,13 @@ function load(settings, events, stop) {
 // The settings of a question move into “Your question”, and back to their
 // places (marked by a comment) when another is asked.
 const GROUPS = [...document.querySelectorAll('aside .group')], marks = new Map();
-function ask(q) {
+function ask(q, keep) {                             // keep: the simulation shown stays
   question = q;
   for (const [el, mark] of marks) mark.after(el);
   $('focus').hidden = !q;
   for (const g of GROUPS) g.open = !q || (q.open || []).includes(g.id.slice(2));
   for (const b of $('themes').querySelectorAll('button')) b.toggleAttribute('aria-current', b.textContent === q?.q);
-  wanted = q?.tab || TABS[0][0];
+  if (!keep) wanted = q?.tab || TABS[0][0];
   if (!q) return;
   $('q-title').textContent = q.q;
   $('q-watch').textContent = q.watch;
@@ -1288,6 +1385,7 @@ for (const [theme, list] of QUESTIONS) {
   $('themes').append(box);
 }
 $('ask').onclick = () => $('guide').showModal();
+$('past').onclick = () => { listRuns(); $('runs-panel').showModal(); };
 $('own').onclick = () => ask(null);
 function save(name, type, ...data) {
   const a = document.createElement('a');
@@ -1460,6 +1558,7 @@ $('file').onchange = async () => {
 new ResizeObserver(render).observe($('charts'));
 ask(QUESTIONS[0][1][1]);
 $('guide').showModal();
+call('runs', () => ({})).then(r => countRuns(r.runs)).catch(() => {});
 </script>
 </body>
 </html>
