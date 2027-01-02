@@ -50,6 +50,7 @@ include/genetics/
   sparse_variants.hpp      Sparse variant-list haplotype storage
   mutation_model.hpp       Bernoulli infinite-alleles, finite-alleles, DFE-based
   recombination_model.hpp  Single-crossover, multi-breakpoint, mapped (hotspots)
+  selfish.hpp              Meiotic drive
   fitness_model.hpp        Neutral, additive, multiplicative, stabilizing selection
   selection.hpp            Pluggable parent selection (roulette, tournament, rank, …)
   mating_system.hpp        Mating system policies (sexual, selfing, assortative, …)
@@ -329,6 +330,39 @@ auto y = compute_summary(ChromosomeCopies(pop.storage(), genome, 23, pop.individ
 ```
 
 Alleles on a male's only X have their full effect, whatever their dominance. Without sex chromosomes, every mating system works and no sexes are needed.
+
+### Selfish genetic elements (`selfish.hpp`)
+
+A driver is an allele that gets more than half of the gametes of a heterozygote. It spreads even when it harms its carriers:
+
+```cpp
+#include "genetics/gensim.hpp"
+#include <iostream>
+using namespace gensim;
+
+int main() {
+    AlleleTable table;
+    // Two copies cost 80% of the fitness, one copy costs nothing.
+    const AlleleID driver = table.new_allele({0, -0.8, 0.0, "driver"});
+
+    using Rec = Driven<MultiBreakpoint>;
+    using Pop = Population<DenseHaplotypes, BernoulliInfiniteAlleles, Rec, MultiplicativeFitness>;
+    MeioticDrive drive;
+    drive.add(50, driver, 0.8);                       // site 50: in 80% of the gametes
+    Pop pop(2000, 100, BernoulliInfiniteAlleles{0.0}, Rec{{1.0}, drive}, MultiplicativeFitness{}, table);
+    for (std::size_t h = 0; h < 40; ++h) pop.storage().hap_ptr(h)[50] = driver;      // 1% to begin with
+
+    AdvancedSimulation<Pop> sim(pop, 42);
+    sim.run(100);
+
+    std::size_t copies = 0;
+    for (std::size_t h = 0; h < 4000; ++h) copies += pop.storage().get(h, 50) == driver;
+    std::cout << "Driver: " << copies / 4000.0 << ", expected "
+              << driver_equilibrium(0.8, -0.8, 0.0) << "\n";                    // 0.75
+}
+```
+
+`driver_frequency_after()` gives the frequency a generation later in a large population, for checking a simulation against. With several chromosomes, use `BasicChromosomeRecombination<MeioticDrive>{genome, drive}`.
 
 ### Demes and migration (`migration.hpp`)
 

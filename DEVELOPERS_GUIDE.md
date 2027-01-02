@@ -119,7 +119,7 @@ done
 
 | Program | Checks |
 |---------|--------|
-| `test_inheritance` | Mendelian and biased transmission, inheritance outside the genome, neutral diversity against theory, selection policies with every mating system, cloning versus selfing |
+| `test_inheritance` | Mendelian and biased transmission, meiotic drive against its expectation, inheritance outside the genome, neutral diversity against theory, selection policies with every mating system, cloning versus selfing |
 | `test_chromosome` | X, Y and mitochondrial DNA along lines of descent and in simulations, drift, fitness, exports |
 | `test_demographics` | Population-size schedules; genotypes, mutation, sexes and drift while the size changes; size that follows from fitness, mutational meltdown |
 | `test_migration` | Where parents come from, for every mating system; Fst against theory; empty demes, checkpoints |
@@ -544,6 +544,19 @@ struct Drive : MultiBreakpoint {
     }
 };
 ```
+
+`MeioticDrive` in `selfish.hpp` is such a rule, ready to use: a list of driver alleles, each with its site and the share of a heterozygote's gametes it gets.
+
+```cpp
+MeioticDrive drive;
+drive.add(500, driver, 0.9);                               // site, allele, share of the gametes
+Driven<MultiBreakpoint> rec{{1.0}, drive};                 // a single chromosome
+BasicChromosomeRecombination<MeioticDrive> rec2{genome, drive.add(1200, other, 0.7, 1)};   // on chromosome 1
+```
+
+- **Cost.** Give the driver a negative `sel_coeff` in the `AlleleTable`; the fitness policy does the rest. With a cost for two copies only (`dominance_h` 0) that is large enough, −s > 2 (1 − share), the driver stops at the frequency (2 share − 1) / −s.
+- **Expectation.** `driver_frequency_after(p, share, s, h)` is the frequency a generation later in a large population with random mating, and `driver_equilibrium(share, s, h)` where it ends. `test_inheritance` holds simulations against both.
+- **Two drivers in one parent.** At the same site they share the gametes by their odds, share / (1 − share). At different sites of a chromosome only the stronger one acts, since a gamete is decided at one site.
 
 A bias at a site other than 0 needs the policy's `breakpoints()`. With several chromosomes, pass the rules to `BasicChromosomeRecombination<Rules>` ([section 13](#13-multi-chromosome-genomes)).
 
@@ -2133,6 +2146,7 @@ Small populations gain nothing: starting the threads costs more than they save.
 | `dfe.hpp` | 6 DFE types, `DFEVariant`, `MixtureDFE` |
 | `mutation_model.hpp` | `BernoulliInfiniteAlleles`, `BernoulliFiniteAlleles`, `DFEMutation` |
 | `recombination_model.hpp` | `RecombinationMap`, `SingleCrossover`, `MultiBreakpoint`, `MappedCrossover`, `InheritedSegment`, `Transmission` |
+| `selfish.hpp` | `MeioticDrive`, `Driven`, `driver_frequency_after`, `driver_equilibrium` |
 | `fitness_model.hpp` | `NeutralFitness`, `AdditiveFitness`, `MultiplicativeFitness`, `StabilizingSelectionFitness` |
 | `selection.hpp` | `FitnessProportionate`, `TournamentSelection`, `TruncationSelection`, `RankSelection`, `BoltzmannSelection` |
 | `mating_system.hpp` | 7 mating policies, `ParentPair`, `MatingSystemConcept` |
