@@ -39,6 +39,7 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <random>
 #include <map>
 #include <numeric>
 #include <ostream>
@@ -248,8 +249,11 @@ public:
 
     template <typename Pop>
     void add(Pop& pop, std::size_t offspring_hap, const std::vector<InheritedSegment>& segments) {
-        // From here on, only mutation writes to it.
-        if constexpr (kWatches) pop.storage().forget_written(offspring_hap);
+        // From here on, only mutation writes to it.  What a policy with convert()
+        // has written to the gamete counts as mutation too.
+        if constexpr (kWatches && !requires(std::mt19937_64& rng) {
+                          pop.recomb_policy().convert(pop.storage(), std::size_t{}, std::size_t{}, rng); })
+            pop.storage().forget_written(offspring_hap);
         for (const InheritedSegment& x : segments)
             ts_.edges.push_back({x.begin, x.end,
                                  static_cast<NodeID>(first_parent_ + x.parent_hap),

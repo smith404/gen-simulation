@@ -192,9 +192,10 @@ struct MendelianRules {};
 /// is that of its record in Population::offspring_individuals(): slots keep
 /// their sex from one generation to the next.
 ///
-/// `Rules` may have the optional members transmission() and inherit() of a
-/// recombination policy (recombination_model.hpp), to bias which copy of a
-/// chromosome a gamete gets and to pass on what is not in the genome.
+/// `Rules` may have the optional members transmission(), convert() and
+/// inherit() of a recombination policy (recombination_model.hpp), to bias which
+/// copy of a chromosome a gamete gets, to change alleles of a gamete and to
+/// pass on what is not in the genome.
 /// ChromosomeRecombination, with MendelianRules, has neither.
 template <typename Rules = MendelianRules>
 class BasicChromosomeRecombination {
@@ -227,6 +228,14 @@ public:
         requires requires(const Rules& r) { r.inherit(child, mother, father, rng); }
     {
         rules_.inherit(child, mother, father, rng);
+    }
+
+    template <typename Storage>
+    void convert(Storage& storage, std::size_t parent, std::size_t offspring_hap,
+                 std::mt19937_64& rng) const
+        requires requires(const Rules& r) { r.convert(storage, parent, offspring_hap, rng); }
+    {
+        rules_.convert(storage, parent, offspring_hap, rng);
     }
 
     /// Sorted crossovers in chromosome `c`, as site indices in the genome.

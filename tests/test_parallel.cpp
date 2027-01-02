@@ -114,6 +114,16 @@ static void test_same_all(const std::string& b) {
     test_same<Storage>(b + ", selfing", MultiBreakpoint{1.0}, SelfingMating{0.5}, nothing);
     test_same<Storage>(b + ", clones", MultiBreakpoint{1.0}, ClonalMating{}, nothing);
     test_same<Storage>(b + ", inherit", RaisedCrossovers{{1.0}, {}}, RandomMating{}, nothing);
+    // The first two alleles made: the drive and its resistant allele.
+    test_same<Storage>(b + ", gene drive", Driven<MultiBreakpoint, GeneDrive>{{1.0}, GeneDrive{}.add(30, 1, 2, 0.9, 0.2)}, RandomMating{},
+                       [](auto&, auto& pop) {
+        const AlleleID drive = pop.alleles().new_allele({0, -0.2, 0.5, "drive"});
+        (void)pop.alleles().new_allele({});
+        for (std::size_t h = 0; h < 60; ++h) {
+            if constexpr (requires { pop.storage().hap_ptr(h); }) pop.storage().hap_ptr(h)[30] = drive;
+            else pop.storage().set(h, 30, drive);
+        }
+    });
     test_same<Storage>(b + ", demes and a schedule", MultiBreakpoint{1.0}, RandomMating{}, [](auto& sim, auto& pop) {
         DemographicSchedule sizes;
         sizes.add_bottleneck(5, 60, 5, 500);

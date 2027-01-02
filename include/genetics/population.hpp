@@ -202,6 +202,10 @@ public:
         } else {
             recombine_whole(parent_ind, offspring_hap, rng, segments);
         }
+        // A policy with convert() may now change alleles of the gamete, as a
+        // gene drive does.  See recombination_model.hpp.
+        if constexpr (requires { rec_policy_.convert(storage_, parent_ind, offspring_hap, rng); })
+            rec_policy_.convert(storage_, parent_ind, offspring_hap, rng);
     }
 
     /// Copy both haplotypes of a parent, unrecombined, into offspring

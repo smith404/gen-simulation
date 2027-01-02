@@ -29,6 +29,15 @@
 //                             size_t chromosome) const;
 // as meiotic drive and gene drives need.  See Transmission below.
 //
+// A policy may offer
+//   void convert(Storage& storage, size_t parent, size_t offspring_hap,
+//                RNG& rng) const;
+// to change alleles of a gamete once it is made, before mutation, as a gene
+// drive does (selfish.hpp).  It may read the parent in `storage` and write the
+// offspring haplotype with offspring_set(), at sites where the parent carries a
+// non-reference allele only: then it also works on several threads.  Tree
+// sequences record such a change as a mutation.
+//
 // A policy may also offer
 //   void inherit(Individual& child, const Individual& mother,
 //                const Individual& father, RNG& rng) const;
