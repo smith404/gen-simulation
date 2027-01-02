@@ -192,10 +192,10 @@ struct MendelianRules {};
 /// is that of its record in Population::offspring_individuals(): slots keep
 /// their sex from one generation to the next.
 ///
-/// `Rules` may have the optional members transmission(), convert() and
-/// inherit() of a recombination policy (recombination_model.hpp), to bias which
-/// copy of a chromosome a gamete gets, to change alleles of a gamete and to
-/// pass on what is not in the genome.
+/// `Rules` may have the optional members transmission(), suppress(), convert()
+/// and inherit() of a recombination policy (recombination_model.hpp), to bias
+/// which copy of a chromosome a gamete gets, to take away crossovers, to change
+/// alleles of a gamete and to pass on what is not in the genome.
 /// ChromosomeRecombination, with MendelianRules, has neither.
 template <typename Rules = MendelianRules>
 class BasicChromosomeRecombination {
@@ -297,7 +297,9 @@ public:
                 } else {
                     flip = std::bernoulli_distribution(0.5)(rng);
                 }
-                const std::vector<SiteIndex> bps = breakpoints(c, rng);
+                std::vector<SiteIndex> bps = breakpoints(c, rng);
+                if constexpr (requires { rules_.suppress(std::as_const(storage), parent, c, bps); })
+                    rules_.suppress(std::as_const(storage), parent, c, bps);
                 flip = detail::starts_with_second(flip, site, bps);
                 detail::for_each_segment(bps, p.begin, p.end,
                                          flip ? paternal : maternal,

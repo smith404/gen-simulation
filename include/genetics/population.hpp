@@ -409,11 +409,15 @@ private:
         } else {
             second = std::bernoulli_distribution(0.5)(rng);
         }
-        if (!segments && site == 0) {
+        constexpr bool suppresses = requires(std::vector<SiteIndex>& b) {
+            rec_policy_.suppress(std::as_const(storage_), parent_ind, std::size_t{}, b); };
+        if (!segments && site == 0 && !suppresses) {
             if (second) std::swap(h0, h1);
             rec_policy_(storage_, storage_, h0, h1, offspring_hap, rng);
         } else if constexpr (requires { rec_policy_.breakpoints(std::size_t{}, rng); }) {
-            const std::vector<SiteIndex> bps = rec_policy_.breakpoints(storage_.num_sites(), rng);
+            std::vector<SiteIndex> bps = rec_policy_.breakpoints(storage_.num_sites(), rng);
+            if constexpr (suppresses)
+                rec_policy_.suppress(std::as_const(storage_), parent_ind, std::size_t{0}, bps);
             if (detail::starts_with_second(second, site, bps)) std::swap(h0, h1);
             detail::copy_alternating(storage_, storage_, h0, h1, offspring_hap, bps);
             if (segments)
@@ -425,7 +429,7 @@ private:
             throw std::logic_error(segments
                 ? "This recombination policy has no breakpoints(), so inherited segments are unknown"
                 : "This recombination policy has no breakpoints(), so it can bias transmission "
-                  "at site 0 only");
+                  "at site 0 only and cannot suppress crossovers");
         }
     }
 

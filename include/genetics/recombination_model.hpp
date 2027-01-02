@@ -30,6 +30,13 @@
 // as meiotic drive and gene drives need.  See Transmission below.
 //
 // A policy may offer
+//   void suppress(const Storage& parents, size_t parent, size_t chromosome,
+//                 std::vector<SiteIndex>& breakpoints) const;
+// to take away crossovers, depending on the genotype of the parent, as an
+// inversion does in those who carry one copy of it.  See Inversions below.  It
+// needs the policy's breakpoints().
+//
+// A policy may offer
 //   void convert(Storage& storage, size_t parent, size_t offspring_hap,
 //                RNG& rng) const;
 // to change alleles of a gamete once it is made, before mutation, as a gene
@@ -248,6 +255,71 @@ inline std::vector<SiteIndex> sorted_unique(std::vector<SiteIndex> sites) {
 }
 
 }  // namespace detail
+
+// =============================================================================
+// Inversions — stretches of a chromosome that do not recombine in individuals
+// who carry one copy.
+//
+// An inversion is an interval of sites with a marker: an allele at one of its
+// sites, which the haplotypes with the inverted arrangement carry.  In a parent
+// with one such haplotype, no crossover falls within the interval; with two or
+// none, recombination is as usual.  The alleles within an inversion are then
+// passed on together and the two arrangements drift apart, which is what makes
+// a supergene.
+//
+// The order of the sites is not changed, and double crossovers within an
+// inversion, which are rare, are left out.  A haplotype loses its inversion if
+// the marker is replaced, so keep mutation away from that site if it must not.
+//
+// This is a rule with suppress(): use it as
+//   WithRules<MultiBreakpoint, Inversions>{{1.0}, inversions}   a single chromosome
+//   BasicChromosomeRecombination<Inversions>{genome, inversions}
+// =============================================================================
+struct Inversions {
+    struct Inversion {
+        SiteIndex   begin = 0, end = 0;   // the sites [begin, end), in the genome
+        SiteIndex   marker = 0;           // a site within
+        AlleleID    allele = 0;           // there, on the inverted haplotypes
+        std::size_t chromosome = 0;       // that the sites are on
+    };
+    std::vector<Inversion> inversions;
+
+    /// Throws std::invalid_argument unless begin <= marker < end, and the
+    /// allele is not the reference.
+    Inversions& add(SiteIndex begin, SiteIndex end, SiteIndex marker, AlleleID allele,
+                    std::size_t chromosome = 0)
+    {
+        if (!(begin <= marker && marker < end))
+            throw std::invalid_argument("Inversions: the marker must be within the inversion");
+        if (allele == kRefAllele)
+            throw std::invalid_argument("Inversions: the marker needs an allele of its own");
+        inversions.push_back({begin, end, marker, allele, chromosome});
+        return *this;
+    }
+
+    /// Does the parent carry exactly one copy of the inversion?
+    template <typename Storage>
+    [[nodiscard]] static bool one_copy(const Storage& parents, std::size_t parent, const Inversion& v) {
+        return (parents.get(2 * parent, v.marker) == v.allele) !=
+               (parents.get(2 * parent + 1, v.marker) == v.allele);
+    }
+
+    template <typename Storage>
+    void suppress(const Storage& parents, std::size_t parent, std::size_t chromosome,
+                  std::vector<SiteIndex>& breakpoints) const
+    {
+        for (const Inversion& v : inversions) {
+            if (v.chromosome != chromosome || breakpoints.empty() || !one_copy(parents, parent, v)) continue;
+            // A breakpoint b separates the sites b - 1 and b.
+            std::erase_if(breakpoints, [&](SiteIndex b) { return b > v.begin && b < v.end; });
+        }
+    }
+};
+
+/// A recombination policy for a single chromosome with rules added, such as
+/// Inversions, or MeioticDrive and GeneDrive of selfish.hpp.
+template <typename Recombination, typename Rules>
+struct WithRules : Recombination, Rules {};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // SingleCrossover
