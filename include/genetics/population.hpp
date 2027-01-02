@@ -35,6 +35,7 @@
 #include <iterator>
 #include <cmath>
 #include <memory>
+#include <limits>
 #include <numeric>
 #include <random>
 #include <stdexcept>
@@ -218,6 +219,34 @@ public:
         storage_.copy_segment(2 * parent_ind,     2 * offspring_ind,     0, L);
         storage_.copy_segment(2 * parent_ind + 1, 2 * offspring_ind + 1, 0, L);
     }
+
+    // ── Overlapping generations: see life_history.hpp ───────────────────────
+
+    /// Individual `from` lives on in slot `to` of the next generation: copy
+    /// its genome there.  May be called from several threads, like clone().
+    void copy_genome(std::size_t from, std::size_t to) {
+        const std::size_t L = storage_.num_sites();
+        storage_.copy_segment(2 * from,     2 * to,     0, L);
+        storage_.copy_segment(2 * from + 1, 2 * to + 1, 0, L);
+    }
+
+    /// The next generation gets records of its own, in which survivors and
+    /// newborns differ.  Call before keep_record() and newborn_record().
+    void begin_overlap() {
+        if (!own_records_) {
+            next_individuals_ = individuals_;
+            own_records_ = true;
+        }
+    }
+    /// Slot `to` of the next generation is individual `from`, a step older.
+    void keep_record(std::size_t from, std::size_t to) {
+        Individual& who = next_individuals_[to];
+        who = individuals_[from];
+        who.index = to;
+        if (who.age < std::numeric_limits<std::uint16_t>::max()) ++who.age;
+    }
+    /// Slot `ind` of the next generation is a newborn.
+    void newborn_record(std::size_t ind) { next_individuals_[ind].age = 0; }
 
     /// Does the recombination policy pass on what is not in the genome?
     static constexpr bool kInherits =

@@ -32,6 +32,7 @@ Then open <http://localhost:8080>. Everything runs on your own computer, and oth
   - everything as one zip file with a description of its files and columns, for a colleague or a methods section.
 
   On the command line: `./gensim run gensim-settings.json --genotypes out.vcf --sample 50`, with `--format tsv` or `--format jsonl` for other tables than CSV.
+- **Let generations overlap**: “Share that lives on” keeps that share of the individuals from one step to the next (`survival` in a settings file).
 - **Compare settings** in one go: `./gensim run gensim-settings.json --set N=100,200,500 --set mating=random,selfing > results.csv` runs every combination and adds the values as columns.
 - **Simulate large populations**: an option raises the limit to 100 million individuals × sites × replicates and uses several processor cores.
 - **Close the page** while a simulation runs: it goes on, up to the generation under “Stop at”. “Runs” lists the simulations that gensim has kept, also those from earlier days: open one to see its results or to continue it.
@@ -64,6 +65,7 @@ include/genetics/
   space.hpp                Continuous space: dispersal, mating with neighbours
   niche.hpp                An environment that the individuals change
   epistasis.hpp            Fitness that depends on pairs of alleles
+  life_history.hpp         Overlapping generations: survival, ages, fecundity by age
   coevolution.hpp          Host and parasite: two populations that select each other
   fitness_model.hpp        Neutral, additive, multiplicative, stabilizing selection
   selection.hpp            Pluggable parent selection (roulette, tournament, rank, …)
@@ -108,6 +110,7 @@ tests/
   test_space.cpp           Tests for continuous space
   test_niche.cpp           Tests for niche construction
   test_epistasis.cpp       Tests for interactions between sites
+  test_life_history.cpp    Tests for overlapping generations
   test_coevolution.cpp     Tests for hosts and parasites
   test_regulatory.cpp      Tests for gene regulatory networks
   test_epigenetics.cpp     Tests for epigenetic marks
@@ -568,6 +571,44 @@ int main() {
 
 An allele counts as carried on either copy. Several pairs multiply, and a negative effect makes an incompatibility.
 
+### Overlapping generations (`life_history.hpp`)
+
+By default every individual is replaced in each generation. With `set_survival()` some live on instead, with their genome and their record, a step older; the rest are replaced by newborns whose parents come from everybody alive. A step is then a season or a year, and `Individual::age` counts them.
+
+```cpp
+#include "genetics/gensim.hpp"
+#include <iostream>
+using namespace gensim;
+
+int main() {
+    const std::size_t N = 200, L = 2000;
+    const double mu = 5e-5, rate = 0.8;
+
+    AlleleTable table;
+    using Pop = Population<DenseHaplotypes, BernoulliInfiniteAlleles, MultiBreakpoint, NeutralFitness>;
+    Pop pop(N, L, BernoulliInfiniteAlleles{mu}, MultiBreakpoint{5.0}, NeutralFitness{}, table);
+
+    AdvancedSimulation<Pop> sim(pop, 42);
+    sim.set_gc_interval(50);
+
+    Survival life;
+    life.rate = rate;                                     // four in five live on each step
+    sim.set_survival(life);
+
+    sim.run(8000);
+    double age = 0, pi = 0;
+    for (int k = 0; k < 50; ++k) {                        // a single moment says little: average
+        sim.run(200);
+        age += mean_age(pop.individuals()) / 50;
+        pi += compute_pi(pop.storage()) / double(L) / 50;
+    }
+    std::cout << "Mean age " << age << ", expected " << mean_age(rate) << "\n"
+              << "Diversity per site " << pi << ", expected " << overlap_diversity(double(N), mu, rate) << "\n";
+}
+```
+
+`life.chance = [](const Individual& who, Fitness w) { … }` makes survival depend on age and fitness instead of one rate, `life.max_age` sets an oldest age, and `life.fecundity = [](const Individual& who) { return who.age >= 2 ? 1.0 : 0.0; }` decides who breeds. Survivors get no new mutations and keep their place; the population size still follows the demographic schedule. With a constant rate `s`, variation is lost per generation as in a population of `N / (1 + s)`. Without `set_survival()`, or with a rate of 0, results are unchanged.
+
 ### Host and parasite (`coevolution.hpp`)
 
 `Coevolution` advances two simulations together. A parasite infects a host whose alleles it matches, so the commonest host is the worst off, the parasites follow, and the frequencies in both go round in cycles:
@@ -790,7 +831,7 @@ Export simulation data in standard formats for downstream analysis.
 - **Compressed haplotype blocks**: a run-length or PBWT-based backend satisfying the same concepts. There is none yet; `DenseHaplotypes` and `SparseVariants` are the two that exist.
 - **Custom selection**: write any callable `(const vector<Fitness>&, RNG&) → size_t` and pass it to `AdvancedSimulation`.
 - **Epistasis beyond pairs**: `EpistaticFitness` (`epistasis.hpp`) covers interactions between two alleles, and a gene regulatory network those within it. A fitness policy is any callable `(storage, individual, table) → fitness`, so one of your own can look at any number of sites.
-- **Non-Wright–Fisher models**: generations do not overlap, and every individual is replaced in each. Overlapping generations, ages and survival need a simulation loop of their own.
+- **Life histories beyond survival**: `set_survival()` (`life_history.hpp`) gives overlapping generations with survival and fecundity by age and fitness. The population size still comes from the demographic schedule, not from births and deaths, and survivors do not migrate: density dependence and adults that move need a loop of their own.
 - **Environmental fluctuation**: `MovingOptimumFitness` and `Environment` (`niche.hpp`) cover an optimum that moves and an environment that the population changes. For anything else, change selection coefficients or the parameters of the fitness model in `on_pre_selection_mut`.
 - **Other file formats**: VCF, ms, PLINK, EIGENSTRAT and tskit are written by `output_formats.hpp` and `tree_sequence.hpp`; add exporters there. Nothing reads genotypes back in except checkpoints (`serialization.hpp`).
 - **Models for the web app**: see “Models” in the [Developer's Guide](DEVELOPERS_GUIDE.md#33-the-web-app).

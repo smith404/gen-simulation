@@ -186,6 +186,7 @@ dialog h2 { margin: 0 0 12px; font: 400 23px/1.2 var(--serif); }
       <option value="monogamous">Monogamous</option><option value="selfing">Partial selfing</option>
       <option value="clonal">Clonal</option></select></div>
     <div class="field" data-if="mating=selfing"><label for="selfing_rate">Selfing rate</label><input type="number" id="selfing_rate"></div>
+    <div class="field"><label for="survival" title="Chance that an individual lives on into the next generation instead of being replaced. 0: everybody is replaced.">Share that lives on (0–0.95)</label><input type="number" id="survival"></div>
     <div class="field" data-if="structured>0"><label for="migration">Migration rate</label><input type="number" id="migration"></div>
     <div class="field wide" data-if="structured>0"><label for="migration_pattern">Migrants come from</label><select id="migration_pattern">
       <option value="island">Any subpopulation</option><option value="stepping">Neighbours in a row</option></select></div>
@@ -358,11 +359,11 @@ const DEFAULTS = { sites: 1000, chromosomes: 1, replicates: 5, demes: 1, seed: 1
   sex_chromosomes: 0, hotspots: 0, sex_locus: 0, arrest: 0,
   N: 200, mu: 1e-5, crossovers: 1, frac_deleterious: 0, mean_deleterious: 0.02, frac_beneficial: 0,
   mean_beneficial: 0.02, dominance: 0.5, selfing_rate: 0.5, migration: 0.01,
-  effect_sd: 0.5, optimum: 0, width: 5, env_sd: 0, hotspot_share: 0.9, breeding_share: 0.2, tournament_size: 3,
+  effect_sd: 0.5, optimum: 0, width: 5, env_sd: 0, hotspot_share: 0.9, breeding_share: 0.2, tournament_size: 3, survival: 0,
   mating: 'random', fitness: 'multiplicative', selection: 'proportional', migration_pattern: 'island' };
 const RANGE = { sites: [1, 20000], chromosomes: [1, 50], replicates: [1, 50], demes: [1, 10], seed: [0, 1e9], init_sites: [0, 20000], N: [2, 10000],
   mu: [0, 0.01], crossovers: [0, 50], effect_sd: [0, 10], optimum: [-1000, 1000], width: [0.01, 1000], hotspots: [0, 50],
-  env_sd: [0, 100], breeding_share: [0.01, 1], tournament_size: [2, 50] };                                                     // others: 0 to 1
+  env_sd: [0, 100], breeding_share: [0.01, 1], tournament_size: [2, 50], survival: [0, 0.95] };                                                     // others: 0 to 1
 const WHOLE = ['sites', 'chromosomes', 'replicates', 'demes', 'seed', 'init_sites', 'N', 'hotspots', 'tournament_size'];
 const ON_RESTART = ['sites', 'chromosomes', 'replicates', 'demes', 'seed', 'init_sites', 'init_freq', 'large', 'sex_chromosomes', 'hotspots', 'sex_locus'];
 
@@ -417,6 +418,9 @@ const QUESTIONS = [
     { q: 'What does inbreeding do?', tab: 'Variation', stop: 1000, keys: ['selfing_rate', 'N'],
       watch: 'Four in five offspring have a single parent. Individuals then carry two copies of the same variant more often than by chance (Fis), and the population keeps less diversity.',
       settings: { N: 300, mating: 'selfing', selfing_rate: 0.8, init_sites: 50, mu: 2e-5 } },
+    { q: 'What if generations overlap?', tab: 'Variation', stop: 3000, keys: ['survival', 'N', 'mu'],
+      watch: 'Half the individuals live on each step, and only the newborns are new draws with new mutations. Diversity rises more slowly and settles at two thirds of what it would be if everybody were replaced: set “Share that lives on” to 0 to compare.',
+      settings: { N: 200, survival: 0.5, mu: 5e-5, replicates: 10 } },
     { q: 'Why do the sex chromosomes vary less?', tab: 'Variation', stop: 3000, keys: ['N', 'mu'],
       watch: 'For every four copies of an autosome there are three X chromosomes and one Y. Fewer copies drift faster: diversity on the X settles near ¾, and on the Y near ¼, of that on the autosomes.',
       settings: { N: 200, mating: 'sexual', chromosomes: 3, sex_chromosomes: 1, sites: 1500, mu: 5e-5, replicates: 10 } },
