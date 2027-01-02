@@ -26,6 +26,7 @@ Then open <http://localhost:8080>. Everything runs on your own computer, and oth
 - **Compare settings** in one go: `./gensim run gensim-settings.json --set N=100,200,500 --set mating=random,selfing > results.csv` runs every combination and adds the values as columns.
 - **Simulate large populations**: an option raises the limit to 100 million individuals × sites × replicates and uses several processor cores.
 - **Close the page** while a simulation runs: it goes on, up to the generation under “Stop at”. “Runs” lists the simulations that gensim has kept, also those from earlier days: open one to see its results or to continue it.
+- **Compare runs** in the “Compare” tab: give several values for one setting and gensim runs the simulation with each, in the background, and draws them in one chart next to the one shown. Kept runs can be added from “Runs”.
 - **Save the settings** and repeat exactly the same run later, in the page or with `./gensim run gensim-settings.json > results.csv`.
 
 `./gensim serve --port 9000` uses another port. The results of the last 50 runs are kept in `~/.local/share/gensim/runs` (or `$XDG_DATA_HOME/gensim/runs`): `--runs FOLDER` chooses another folder, `--no-history` keeps them only until gensim ends. The page works on Linux and macOS. Without a command, `./gensim` runs a demo of the library.

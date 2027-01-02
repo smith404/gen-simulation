@@ -10,9 +10,11 @@
 //   /api/create   {settings, events, replaces, title}    → {id, sample, state}
 //       replaces: the run that the page no longer shows.  It is paused and
 //       kept, or dropped if it never advanced.
-//   /api/run      {id, until, speed}                     → status
+//   /api/run      {id, until, speed, release}            → status
 //       Advance to generation `until` in the background, `speed` generations
-//       per second or as fast as possible (0).  Also changes the two for a run
+//       per second or as fast as possible (0).  release: when it gets there,
+//       the simulation leaves the memory and only the results stay, as for
+//       the runs of a comparison.  Also changes the two for a run
 //       that is advancing.  A run that is no longer in memory is first repeated
 //       up to where it was.
 //   /api/pause    {id}                                   → status
@@ -220,6 +222,7 @@ private:
         std::atomic<std::size_t> generation{0}, target{0};
         double speed = 0;                            // generations per second, 0: as fast as possible
         bool running = false, replaying = false;
+        bool release = false;                        // free the simulation at the target
         std::string error;                           // why it stopped, if for an error
         bool loaded = true;                          // samples, state and analysis are in memory
         bool dirty = false;                          // and differ from those on disk
@@ -388,11 +391,13 @@ private:
         const Generation target = Engine::generation_of(request["until"]);
         const double speed = request["speed"].is_null() ? 0 : request["speed"].number("speed");
         if (!(speed >= 0 && speed <= 1e6)) throw std::invalid_argument("Invalid speed");
+        const bool release = !request["release"].is_null() && request["release"].boolean("release");
         load(run);
         {
             std::lock_guard lock(run.results);
-            run.target = target;
-            run.speed  = speed;
+            run.target  = target;
+            run.speed   = speed;
+            run.release = release;
             if (run.running) return;                     // its thread reads the two before it ends
         }
         if (run.worker.joinable()) run.worker.join();
@@ -421,6 +426,7 @@ private:
         try {
             if (!run.live) repeat(run);
             auto next_analysis = Clock::now(), saved = Clock::now();
+            bool arrived = false;
             while (!run.stop) {
                 const auto begun = Clock::now();
                 Generation target;
@@ -462,7 +468,10 @@ private:
                         run.analysis = std::move(analysis);
                         ++run.analysis_version;
                     }
-                    if (done && run.target <= target) break;     // unless it was asked to go further meanwhile
+                    if (done && run.target <= target) {          // unless it was asked to go further meanwhile
+                        arrived = run.release;
+                        break;
+                    }
                 }
                 if (Clock::now() - saved > std::chrono::seconds(10)) {
                     save(run);
@@ -474,6 +483,12 @@ private:
                                              : Clock::now() + std::chrono::milliseconds(1);
                 while (!run.stop && Clock::now() < until)
                     std::this_thread::sleep_for(std::min<Clock::duration>(until - Clock::now(), std::chrono::milliseconds(20)));
+            }
+            if (arrived) {
+                std::lock_guard working(run.working);
+                run.engine.reset();
+                run.ancestry.reset();
+                run.live = false;
             }
         } catch (const std::exception& e) {
             std::lock_guard lock(run.results);

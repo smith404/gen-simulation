@@ -957,6 +957,27 @@ static void test_runs() {
         ask(api, "poll", R"({"id":"nobody"})", 410);
     }
 
+    {   // Released at the target: for the runs of a comparison
+        Api api;
+        std::vector<std::string> ids;
+        bool same = true, released = true;
+        for (std::size_t pair = 0; pair < Api::kMaxLive; ++pair) {           // two at a time, more than fit in all
+            for (int k = 0; k < 2; ++k) {
+                ids.push_back(quoted(ask(api, "create", setup)["id"]));
+                ask(api, "run", "{\"id\":" + ids.back() + ",\"until\":150,\"release\":true}");
+            }
+            for (std::size_t k = ids.size() - 2; k < ids.size(); ++k) {
+                const Json end = finished(api, ids[k], -1);
+                same = same && figures(end["samples"].array("samples")) == figures(expected);
+                released = released && !end["live"].boolean("live") && !end["analysis"]["pca"].is_null();
+            }
+        }
+        check(same && released, "released runs leave their results and make room for more");
+        ask(api, "run", "{\"id\":" + ids[0] + ",\"until\":160}");
+        const Json on = finished(api, ids[0]);
+        check(on["generation"].number("g") == 160 && on["live"].boolean("live"), "and can go on");
+    }
+
     {   // An event while it is advancing
         Api api;
         const std::string id = quoted(ask(api, "create", setup)["id"]);
