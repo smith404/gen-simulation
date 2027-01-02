@@ -414,4 +414,4 @@ The library is single-threaded. Separate simulations, each with its own populati
 
 ## License
 
-Public domain / MIT — use freely.
+gensim is open source under the [MIT License](LICENSE). You may use, change and redistribute it, also commercially, as long as you keep the copyright and licence notice.
