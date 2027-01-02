@@ -25,6 +25,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <numeric>
@@ -1016,8 +1017,10 @@ public:
     /// Current values for the time charts.  Per-replicate lists hold null for
     /// replicates that have died out.
     Json sample() {
-        Json::Array pi, seg, w, fst, fis, track, trait_mean, trait_var, h2, pi_auto, pi_x, pi_y;
+        Json::Array pi, seg, w, fst, fis, track, trait_mean, trait_var, h2, pi_auto, pi_x, pi_y, tajd;
         bool tracking = false;
+        const std::size_t D = std::size_t(settings_.demes);
+        std::vector<double> pairs(D > 1 ? D * D : 0, 0);
         std::vector<double> sfs(kSfsBins, 0);
         std::size_t alive = 0;
         std::vector<std::optional<Census>> census(reps_.size());
@@ -1042,7 +1045,7 @@ public:
         for (std::size_t k = 0; k < reps_.size(); ++k) {
             const auto& r = reps_[k];
             if (r->extinct) {
-                for (auto* a : {&pi, &seg, &w, &fst, &fis, &track, &trait_mean, &trait_var, &h2, &pi_auto, &pi_x, &pi_y})
+                for (auto* a : {&pi, &seg, &w, &fst, &fis, &track, &trait_mean, &trait_var, &h2, &pi_auto, &pi_x, &pi_y, &tajd})
                     a->emplace_back();
                 continue;
             }
@@ -1058,6 +1061,11 @@ public:
             pi_auto.emplace_back(c.pi_of[0]);
             pi_x.emplace_back(c.pi_of[1]);
             pi_y.emplace_back(c.pi_of[2]);
+            // Tajima's D, for the autosomes: diversity against the number of variable sites.
+            const std::size_t S = c.segregating_of[0], n = c.copies_of[0];
+            tajd.emplace_back(S == 0 ? Json() : Json(compute_tajimas_d(
+                c.pi_of[0] * double(Karyotype(settings_).x), compute_theta_w(S, n), S, n)));
+            for (std::size_t k2 = 0; k2 < pairs.size(); ++k2) pairs[k2] += c.pair_fst[k2];
             track.emplace_back(r->tracked ? Json(r->tracked->freq) : Json());
             tracking = tracking || r->tracked;
 
@@ -1069,9 +1077,11 @@ public:
         }
         for (double& x : sfs) x = alive ? x / double(alive) : 0;
         sfs_ = std::move(sfs);
+        for (double& x : pairs) x = alive ? x / double(alive) : 0;
+        fst_pairs_ = std::move(pairs);
 
-        Json::Object o{{"g", std::size_t(gen_)}, {"n", size_at_last()}, {"pi", pi},
-                       {"seg", seg}, {"w", w}, {"fis", fis}, {"alleles", std::move(moves_)}};
+        Json::Object o{{"g", std::size_t(gen_)}, {"n", size_at_last()}, {"pi", pi}, {"seg", seg},
+                       {"w", w}, {"fis", fis}, {"tajd", tajd}, {"alleles", std::move(moves_)}};
         moves_ = {};
         if (settings_.demes > 1) o["fst"] = fst;
         if (tracking) o["track"] = track;
@@ -1101,6 +1111,14 @@ public:
         Json::Object o{{"generation", std::size_t(gen_)}, {"size", size()},
                        {"settings", settings_.json()}, {"log", log_},
                        {"extinct", dead}, {"sfs", spectrum}};
+        // Fst between every two subpopulations, mean of the replicates: a row for each.
+        if (const std::size_t D = std::size_t(settings_.demes); D > 1 && fst_pairs_.size() == D * D) {
+            Json::Array rows;
+            for (std::size_t x = 0; x < D; ++x)
+                rows.emplace_back(Json::Array(fst_pairs_.begin() + std::ptrdiff_t(x * D),
+                                              fst_pairs_.begin() + std::ptrdiff_t(x * D + D)));
+            o["fst_pairs"] = rows;
+        }
         Json::Array upcoming;
         for (auto& [gen, e] : pending_) upcoming.push_back(e);
         o["pending"] = upcoming;
@@ -1211,6 +1229,161 @@ public:
             if (pairs) out.push_back(Json::Array{at, sum / double(pairs), pairs});
         }
         return out;
+    }
+
+    /// Up to 150 individuals of the first replicate by their genotypes on the
+    /// autosomes, along the two directions in which they differ most (principal
+    /// components, with sites weighted as by Patterson et al. 2006):
+    ///   {"points": [[x, y, deme], ...], "explained": [share, share]}
+    /// deme counts from 1, or is null without subpopulations.
+    [[nodiscard]] Json pca() const {
+        constexpr std::size_t kIndividuals = 150, kSites = 3000;
+        Json::Object out{{"points", Json::Array{}}, {"explained", Json::Array{}}};
+        const auto& r = *reps_.front();
+        if (r.extinct) return out;
+        const DenseHaplotypes& g = r.pop.storage();
+        const std::vector<std::size_t> who = draw_sample(0, kIndividuals);
+        const std::size_t n = who.size(), L = Karyotype(settings_).x;
+        if (n < 3) return out;
+
+        // Copies of a mutation that each individual has at each variable site.
+        std::vector<std::uint32_t> carriers(L, 0);
+        for (const std::size_t i : who)
+            for (std::size_t k = 0; k < 2; ++k) {
+                const AlleleID* row = g.hap_ptr(2 * i + k);
+                for (std::size_t s = 0; s < L; ++s) carriers[s] += row[s] != kRefAllele;
+            }
+        std::vector<std::size_t> sites;
+        for (std::size_t s = 0; s < L; ++s) if (carriers[s] > 0 && carriers[s] < 2 * n) sites.push_back(s);
+        if (sites.size() > kSites) {                       // evenly spaced ones
+            for (std::size_t k = 0; k < kSites; ++k) sites[k] = sites[k * sites.size() / kSites];
+            sites.resize(kSites);
+        }
+        const std::size_t M = sites.size();
+        if (M < 2) return out;
+        std::vector<double> x(n * M);
+        for (std::size_t a = 0; a < n; ++a) {
+            const AlleleID* h0 = g.hap_ptr(2 * who[a]);
+            const AlleleID* h1 = g.hap_ptr(2 * who[a] + 1);
+            for (std::size_t m = 0; m < M; ++m) {
+                const double p = carriers[sites[m]] / (2.0 * double(n));
+                x[a * M + m] = ((h0[sites[m]] != kRefAllele) + (h1[sites[m]] != kRefAllele) - 2 * p) / std::sqrt(2 * p * (1 - p));
+            }
+        }
+        // How alike every two individuals are, and its two largest eigenvectors.
+        std::vector<double> alike(n * n);
+        double total = 0;
+        for (std::size_t a = 0; a < n; ++a) {
+            for (std::size_t b = a; b < n; ++b)
+                alike[a * n + b] = alike[b * n + a] =
+                    std::inner_product(&x[a * M], &x[a * M] + M, &x[b * M], 0.0) / double(M);
+            total += alike[a * n + a];
+        }
+        std::vector<std::vector<double>> axes;             // of length 1
+        std::vector<double> values;
+        for (std::size_t k = 0; k < 2; ++k) {
+            std::vector<double> v(n), next(n);
+            for (std::size_t a = 0; a < n; ++a) v[a] = std::sin(double(a + 1) * double(k + 1));   // any start
+            double value = 0;
+            for (int round = 0; round < 300; ++round) {
+                for (std::size_t a = 0; a < n; ++a)
+                    next[a] = std::inner_product(&alike[a * n], &alike[a * n] + n, v.begin(), 0.0);
+                for (const auto& before : axes) {          // at right angles to the first
+                    const double along = std::inner_product(next.begin(), next.end(), before.begin(), 0.0);
+                    for (std::size_t a = 0; a < n; ++a) next[a] -= along * before[a];
+                }
+                const double length = std::sqrt(std::inner_product(next.begin(), next.end(), next.begin(), 0.0));
+                if (length < 1e-12) { value = 0; break; }
+                for (double& y : next) y /= length;
+                const bool settled = std::abs(length - value) < 1e-9 * length;
+                value = length;
+                v.swap(next);
+                if (settled) break;
+            }
+            // Either direction would do: take the one in which the largest entry is positive.
+            if (*std::max_element(v.begin(), v.end(), [](double a, double b) { return std::abs(a) < std::abs(b); }) < 0)
+                for (double& y : v) y = -y;
+            axes.push_back(std::move(v));
+            values.push_back(value);
+        }
+        Json::Array points;
+        const std::size_t D = std::size_t(settings_.demes), N = g.num_individuals();
+        for (std::size_t a = 0; a < n; ++a)
+            points.push_back(Json::Array{axes[0][a] * std::sqrt(values[0]), axes[1][a] * std::sqrt(values[1]),
+                                         D > 1 ? Json(who[a] * D / N + 1) : Json()});
+        Json::Array explained;
+        for (const double value : values) explained.emplace_back(total > 0 ? value / total : 0);
+        out["points"] = points;
+        out["explained"] = explained;
+        return out;
+    }
+
+    /// The ancestry of `individuals` random individuals of the first replicate,
+    /// and who they are.  Unless the genealogy is recorded, this repeats the run.
+    struct Ancestry {
+        TreeSequence trees;
+        std::vector<std::size_t> who;
+        Generation generation = 0;
+    };
+    [[nodiscard]] Ancestry ancestry(std::size_t individuals) const {
+        check_alive(0);
+        if (!record_trees_) return replay_with_trees()->ancestry(individuals);
+        Ancestry a{reps_.front()->sim.tree_sequence(), draw_sample(0, individuals), gen_};
+        if (a.who.size() < a.trees.sexes.size()) a.trees.select(a.who);
+        return a;
+    }
+
+    /// The family tree of the haplotypes in `a` at one site: who has a common
+    /// ancestor with whom at that site, and how long ago.
+    ///   {"site", "nodes": [[parent, age, haplotype, deme, mutated], ...]}
+    /// parent: index of a node, or null for an ancestor at the start of the run
+    /// or one that all have in common; age: in generations.  For the haplotypes
+    /// themselves, which come first: their number in the population, their
+    /// subpopulation from 1 (or null) and whether they have a mutation there.
+    [[nodiscard]] Json family_tree(const Ancestry& a, std::size_t site) const {
+        using NodeID = TreeSequence::NodeID;
+        constexpr NodeID kNone = std::numeric_limits<NodeID>::max();
+        if (site >= std::size_t(settings_.sites)) throw std::invalid_argument("There is no such site");
+        check_alive(0);
+        const TreeSequence& ts = a.trees;
+        const std::size_t first = ts.first_sample(), S = ts.num_samples();
+        std::vector<NodeID> up(ts.nodes.size(), kNone);
+        for (const auto& e : ts.edges) if (e.left <= site && site < e.right) up[e.child] = e.parent;
+        // Ancestors with descendants among the haplotypes, and along how many lines.
+        std::vector<std::uint32_t> lines(ts.nodes.size(), 0);
+        std::vector<std::uint8_t> seen(ts.nodes.size(), 0);
+        for (std::size_t s = first; s < first + S; ++s)
+            for (NodeID u = NodeID(s);;) {
+                seen[u] = 1;
+                const NodeID p = up[u];
+                if (p == kNone) break;
+                ++lines[p];
+                if (seen[p]) break;
+                u = p;
+            }
+        // Keep the haplotypes, the ancestors where lines meet and the oldest ones.
+        std::vector<NodeID> index(ts.nodes.size(), kNone), kept;
+        auto keep = [&](std::size_t u) { index[u] = NodeID(kept.size()); kept.push_back(NodeID(u)); };
+        for (std::size_t s = first; s < first + S; ++s) keep(s);
+        for (std::size_t u = first; u-- > 0;)
+            if (seen[u] && (lines[u] >= 2 || up[u] == kNone)) keep(u);
+
+        const std::size_t D = std::size_t(settings_.demes), N = genotypes(0).num_individuals();
+        Json::Array nodes;
+        for (const NodeID u : kept) {
+            NodeID p = up[u];
+            while (p != kNone && index[p] == kNone) p = up[p];
+            Json::Array node{p == kNone ? Json() : Json(std::size_t(index[p])),
+                             double(a.generation) - double(ts.nodes[u].birth)};
+            if (u >= first) {
+                const std::size_t h = 2 * a.who.at((u - first) / 2) + (u - first) % 2;
+                node.emplace_back(h);
+                node.emplace_back(D > 1 ? Json(h / 2 * D / N + 1) : Json());
+                node.emplace_back(genotypes(0).get(h, site) != kRefAllele);
+            }
+            nodes.emplace_back(std::move(node));
+        }
+        return Json::Object{{"site", site}, {"generation", std::size_t(a.generation)}, {"nodes", nodes}};
     }
 
 private:
@@ -1604,6 +1777,7 @@ private:
     double ms_per_generation_ = 1;
 
     std::vector<double> sfs_ = std::vector<double>(kSfsBins, 0);
+    std::vector<double> fst_pairs_;        // as Census::pair_fst, mean of the replicates
     std::vector<Line> lines_;
     std::vector<std::pair<AlleleID, Generation>> done_;   // fixed, still in the genotypes
     std::size_t next_line_ = 0;

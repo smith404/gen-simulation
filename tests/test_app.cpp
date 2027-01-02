@@ -570,6 +570,139 @@ static void test_models() {
     check(run() == run() && run().find("\"h2\"") != std::string::npos, "the new models are repeatable");
 }
 
+// ── Analyses: Tajima's D, Fst of pairs, principal components, family trees ──
+static void test_analysis() {
+    // The same values as the library's own functions give.
+    {
+        Engine e(Json::parse(R"({"settings":{"N":90,"sites":300,"demes":3,"migration":0.01,"mu":5e-4,"init_sites":60,"replicates":1}})"));
+        const Json last = e.advance(150, 150).at(0);
+        const DenseHaplotypes& g = e.genotypes(0);
+        near(mean(last["tajd"]), compute_summary(g).tajimas_d, 1e-9, "Tajima's D as in the library");
+        const Json state = e.state();
+        const auto& rows = state["fst_pairs"].array("rows");
+        auto members = [](std::size_t d) {
+            std::vector<std::size_t> m(30);
+            std::iota(m.begin(), m.end(), 30 * d);
+            return m;
+        };
+        bool same = rows.size() == 3;
+        for (std::size_t x = 0; x < 3 && same; ++x)
+            for (std::size_t y = 0; y < 3; ++y) {
+                const double value = rows[x].array("row").at(y).number("fst");
+                same = same && std::abs(value - (x == y ? 0 : hudson_fst(g, members(x), members(y)))) < 1e-9;
+            }
+        check(same, "Fst between pairs of subpopulations as in the library");
+        check(Engine(Json::parse(R"({"settings":{"N":50}})")).state()["fst_pairs"].is_null(), "no pairs without subpopulations");
+    }
+    // Tajima's D is near 0 at equilibrium and negative after growth from a few.
+    {
+        Engine steady(Json::parse(R"({"settings":{"N":100,"sites":2000,"mu":1e-4,"replicates":20}})"));
+        steady.advance(800, 0);
+        double d = 0;
+        for (const Json& s : steady.advance(200, 20)) d += mean(s["tajd"]) / 10;
+        near(d, 0, 0.35, "Tajima's D at equilibrium");
+        Engine grown(Json::parse(R"({"settings":{"N":20,"sites":500,"mu":5e-4,"replicates":10},
+            "events":[{"gen":300,"type":"set","values":{"N":1000}}]})"));
+        check(mean(grown.advance(340, 340).at(0)["tajd"]) < -0.8, "Tajima's D after sudden growth");
+    }
+    // Principal components: two populations that have long been apart.
+    {
+        Engine e(Json::parse(R"({"settings":{"N":120,"sites":800,"demes":2,"migration":0,"mu":2e-4,"init_sites":100,"replicates":1}})"));
+        e.advance(300, 0);
+        const Json pca = e.pca();
+        const auto& points = pca["points"].array("points");
+        bool apart = points.size() == 120;
+        double dot = 0, lengths[2] = {0, 0};
+        for (const Json& point : points) {
+            const auto& p = point.array("point");
+            const double x = p.at(0).number("x"), y = p.at(1).number("y");
+            const auto& first_point = points[0].array("p");
+            const bool same_deme = p.at(2).number("deme") == first_point.at(2).number("deme");
+            const bool same_side = (x > 0) == (first_point.at(0).number("x") > 0);
+            apart = apart && same_deme == same_side;
+            dot += x * y;
+            lengths[0] += x * x;
+            lengths[1] += y * y;
+        }
+        const double first = pca["explained"].array("e").at(0).number("e"), second = pca["explained"].array("e").at(1).number("e");
+        check(apart, "principal components: the first one tells the subpopulations apart");
+        check(first > 0.15 && second > 0 && second < first && first + second < 1, "principal components: shares of the variation");
+        check(std::abs(dot) < 1e-6 * std::sqrt(lengths[0] * lengths[1]), "principal components: at right angles");
+        check(e.pca().dump() == pca.dump(), "principal components: repeatable");
+        check(Engine(Json::parse(R"({"settings":{"N":40,"mu":0}})")).pca()["points"].array("p").empty(), "principal components: none without variation");
+    }
+    // Family tree at the site of a mutation that arose once.
+    {
+        Engine e(Json::parse(R"({"settings":{"N":60,"sites":100,"mu":0,"crossovers":2,"replicates":2,"demes":2,"migration":0.1},
+            "events":[{"gen":40,"type":"sweep","s":0.4,"copies":1,"site":70,"reintroduce":true}]})"));
+        e.advance(54, 0);
+        const Engine::Ancestry a = e.ancestry(20);
+        const Json tree = e.family_tree(a, 70);
+        const auto& nodes = tree["nodes"].array("nodes");
+        struct Node { long parent; double age; };
+        std::vector<Node> t;
+        bool sound = a.who.size() == 20 && nodes.size() >= 40 && a.generation == 54;
+        std::vector<std::size_t> carriers;
+        for (std::size_t k = 0; k < nodes.size(); ++k) {
+            const auto& n = nodes[k].array("node");
+            t.push_back({n.at(0).is_null() ? -1 : long(n.at(0).number("parent")), n.at(1).number("age")});
+            if (k < 40) {
+                const std::size_t h = std::size_t(n.at(2).number("haplotype"));
+                sound = sound && n.size() == 5 && t[k].age == 0 && h == 2 * a.who[k / 2] + k % 2 &&
+                        n.at(3).number("deme") == double(h / 2 / 30 + 1) &&
+                        n.at(4).boolean("mutated") == (e.genotypes(0).get(h, 70) != kRefAllele);
+                if (n.at(4).boolean("mutated")) carriers.push_back(k);
+            } else {
+                sound = sound && n.size() == 2;
+            }
+        }
+        std::vector<std::size_t> children(t.size(), 0);
+        for (const Node& n : t) {
+            if (n.parent < 0) continue;
+            sound = sound && std::size_t(n.parent) >= 40 && t[std::size_t(n.parent)].age > n.age;
+            ++children[std::size_t(n.parent)];
+        }
+        for (std::size_t k = 40; k < t.size(); ++k) sound = sound && (children[k] >= 2 || (t[k].parent < 0 && children[k] == 1));
+        check(sound, "family tree: ancestors are older and are where lines meet");
+
+        // The carriers of the mutation, and nobody else, descend from one ancestor younger than it.
+        auto ancestors = [&](std::size_t k) {
+            std::vector<std::size_t> up;
+            for (long u = long(k); u >= 0; u = t[std::size_t(u)].parent) up.push_back(std::size_t(u));
+            return up;
+        };
+        bool clade = carriers.size() >= 2 && carriers.size() < 40;
+        if (clade) {
+            std::vector<std::size_t> common = ancestors(carriers[0]);
+            for (const std::size_t c : carriers) {
+                const auto mine = ancestors(c);
+                std::erase_if(common, [&](std::size_t u) { return std::find(mine.begin(), mine.end(), u) == mine.end(); });
+            }
+            clade = !common.empty() && t[common.front()].age <= 14;
+            if (clade)
+                for (std::size_t k = 0; k < 40; ++k) {
+                    const auto mine = ancestors(k);
+                    const bool below = std::find(mine.begin(), mine.end(), common.front()) != mine.end();
+                    clade = clade && below == (std::find(carriers.begin(), carriers.end(), k) != carriers.end());
+                }
+        }
+        check(clade, "family tree: the carriers of a mutation are one branch, " + std::to_string(carriers.size()) + " of 40");
+        check(e.family_tree(a, 3).dump() != tree.dump() && e.family_tree(e.ancestry(20), 70).dump() == tree.dump(),
+              "family tree: differs between sites, and repeats");
+        bool refused = false;
+        try { (void)e.family_tree(a, 100); } catch (const std::invalid_argument&) { refused = true; }
+        check(refused, "family tree: no such site");
+
+        // Long after the start, all have one ancestor in common.
+        Engine old(Json::parse(R"({"settings":{"N":20,"sites":40,"mu":1e-3,"replicates":1}})"), true);
+        old.advance(400, 0);
+        std::size_t roots = 0;
+        const Json all = old.family_tree(old.ancestry(50), 10);
+        for (const Json& n : all["nodes"].array("nodes")) roots += n.array("n").at(0).is_null();
+        check(roots == 1 && all["nodes"].array("nodes").size() <= 79 && all["nodes"].array("nodes").size() > 40, "family tree: one common ancestor");
+    }
+}
+
 // ── Population size ─────────────────────────────────────────────────────────
 static void test_sizes() {
     Engine e(Json::parse(R"({"settings":{"N":100,"sites":10,"replicates":1,"demes":2},
@@ -795,6 +928,13 @@ static void test_server() {
     const auto run = body(post("/api/advance", advance));
     check(run["samples"].array("samples").size() == 2 && run["state"]["generation"].number("g") == 10, "advance");
     check(status(post("/api/event", R"({"id":)" + id + R"(,"event":{"type":"sweep","s":9}})")) == 400, "invalid event");
+    const auto analysis = body(post("/api/analysis", R"({"id":)" + id + "}"));
+    check(!analysis["ld"].is_null() && !analysis["along"].is_null() && !analysis["pca"]["points"].is_null(), "analysis");
+    const auto tree = body(post("/api/tree", R"({"id":)" + id + R"(,"site":7,"individuals":5})"));
+    check(tree["tree"]["nodes"].array("nodes").size() >= 10 && tree["tree"]["site"].number("site") == 7, "family tree");
+    check(status(post("/api/tree", R"({"id":)" + id + R"(,"site":8,"individuals":5})")) == 200 &&
+          status(post("/api/tree", R"({"id":)" + id + R"(,"site":50,"individuals":5})")) == 400 &&
+          status(post("/api/tree", R"({"id":)" + id + R"(,"site":7,"individuals":500})")) == 400, "family tree: other sites, and what is refused");
     check(status(post("/api/ld", R"({"id":)" + id + "}")) == 200, "LD");
     const auto plan = body(post("/api/event", R"({"id":)" + id + R"(,"gen":40,"until":100,"event":{"type":"bottleneck","size":4,"duration":5}})"));
     check(plan["state"]["pending"].array("pending").size() == 1 && plan["state"]["outlook"].dump() == "[[41,4,1],[46,20,1]]", "planned event");
@@ -846,6 +986,7 @@ int main() {
     test_repeatable();
     test_large();
     test_models();
+    test_analysis();
     test_sizes();
     test_plan();
     test_diversity_theory();
