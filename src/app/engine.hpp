@@ -75,6 +75,7 @@ struct Settings {
     double hotspot_share    = 0.9;    // of the crossovers, with hotspots
     double breeding_share   = 0.2;    // the best, with selection == "truncation"
     double tournament_size  = 3;      // with selection == "tournament"
+    double survival         = 0;      // chance to live on into the next generation: see life_history.hpp
     std::string mating    = "random";
     std::string fitness   = "multiplicative";
     std::string selection = "proportional";       // how fitness decides who breeds
@@ -137,6 +138,7 @@ struct Settings {
             {"hotspot_share",    &Settings::hotspot_share,    0, 1,     false, true},
             {"breeding_share",   &Settings::breeding_share,   0.01, 1,  false, true},
             {"tournament_size",  &Settings::tournament_size,  2, 50,    true,  true},
+            {"survival",         &Settings::survival,         0, 0.95,  false, true},
         };
         return f;
     }
@@ -196,6 +198,8 @@ struct Settings {
             throw std::invalid_argument("sex_locus cannot be combined with an X and a Y: choose one kind of sex chromosomes");
         if (sex_locus && mating != "sexual" && mating != "monogamous")
             throw std::invalid_argument("sex_locus needs two sexes: mating must be sexual or monogamous");
+        if (sex_locus && survival > 0)
+            throw std::invalid_argument("survival cannot be combined with sex_locus: sex is there decided at birth");
         if (sex_locus && sites < 3 * chromosomes)
             throw std::invalid_argument("sex_locus needs at least 3 sites per chromosome");
         if (frac_deleterious + frac_beneficial > 1 + 1e-12)
@@ -1305,7 +1309,7 @@ public:
             o["sweep"] = Json::Object{{"s", first.s}, {"h", first.h}, {"site", first.site},
                                       {"introductions", introductions}, {"antagonistic", first.antagonistic},
                                       {"lost", lost}, {"fixed", fixed}};
-            if (standard_ancestry() && !settings_.on_trait() && !first.antagonistic)
+            if (standard_ancestry() && !settings_.on_trait() && !first.antagonistic && settings_.survival == 0)
                 theory["fixation"] = fixation_probability(N, first.s, first.h,
                                                           std::min(1.0, double(first.copies) / (2 * N)));
         }
@@ -1560,6 +1564,7 @@ private:
         Sim sim;
         std::mt19937_64 event_rng;         // so that events do not disturb `sim`
         std::mt19937_64 env_rng;           // nor does the environment
+        std::uint64_t survival_seed;       // nor who lives on
         std::vector<double> env;           // its effect on each individual's trait, in SD
         Karyotype karyotype;
         std::vector<std::uint8_t> sons;    // with a young pair of sex chromosomes: see LiveRecombination
@@ -1572,6 +1577,7 @@ private:
             , sim(pop, std::uint64_t(e.settings_.seed) * 1000 + index, {}, LiveMating{&e.settings_, 0})
             , event_rng(std::uint64_t(e.settings_.seed) * 1000 + index + (std::uint64_t{1} << 40))
             , env_rng(std::uint64_t(e.settings_.seed) * 1000 + index + (std::uint64_t{1} << 42))
+            , survival_seed(std::uint64_t(e.settings_.seed) * 1000 + index + (std::uint64_t{1} << 44))
             , karyotype(e.settings_)
         {
             pop.fitness_policy().env = &env;
@@ -1702,6 +1708,11 @@ private:
                                          : LiveSelection::Proportional;
             sim.selection_policy().share = s.breeding_share;
             sim.selection_policy().size  = std::size_t(s.tournament_size);
+            if (s.survival > 0 || sim.survival()) {        // never set: results as before
+                Survival life;
+                life.rate = s.survival;
+                sim.set_survival(life, survival_seed);
+            }
             if (fitness.env_sd > 0 && env.size() != pop.size()) weather();
         }
 
@@ -1777,7 +1788,9 @@ private:
             Tracked& t = *tracked;
             const double p = t.expected, q = 1 - p, het = std::max(0.0, 1 + t.h * t.s), hom = std::max(0.0, 1 + t.s);
             const double mean = p * p * hom + 2 * p * q * het + q * q;
-            t.expected = mean > 0 ? (p * p * hom + p * q * het) / mean : p;
+            // Those who live on keep the frequency of before; the newborns have the new one.
+            const double born = mean > 0 ? (p * p * hom + p * q * het) / mean : p, stay = e.settings_.survival;
+            t.expected = stay > 0 ? stay * p + (1 - stay) * born : born;
             t.freq = frequency(t.id, t.site);
             if (t.freq == 1) t.fixed = true;       // later mutations at the site don't matter
             if (t.freq == 0) { t.lost = true; ++t.losses; }
@@ -1846,8 +1859,11 @@ private:
         for (Generation g = 0; g < n; ++g, ++gen_) {
             // Chance that two haplotypes are alike: no mutation in either, and
             // the same parent copy (1/2N) or different copies that were alike.
-            const double copies = 2 * effective_size(double(size_at_last()));
-            expected_pi_ = 1 - std::exp(-2 * settings_.mu) * (1 / copies + (1 - 1 / copies) * (1 - expected_pi_));
+            // With survival s, a step replaces 1 − s of the population: only
+            // those mutate, and variation is lost as among N / (1 − s²).
+            const double born = 1 - settings_.survival;
+            const double copies = 2 * effective_size(double(size_at_last())) / born;
+            expected_pi_ = 1 - std::exp(-2 * settings_.mu * born) * (1 / copies + (1 - 1 / copies) * (1 - expected_pi_));
             last_size_ = size_at(gen_);
             record(gen_ + 1, last_size_, std::size_t(settings_.demes));
         }
@@ -1922,7 +1938,8 @@ private:
                !settings_.sex_chromosomes && !settings_.sex_locus;
     }
     [[nodiscard]] double effective_size(double N) const {
-        return settings_.mating == "selfing" ? N * (2 - settings_.selfing_rate) / 2 : N;
+        // Per generation, which with survival s lasts 1 / (1 − s) steps: N / (1 + s).
+        return (settings_.mating == "selfing" ? N * (2 - settings_.selfing_rate) / 2 : N) / (1 + settings_.survival);
     }
 
     // ── Allele trajectories of the first replicate ──────────────────────────

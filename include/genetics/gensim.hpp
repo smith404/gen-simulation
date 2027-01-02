@@ -44,6 +44,7 @@
 #include "culture.hpp"
 #include "space.hpp"
 #include "epistasis.hpp"
+#include "life_history.hpp"
 #include "niche.hpp"
 #include "quantitative_trait.hpp"
 #include "regulatory.hpp"

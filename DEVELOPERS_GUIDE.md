@@ -124,6 +124,7 @@ done
 | `test_demographics` | Population-size schedules; genotypes, mutation, sexes and drift while the size changes; size that follows from fitness, mutational meltdown |
 | `test_space` | The landscape and its edges, neighbours against a search of everybody, distances between mates and from the mother, habitat choice, clumping with and without competition, isolation by distance |
 | `test_epistasis` | Fitness of single individuals with one and several pairs; the two-locus expectation; simulations against it with and without recombination; a fitness valley |
+| `test_life_history` | Overlapping generations: survivors keep genome, record and place; ages; diversity against the expectation; fecundity and survival by age and fitness; with threads, tree sequences, demes, changing size, learning |
 | `test_niche` | An environment per deme and per grid cell; frequency and environment against the expected course, with its overshoot; demes and places of their own |
 | `test_epigenetics` | Share and age of marks against the expectation; marks at their sites only; two kinds at once; a trait that follows a swinging optimum; marks first and mutations later when the optimum stays |
 | `test_regulatory` | Development by hand, pleiotropy and epistasis in a small network, the matrix in the genome, founders, robustness rising under selection and not without |
@@ -1401,6 +1402,42 @@ public:
 
 ---
 
+### Overlapping generations
+
+`AdvancedSimulation::set_survival(Survival, seed)` (`life_history.hpp`) lets individuals live on from one step to the next. Without it, the model is Wright–Fisher: everybody is replaced.
+
+| Member of `Survival` | Meaning |
+|---|---|
+| `rate` | Chance to live on into the next step, for everybody |
+| `max_age` | Nobody lives on at this age or beyond |
+| `chance(individual, fitness)` | The chance for one individual, in place of `rate`; it sees the age in the record |
+| `fecundity(individual)` | Multiplies the fitness with which parents are chosen, such as 0 for the young |
+
+What a step does with it:
+
+1. After fitness and the hooks `on_post_fitness` and `on_pre_selection_mut`, every individual gets its chance to live on, and fitness is multiplied by fecundity.
+2. Who lives on is drawn with random numbers of their own, which follow from the seed given to `set_survival()` and the generation. The simulation's other random numbers are untouched, so a rate of 0 gives the results without survival, bit for bit, and a run continued from a checkpoint goes on as it would have (call `set_survival()` again after `restore()`: it is not in the checkpoint; ages are).
+3. A survivor keeps its slot: genome and record are copied to the same place in the next generation, with `age` one higher. It does not keep it if the population shrinks below its slot or the slot now belongs to another deme; it is then replaced like the others.
+4. All other slots are newborns with `age` 0, made as always; their parents are drawn from everybody alive, survivors or not.
+5. Mutation passes over the survivors.
+
+Ancestry tracking records a survivor as its own two parents, and a tree sequence follows its genome through: both stay valid.
+
+If fecundity leaves nobody who can be a parent, the survivors alone are the next generation, which is then smaller; if nobody survives either, the population is extinct.
+
+For a constant `rate` s without `max_age`:
+
+| Function | Value |
+|---|---|
+| `mean_age(s)` | s / (1 − s) |
+| `generation_time(s)` | 1 / (1 − s) steps |
+| `overlap_effective_size(N, s)` | N / (1 − s²): the Wright–Fisher size that drifts as fast per step. Per generation that is N / (1 + s). |
+| `overlap_diversity(N, mu, s)` | 4 N mu / (1 + s), with `mu` per site and birth |
+
+`draw_ages(individuals, s, rng)` gives a starting population the ages it would have after a long time; otherwise all start at 0. `mean_age(individuals)` measures them.
+
+What it does not do: population size comes from the demographic schedule, not from births and deaths; survivors do not migrate; and selection policies see the fitness times fecundity of everybody, so truncation and tournaments work on that.
+
 ## 18. Event / Hook System
 
 **Header:** `events.hpp`
@@ -2347,6 +2384,8 @@ Small populations gain nothing: starting the threads costs more than they save.
 
 **Traits.** With `fitness` set to `trait`, `trait_directional` or `trait_disruptive`, `sel_coeff` is an effect on a trait, and `LiveFitness` selects for an optimum, for larger values or away from a value. That changes the meaning of every allele, so switching to or from a trait needs a restart. With `env_sd` above 0, every individual's trait also has an effect of its environment, which is not inherited. `Replicate::env` holds these effects for the individuals alive, drawn from `env_rng` after each generation, so that `sample()` and the next generation see the same values. Samples then give the heritability `h2`, the genetic share of the variance.
 
+**Who lives on.** The setting `survival` is the `rate` of a `Survival` (see “Overlapping generations” in section 17), and can be changed while running. The expected diversity, frequency spectrum, Fst and the course of an introduced allele take it into account; the expected chance of fixation is left out. It cannot be combined with `sex_locus`.
+
 **Who breeds.** `LiveSelection` turns fitness into parents: in proportion to it (`proportional`), the best `breeding_share` only (`truncation`), or the fittest of `tournament_size` random individuals (`tournament`). Individuals with fitness 0 never breed.
 
 **Young sex chromosomes.** With `sex_locus`, the last chromosome is a pair that everybody has two copies of, and the site in its middle (`Karyotype::sdr`) decides the sex: males carry the allele `Karyotype::male` there on the haplotype from their father. That copy is a Y, all others are X. Nothing else tells them apart, so they differ only as far as they have evolved to.
@@ -2408,6 +2447,7 @@ Small populations gain nothing: starting the threads costs more than they save.
 | `culture.hpp` | `Learning`, `CulturalFitness`, `teach`, `mean_learned`, `learned_share_after` |
 | `coevolution.hpp` | `Interaction`, `Coevolution`, `CoevolutionState`, `matching_allele_after` |
 | `niche.hpp` | `Environment`, `NicheFitness`, `construct_niche`, `copies_of`, `niche_after` |
+| `life_history.hpp` | `Survival`, `draw_ages`, `mean_age`, `generation_time`, `overlap_effective_size`, `overlap_diversity` |
 | `epistasis.hpp` | `EpistaticFitness`, `TwoLocus`, `two_locus_fitness`, `two_locus_after`, `two_locus_frequencies` |
 | `space.hpp` | `Landscape`, `Dispersal`, `NearbyMating`, `LocalCompetition`, `compete`, `scatter`, `differences_by_distance` |
 | `fitness_model.hpp` | `NeutralFitness`, `AdditiveFitness`, `MultiplicativeFitness`, `StabilizingSelectionFitness` |

@@ -974,6 +974,42 @@ static void test_structure_theory() {
     Engine selfing(Json::parse(R"({"settings":{"N":100,"mating":"selfing","selfing_rate":0.8,"sites":300,"mu":0.0002,"crossovers":20,"replicates":20}})"));
     selfing.advance(200, 0);
     near(mean(selfing.sample()["fis"]), 0.8 / 1.2, 0.03, "Fis under selfing");
+
+    // Overlapping generations: less diversity, as expected, and the expectation follows.
+    Engine overlap(Json::parse(R"({"settings":{"N":100,"survival":0.5,"sites":2000,"mu":0.00005,"crossovers":5,"replicates":12}})"));
+    overlap.advance(2500, 0);
+    double pi = 0;
+    for (int k = 0; k < 10; ++k) {
+        overlap.advance(50, 0);
+        pi += mean(overlap.sample()["pi"]) / 10;
+    }
+    const double expected = overlap.sample()["pi_theory"].number("pi_theory");
+    near(expected, 4 * 100 * 0.00005 / 1.5, 0.0008, "expected diversity with overlapping generations");
+    near(pi, expected, 0.0015, "diversity with overlapping generations");
+    check(rejects(R"({"settings":{"survival":0.99}})") && rejects(R"({"settings":{"survival":0.5,"sex_locus":1,"mating":"sexual","chromosomes":2}})") &&
+          !rejects(R"({"settings":{"survival":0.5,"mating":"sexual","chromosomes":3,"sex_chromosomes":1}})"),
+          "survival has its limits");
+
+    // Off, it changes nothing; and it can be changed while running.
+    auto course = [](const char* settings, bool later) {
+        Engine e(Json::parse(settings));
+        e.advance(30, 0);
+        if (later) e.apply(Json::parse(R"({"type":"set","values":{"survival":0.8}})"));
+        e.advance(30, 0);
+        return e.sample().dump();
+    };
+    const char* plain = R"({"settings":{"N":100,"sites":300,"mu":0.0002}})";
+    check(course(plain, false) == course(R"({"settings":{"N":100,"sites":300,"mu":0.0002,"survival":0}})", false), "survival 0 changes nothing");
+    check(course(plain, true) != course(plain, false), "survival can be set while running");
+
+    // A favoured allele spreads more slowly, as expected.
+    Engine sweep(Json::parse(R"({"settings":{"N":2000,"survival":0.5,"sites":100,"mu":0,"replicates":4},
+                                 "events":[{"gen":0,"type":"sweep","s":0.2,"copies":800,"site":50}]})"));
+    sweep.advance(20, 0);
+    const Json then = sweep.sample();
+    const double theory = then["track_theory"].number("track_theory");
+    check(theory > 0.3 && theory < 0.45, "the expectation for an allele under selection is slower");
+    near(mean(then["track"]), theory, 0.03, "and the allele follows it");
 }
 
 static void test_fixation_theory() {

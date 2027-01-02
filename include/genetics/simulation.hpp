@@ -33,6 +33,7 @@
 
 #include "ancestry.hpp"
 #include "demographics.hpp"
+#include "life_history.hpp"
 #include "events.hpp"
 #include "gc.hpp"
 #include "mating_system.hpp"
@@ -42,11 +43,13 @@
 #include "tree_sequence.hpp"
 #include "types.hpp"
 
+#include <algorithm>
 #include <concepts>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <random>
 #include <stdexcept>
@@ -288,6 +291,22 @@ public:
         return *this;
     }
 
+    /// Let individuals live on from one step to the next: generations then
+    /// overlap.  See life_history.hpp.  A survivor keeps its genome, without
+    /// new mutations, and its record, a step older; it keeps its place too,
+    /// unless the population shrinks below it or its deme has moved.
+    ///
+    /// Who survives is decided by random numbers of their own, which follow
+    /// from `seed` and the generation.  Without survival the results are
+    /// those without this call.
+    AdvancedSimulation& set_survival(Survival survival, std::uint64_t seed = 0x5eed'a9e5ULL) {
+        survival.check();
+        survival_ = std::move(survival);
+        survival_seed_ = seed;
+        return *this;
+    }
+    [[nodiscard]] const std::optional<Survival>& survival() const noexcept { return survival_; }
+
     /// Record the genealogy of all sites and the mutations on it, from the next
     /// generation on.  This does not change the results.  See tree_sequence().
     /// `min_edges` is for TreeSequenceRecorder.
@@ -370,6 +389,21 @@ public:
         if (events_.on_pre_selection_mut)
             events_.on_pre_selection_mut(g, pop_);
 
+        // ── Overlapping generations: who would live on, and who breeds ──────
+        const bool overlap = survival_ && (survival_->active() || survival_->fecundity);
+        std::vector<double> chances;
+        if (overlap) {
+            const auto& w = pop_.fitness();
+            const auto& who = pop_.individuals();
+            chances.resize(who.size());
+            for (std::size_t i = 0; i < who.size(); ++i) chances[i] = survival_->chance_of(who[i], w[i]);
+            if (survival_->fecundity) {
+                std::vector<Fitness> scaled = w;
+                for (std::size_t i = 0; i < who.size(); ++i) scaled[i] *= std::max(0.0, survival_->fecundity(who[i]));
+                pop_.set_fitness(std::move(scaled));
+            }
+        }
+
         // ── Demographics: set the number of offspring ───────────────────────
         // The current parents produce however many offspring the schedule asks
         // for, so a size change needs no resampling of genotypes.
@@ -399,6 +433,9 @@ public:
                 }
             }
         }
+        // Slot i of the next generation is the survivor source[i], or a newborn.
+        std::vector<std::size_t> source;
+        if (overlap) source = choose_survivors(g, chances);
         const std::size_t N = pop_.offspring_size();
         if (N == 0) {
             pop_.die_out();
@@ -410,9 +447,16 @@ public:
         if (tracker_) tracker_->begin_generation(g);
         std::vector<InheritedSegment> segments[2];
         if (trees_) trees_->begin(pop_, g);
+        if (overlap) pop_.begin_overlap();
 
-        if (threads_ > 0) produce_in_blocks(N, next_parents);
+        if (threads_ > 0) produce_in_blocks(N, next_parents, source);
         else for (std::size_t i = 0; i < N; ++i) {
+            if (overlap && source[i] != kNewborn) {
+                pop_.copy_genome(source[i], i);
+                survived(i, source[i]);
+                continue;
+            }
+            if (overlap) pop_.newborn_record(i);
             ParentPair pair = next_parents(i);
             std::size_t p0 = pair.parent0;
             std::size_t p1 = pair.parent1;
@@ -444,6 +488,9 @@ public:
 
         // ── 4. Mutation ─────────────────────────────────────────────────────
         pop_.mutate(g, rng_);
+        // Those who lived on are not born again: they have no new mutations.
+        for (std::size_t i = 0; i < source.size(); ++i)
+            if (source[i] != kNewborn) pop_.copy_genome(source[i], i);
         if (trees_) trees_->add_mutations(pop_);
 
         if (events_.on_post_mutation)
@@ -553,10 +600,54 @@ private:
         }
     }
 
+    static constexpr std::size_t kNewborn = std::numeric_limits<std::size_t>::max();
+
+    /// For every slot of the next generation, the individual that lives on in
+    /// it, or kNewborn.  A survivor keeps its slot if that is still there and
+    /// still of its deme.  Where nobody can be a parent, the survivors are the
+    /// next generation.
+    std::vector<std::size_t> choose_survivors(Generation g, const std::vector<double>& chances) {
+        const auto& who = pop_.individuals();
+        std::mt19937_64 rng(detail::block_seed(survival_seed_, g));
+        std::uniform_real_distribution<double> unit(0.0, 1.0);
+        std::vector<char> lives(who.size());
+        for (std::size_t i = 0; i < who.size(); ++i) lives[i] = unit(rng) < chances[i];     // one number each, whoever lives
+
+        if (pop_.offspring_size() == 0 && !migration_) {
+            std::vector<Individual> records;
+            std::vector<std::size_t> source;
+            for (std::size_t i = 0; i < who.size(); ++i)
+                if (lives[i]) { records.push_back(who[i]); source.push_back(i); }
+            pop_.set_offspring_records(std::move(records));
+            return source;
+        }
+        const std::size_t N = pop_.offspring_size();
+        const auto& next = pop_.offspring_individuals();
+        std::vector<std::size_t> source(N, kNewborn);
+        for (std::size_t i = 0; i < std::min(N, who.size()); ++i)
+            if (lives[i] && next[i].deme == who[i].deme) source[i] = i;
+        return source;
+    }
+
+    /// Slot `i` is the individual `from`, who lived on: its genome is there.
+    void survived(std::size_t i, std::size_t from) {
+        pop_.keep_record(from, i);
+        if (trees_) {
+            std::vector<InheritedSegment> whole;
+            for (std::size_t k = 0; k < 2; ++k) {
+                whole = {{0, pop_.storage().num_sites(), 2 * from + k}};
+                trees_->add(pop_, 2 * i + k, whole);
+            }
+        }
+        if (tracker_) tracker_->record_birth(i, from, from);
+    }
+
     // Offspring made by several threads: see set_threads().
-    void produce_in_blocks(std::size_t N, std::function<ParentPair(std::size_t)>& next_parents) {
+    void produce_in_blocks(std::size_t N, std::function<ParentPair(std::size_t)>& next_parents,
+                           const std::vector<std::size_t>& source) {
+        auto lives = [&](std::size_t i) { return !source.empty() && source[i] != kNewborn; };
         std::vector<ParentPair> parents(N);
-        for (std::size_t i = 0; i < N; ++i) parents[i] = next_parents(i);
+        for (std::size_t i = 0; i < N; ++i) if (!lives(i)) parents[i] = next_parents(i);
         const std::uint64_t seed = rng_();
         std::vector<std::vector<InheritedSegment>> segments(trees_ ? 2 * N : 0);
 
@@ -566,7 +657,9 @@ private:
             std::mt19937_64 rng(detail::block_seed(seed, block));
             for (std::size_t i = begin; i < end; ++i) {
                 const ParentPair& pair = parents[i];
-                if (pair.clonal) {
+                if (lives(i)) {
+                    pop_.copy_genome(source[i], i);
+                } else if (pair.clonal) {
                     pop_.clone(pair.parent0, i);
                     if (trees_)
                         for (std::size_t k = 0; k < 2; ++k)
@@ -581,6 +674,8 @@ private:
         pop_.end_parallel_offspring();
 
         for (std::size_t i = 0; i < N; ++i) {
+            if (lives(i)) { survived(i, source[i]); continue; }
+            if (!source.empty()) pop_.newborn_record(i);
             const ParentPair& pair = parents[i];
             pop_.inherit(i, pair.parent0, pair.clonal ? pair.parent0 : pair.parent1, rng_);
             if (trees_)
@@ -718,6 +813,8 @@ private:
     std::size_t                    initial_N_ = 0;  // size before its first event
     std::function<void(PopType&, Generation, std::mt19937_64&)> trait_selection_;
     std::optional<MigrationMatrix> migration_;
+    std::optional<Survival>        survival_;
+    std::uint64_t                  survival_seed_ = 0;
     std::optional<AncestryTracker> tracker_;
     std::optional<TreeSequenceRecorder<std::remove_cvref_t<
         decltype(std::declval<PopType&>().storage())>>> trees_;
