@@ -81,6 +81,9 @@ public:
     [[nodiscard]] const std::vector<Individual>& offspring_individuals() const noexcept {
         return next_individuals_.empty() ? individuals_ : next_individuals_;
     }
+    [[nodiscard]] std::vector<Individual>& offspring_individuals() noexcept {
+        return next_individuals_.empty() ? individuals_ : next_individuals_;
+    }
 
     // ── Policy access (for inspection / hot-swap) ───────────────────────────
     [[nodiscard]] const MutationPolicy& mutation_policy() const noexcept { return mut_policy_; }

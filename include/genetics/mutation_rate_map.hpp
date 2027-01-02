@@ -144,8 +144,9 @@ struct MappedMutation {
         std::uniform_real_distribution<double> u(0.0, cw.back());
 
         for (std::size_t h = 0; h < H; ++h) {
-            AlleleID* row = storage.offspring_hap_ptr(h);
             std::size_t n_mut = pois(rng);
+            if (n_mut == 0) continue;
+            AlleleID* row = storage.offspring_hap_ptr(h);
 
             for (std::size_t m = 0; m < n_mut; ++m) {
                 double r = u(rng);
@@ -212,8 +213,9 @@ struct RegionalDFEMutation {
         std::uniform_real_distribution<double> u(0.0, cw.back());
 
         for (std::size_t h = 0; h < H; ++h) {
-            AlleleID* row = storage.offspring_hap_ptr(h);
             std::size_t n_mut = pois(rng);
+            if (n_mut == 0) continue;
+            AlleleID* row = storage.offspring_hap_ptr(h);
 
             for (std::size_t m = 0; m < n_mut; ++m) {
                 double r = u(rng);
