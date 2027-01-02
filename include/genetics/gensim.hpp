@@ -43,6 +43,7 @@
 #include "selfish.hpp"
 #include "culture.hpp"
 #include "space.hpp"
+#include "epistasis.hpp"
 #include "niche.hpp"
 #include "quantitative_trait.hpp"
 #include "regulatory.hpp"

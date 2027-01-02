@@ -123,6 +123,7 @@ done
 | `test_chromosome` | X, Y and mitochondrial DNA along lines of descent and in simulations, drift, fitness, exports |
 | `test_demographics` | Population-size schedules; genotypes, mutation, sexes and drift while the size changes; size that follows from fitness, mutational meltdown |
 | `test_space` | The landscape and its edges, neighbours against a search of everybody, distances between mates and from the mother, habitat choice, clumping with and without competition, isolation by distance |
+| `test_epistasis` | Fitness of single individuals with one and several pairs; the two-locus expectation; simulations against it with and without recombination; a fitness valley |
 | `test_niche` | An environment per deme and per grid cell; frequency and environment against the expected course, with its overshoot; demes and places of their own |
 | `test_epigenetics` | Share and age of marks against the expectation; marks at their sites only; two kinds at once; a trait that follows a swinging optimum; marks first and mutations later when the optimum stays |
 | `test_regulatory` | Development by hand, pleiotropy and epistasis in a small network, the matrix in the genome, founders, robustness rising under selection and not without |
@@ -766,6 +767,17 @@ construct_niche(sim, env, copies_of(50, user), -0.05);
 - **Where.** `Environment::cell_of(individual)` is the deme, or the grid cell of the position; individuals without a deme are in the first. With `space.hpp` the environment changes where the carriers live.
 - Fitness is read on several threads with `set_threads()`; the environment changes on one, between generations.
 - A checkpoint does not hold the environment: save `env->state` with it.
+
+### Fitness that depends on pairs of alleles: epistasis
+
+`epistasis.hpp` has `EpistaticFitness<Base>`: the fitness of `Base` (by default `MultiplicativeFitness`), times 1 + effect for every pair of alleles that the individual carries both of. `add(site_a, allele_a, site_b, allele_b, effect)` adds a pair.
+
+- **Carrying.** An allele counts on either copy, and the two need not be on the same one. One copy of each is therefore enough for the whole effect; how many copies there are matters only through the base.
+- **Several pairs** multiply. A factor below 0 counts as 0, so an effect of −1 or less makes the combination lethal.
+- **The base** may be any fitness policy, also one that reads the individual's record, such as `CulturalFitness`.
+- **Expectation.** `two_locus_after(state, fitness, r)` gives the frequencies of the four haplotypes (`TwoLocus`: neither, A only, B only, both) a generation later in a large population with random mating, where the sites recombine with probability `r`. `two_locus_fitness(s_a, h_a, s_b, h_b, effect)` is the table of fitness that `EpistaticFitness<MultiplicativeFitness>` gives, and `two_locus_frequencies()` counts the haplotypes in a storage.
+- **What to expect of it.** Two alleles that are costly alone and good together face a valley: below a threshold frequency both are lost. Because one copy of each carries the advantage and two copies cost more, they settle short of fixation beyond it. Linked sites keep an association that free recombination takes apart.
+- Without pairs, or with effects of 0, the results are those of the base, bit for bit.
 
 ## 11. Selection Policies
 
@@ -2302,7 +2314,7 @@ Small populations gain nothing: starting the threads costs more than they save.
 
 **How it works.** The library fixes its models at compile time. `Engine` uses one `Population` type whose policies can be adjusted at run time: `DFEMutation` with a `MixtureDFE`, `LiveRecombination`, `LiveFitness`, `LiveSelection` and `LiveMating`. The page asks gensim to advance a simulation to a generation (`/api/run`) and then asks every tenth of a second what is new (`/api/poll`). See “Runs” below.
 
-**Models.** What the settings of `Engine` cannot express is a model in `models.hpp`: a small simulation built from the library, as in the examples of the README, with a few parameters, the numbers it reports (its columns), the charts to draw from them and, where one is known, the course to expect in a large population. There are nine: `meiotic_drive`, `gene_drive`, `inversion`, `culture`, `marks`, `niche`, `space`, `networks` and `host_parasite`.
+**Models.** What the settings of `Engine` cannot express is a model in `models.hpp`: a small simulation built from the library, as in the examples of the README, with a few parameters, the numbers it reports (its columns), the charts to draw from them and, where one is known, the course to expect in a large population. There are ten: `epistasis`, `meiotic_drive`, `gene_drive`, `inversion`, `culture`, `marks`, `niche`, `space`, `networks` and `host_parasite`.
 
 - **Engine stays the only door.** Settings that name a model (`{"model": "gene_drive", "cost": 0.4}`) make `Engine` run it in place of its replicates (`Engine::start_model()`), so `Api`, the saved runs and `gensim run` need to know nothing about models. Of `Settings`, only `N`, `replicates`, `seed` and `sites` then mean anything. A model has no events, no family trees and no analysis of linkage: `apply()`, `ancestry()` and the `trees` format throw, and `ld_decay()`, `ld_along()` and `pca()` are empty.
 - **Samples.** `sample()` gives `{"g", "n", "values": {column: [for each replicate]}, "expected": {column: value}}`. The page turns the columns into statistics like those of the standard simulation (`flatten()`), so its charts, tables, comparison and export treat both alike.
@@ -2396,6 +2408,7 @@ Small populations gain nothing: starting the threads costs more than they save.
 | `culture.hpp` | `Learning`, `CulturalFitness`, `teach`, `mean_learned`, `learned_share_after` |
 | `coevolution.hpp` | `Interaction`, `Coevolution`, `CoevolutionState`, `matching_allele_after` |
 | `niche.hpp` | `Environment`, `NicheFitness`, `construct_niche`, `copies_of`, `niche_after` |
+| `epistasis.hpp` | `EpistaticFitness`, `TwoLocus`, `two_locus_fitness`, `two_locus_after`, `two_locus_frequencies` |
 | `space.hpp` | `Landscape`, `Dispersal`, `NearbyMating`, `LocalCompetition`, `compete`, `scatter`, `differences_by_distance` |
 | `fitness_model.hpp` | `NeutralFitness`, `AdditiveFitness`, `MultiplicativeFitness`, `StabilizingSelectionFitness` |
 | `selection.hpp` | `FitnessProportionate`, `TournamentSelection`, `TruncationSelection`, `RankSelection`, `BoltzmannSelection` |
