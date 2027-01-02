@@ -129,7 +129,7 @@ done
 | `test_tree_sequence` | Recorded genealogies and mutations reproduce the genotypes exactly; coalescence times |
 | `test_output` | The exact contents of every export format |
 | `test_core` | Monogamy, extinction, zero rates, mixture DFEs, checkpoints |
-| `test_app` | The web app (§33): statistics, theory, exact repetition of saved runs, HTTP server |
+| `test_app` | The web app (§33): statistics, theory, planned events and splits, exact repetition of saved runs, HTTP server |
 
 Run `test_app` from the root of the repository. GitHub Actions (`.github/workflows/tests.yml`) builds the demo, the complete programs in the README and all tests with GCC and Clang, with warnings as errors, on every pull request. New files named `tests/test_*.cpp` are included automatically.
 
@@ -1922,7 +1922,7 @@ for (int t = 0; t < num_threads; ++t)
 
 | File | Role |
 |------|------|
-| `engine.hpp` | `Settings`, `Engine` (replicates, demes, events, sampling), `Census` (statistics), theory |
+| `engine.hpp` | `Settings`, `Course` (what events do to the settings and the size), `Engine` (replicates, demes, events, sampling), `Census` (statistics), theory |
 | `api.hpp` | Turns JSON requests into `Engine` calls; keeps up to 4 simulations, one per open page |
 | `server.hpp` | Single-threaded HTTP server using `poll()`, POSIX only |
 | `cli.hpp` | `gensim serve`, `gensim run`, `gensim help` |
@@ -1933,6 +1933,10 @@ for (int t = 0; t < num_threads; ++t)
 **How it works.** The library fixes its models at compile time. `Engine` uses one `Population` type whose policies can be adjusted at run time: `DFEMutation` with a `MixtureDFE`, `LiveRecombination`, `LiveFitness` and `LiveMating`. The page drives the simulation: each `/api/advance` request runs some generations within a time budget and returns samples. Nothing runs between requests.
 
 **Repeatable runs.** Results depend only on the settings and on the events with their generations, never on timing, sampling or the number of threads. Keep it that way when adding features: draw random numbers for events from `Replicate::event_rng`, and change a running simulation only through `Engine::apply()`, which logs the event. `test_repeatable` checks this.
+
+**Events.** `Course` holds the settings and the population size as the events so far leave them, and knows what each event needs (`check`) and does (`carry_out`): `set`, `bottleneck`, `growth`, `split` and `sweep`. The engine follows one `Course`; to look ahead it runs a copy through the planned events. That gives `state()["outlook"]`, the sizes to come, next to `state()["history"]`, those so far. An event is carried out now with `Engine::apply()`, or planned with `Engine::schedule()` and dropped again with `Engine::cancel()`. All three refuse a change after which a planned event could not happen, so a planned event never fails when its generation comes. To add an event, handle it in both functions of `Course` and, if it does more than change settings or size, in `Engine::apply()`; then add it to the event menu and to `describe()` in the page.
+
+**Subpopulations.** They are consecutive, equal blocks of individuals, so nothing is stored for them. A `split` event changes their number to a multiple or a divisor of what it was: then every block divides into equal blocks, or neighbours join. The page shows the migration rate whenever a run has several subpopulations at some time.
 
 **Traits.** With `fitness` set to `trait`, `sel_coeff` is an effect on a trait and `LiveFitness` applies stabilizing selection. That changes the meaning of every allele, so switching needs a restart.
 

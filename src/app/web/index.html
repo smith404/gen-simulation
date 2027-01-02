@@ -58,7 +58,10 @@ legend { font-weight: 600; padding: 0 4px; margin-left: -4px; }
 .note { color: var(--ink-2); font-size: 12px; margin: 8px 0 0; }
 fieldset > button { margin-top: 10px; width: 100%; }
 fieldset hr { border: 0; border-top: 1px solid var(--grid); margin: 12px 0 4px; }
-#log { margin: 8px 0 0; padding: 0; list-style: none; font-size: 12px; color: var(--ink-2); max-height: 160px; overflow: auto; }
+#log, #planned { margin: 8px 0 0; padding: 0; list-style: none; font-size: 12px; color: var(--ink-2); max-height: 160px; overflow: auto; }
+#planned { color: var(--ink); }
+#planned li { display: flex; gap: 6px; align-items: baseline; justify-content: space-between; }
+#planned:empty, #log:empty { display: none; }
 
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 12px; margin-bottom: 12px; }
 .tile { padding: 10px 12px; }
@@ -126,7 +129,7 @@ dialog h2 { margin: 0 0 12px; font-size: 18px; }
       <option value="monogamous">Monogamous</option><option value="selfing">Partial selfing</option>
       <option value="clonal">Clonal</option></select></div>
     <div class="field" data-if="mating=selfing"><label for="selfing_rate">Selfing rate</label><input type="number" id="selfing_rate"></div>
-    <div class="field" data-if="demes>1"><label for="migration">Migration rate</label><input type="number" id="migration"></div>
+    <div class="field" data-if="structured>0"><label for="migration">Migration rate</label><input type="number" id="migration"></div>
   </fieldset>
   <fieldset><legend>Mutation and selection</legend>
     <div class="field"><label for="mu">Mutation rate per site</label><input type="number" id="mu"></div>
@@ -146,20 +149,25 @@ dialog h2 { margin: 0 0 12px; font-size: 18px; }
     <p class="note">Everything above can be changed while the simulation runs, except to or from a trait optimum.</p>
   </fieldset>
   <fieldset><legend>Events</legend>
-    <div class="field"><label for="sweep-s">Selection coefficient, s</label><input type="number" id="sweep-s" min="-1" max="1" step="any" value="0.1"></div>
-    <div class="field" data-if="fitness!trait"><label for="sweep-h">Dominance, h</label><input type="number" id="sweep-h" min="0" max="1" step="any" value="0.5"></div>
-    <div class="field"><label for="sweep-copies">Starting copies</label><input type="number" id="sweep-copies" min="1" max="20000" value="1"></div>
-    <label class="check"><input type="checkbox" id="sweep-again" checked> Introduce it again whenever it is lost</label>
-    <button id="sweep">Introduce a mutation</button>
-    <hr>
-    <div class="field"><label for="bn-size">Reduced size</label><input type="number" id="bn-size" min="2" max="10000" value="10"></div>
-    <div class="field"><label for="bn-duration">Generations</label><input type="number" id="bn-duration" min="1" max="1000000" value="20"></div>
-    <button id="bottleneck">Start a bottleneck</button>
-    <hr>
-    <div class="field"><label for="gr-rate">Growth rate</label><input type="number" id="gr-rate" min="0.0001" max="1" step="any" value="0.02"></div>
-    <div class="field"><label for="gr-max">Grow to</label><input type="number" id="gr-max" min="2" max="10000" value="1000"></div>
-    <button id="growth">Start growing</button>
-    <ul id="log"></ul>
+    <div class="field wide"><label for="event">Event</label><select id="event">
+      <option value="sweep">New mutation</option><option value="bottleneck">Bottleneck</option>
+      <option value="growth">Growth</option><option value="split">Split or merge</option>
+      <option value="migration">Migration rate</option></select></div>
+    <div class="field" data-if="event=sweep"><label for="sweep-s">Selection coefficient, s</label><input type="number" id="sweep-s" min="-1" max="1" step="any" value="0.1"></div>
+    <div class="field" data-if="event=sweep&fitness!trait"><label for="sweep-h">Dominance, h</label><input type="number" id="sweep-h" min="0" max="1" step="any" value="0.5"></div>
+    <div class="field" data-if="event=sweep"><label for="sweep-copies">Starting copies</label><input type="number" id="sweep-copies" min="1" max="20000" value="1"></div>
+    <label class="check" data-if="event=sweep"><input type="checkbox" id="sweep-again" checked> Introduce it again whenever it is lost</label>
+    <div class="field" data-if="event=bottleneck"><label for="bn-size">Reduced size</label><input type="number" id="bn-size" min="2" max="10000" value="10"></div>
+    <div class="field" data-if="event=bottleneck"><label for="bn-duration">Generations</label><input type="number" id="bn-duration" min="1" max="1000000" value="20"></div>
+    <div class="field" data-if="event=growth"><label for="gr-rate">Growth rate</label><input type="number" id="gr-rate" min="0.0001" max="1" step="any" value="0.02"></div>
+    <div class="field" data-if="event=growth"><label for="gr-max">Grow to</label><input type="number" id="gr-max" min="2" max="10000" value="1000"></div>
+    <div class="field" data-if="event=split"><label for="ev-demes">Subpopulations</label><input type="number" id="ev-demes" min="1" max="10" value="2"></div>
+    <p class="note" data-if="event=split">Every subpopulation splits into equal parts, or they merge: the number must be a multiple or a divisor of the current one.</p>
+    <div class="field" data-if="event=migration"><label for="ev-migration">Migration rate</label><input type="number" id="ev-migration" min="0" max="1" step="any" value="0.01"></div>
+    <div class="field"><label for="ev-gen">In generation</label><input type="number" id="ev-gen" min="0" max="1000000" step="1" placeholder="Now"></div>
+    <button id="ev-add">Do it now</button>
+    <ul id="planned" aria-label="Planned events"></ul>
+    <ul id="log" aria-label="Past events"></ul>
   </fieldset>
   <fieldset><legend>Starting conditions</legend>
     <div class="field"><label for="sites">Sites in the genome</label><input type="number" id="sites"></div>
@@ -229,6 +237,8 @@ const PRESETS = [
     events: [{ gen: 50, type: 'sweep', s: 0.1, h: 0.5, copies: 1, reintroduce: true }] },
   { name: 'Bottleneck', stop: 800, settings: { N: 500, init_sites: 150, init_freq: 0.3, mu: 2e-5, replicates: 5 },
     events: [{ gen: 200, type: 'bottleneck', size: 10, duration: 20 }] },
+  { name: 'A population splits', stop: 1000, settings: { N: 400, init_sites: 100, init_freq: 0.3, mu: 2e-5, migration: 0, replicates: 6 },
+    events: [{ gen: 200, type: 'split', demes: 2 }, { gen: 600, type: 'set', values: { migration: 0.05 } }] },
   { name: 'Islands with migration', stop: 1000, settings: { N: 400, demes: 4, migration: 0.005, init_sites: 50, mu: 2e-5, replicates: 10 } },
   { name: 'Inbreeding by selfing', stop: 1000, settings: { N: 300, mating: 'selfing', selfing_rate: 0.8, init_sites: 50, mu: 2e-5 } },
   { name: 'Harmful mutations', stop: 1000, settings: { N: 200, mu: 1e-4, frac_deleterious: 0.9, mean_deleterious: 0.05, dominance: 0.3, crossovers: 3 } },
@@ -238,7 +248,7 @@ const PRESETS = [
 
 // ── State ───────────────────────────────────────────────────────────────────
 let sim = null;          // {id, initial, samples, lines, state, ld, gen}
-let plan = [];           // events that come with an example or settings file
+let plan = [];           // events with their generations: from an example or settings file, or planned here
 let running = 0;         // id of the active loop, 0 when paused
 let runs = 0;
 
@@ -290,11 +300,17 @@ function writeForm(s) {
 function showFields() {
   document.querySelectorAll('[data-if]').forEach(el => {
     el.hidden = !el.dataset.if.split('&').every(test => {
-      const [, key, op, value] = test.match(/(\w+)([=>!])(.*)/), now = $(key).value;
+      const [, key, op, value] = test.match(/(\w+)([=>!])(.*)/), now = key === 'structured' ? structured() : $(key).value;
       return op === '=' ? now === value : op === '!' ? now !== value : Number(now) > Number(value);
     });
   });
   document.querySelector('label[for=sweep-s]').textContent = $('fitness').value === 'trait' ? 'Effect on the trait' : 'Selection coefficient, s';
+}
+/// Are there several subpopulations at any time, so that migration matters?
+function structured() {
+  const S = sim?.state;
+  return $('demes').value > 1 || plan.some(e => e.type === 'split') ||
+    (S && (S.settings.demes > 1 || [...S.log, ...S.pending].some(e => e.type === 'split'))) ? 1 : 0;
 }
 function clearErrors() {
   document.querySelectorAll('.bad').forEach(el => el.classList.remove('bad'));
@@ -309,7 +325,7 @@ async function replaceSimulation() {
   pause();
   try {
     const settings = readForm();
-    const r = await call('create', () => ({ settings, events: plan, replaces: sim ? sim.id : null }));
+    const r = await call('create', () => ({ settings, events: plan, replaces: sim ? sim.id : null, until: stopAt() }));
     sim = { id: r.id, initial: settings, samples: [], lines: new Map(), every: 1, ld: [] };
     addSamples([r.sample]);
     setState(r.state);
@@ -321,6 +337,7 @@ async function replaceSimulation() {
 function setState(state) {
   sim.state = state;
   sim.gen = state.generation;
+  showFields();
   render();
 }
 
@@ -349,7 +366,7 @@ function addSamples(samples) {
 
 async function advance(generations, budget, every) {
   const s = sim;
-  const r = await call('advance', () => ({ id: s.id, generations, every: every || s.every, budget_ms: budget }));
+  const r = await call('advance', () => ({ id: s.id, generations, every: every || s.every, budget_ms: budget, until: stopAt() }));
   if (s !== sim) return;
   addSamples(r.samples);
   setState(r.state);
@@ -399,14 +416,37 @@ async function fetchLD() {
     if (s === sim) { s.ld = r.ld; render(); }
   } catch (e) { /* the next request reports any problem */ }
 }
-async function sendEvent(event) {
+/// Carry out an event now, or plan it for generation `gen`.
+async function sendEvent(event, gen = null) {
   clearErrors();
   await creating;
   if (!sim) return;
   try {
-    const s = sim, r = await call('event', () => ({ id: s.id, event }));
-    if (s === sim) setState(r.state);
+    const s = sim, r = await call('event', () => ({ id: s.id, event, gen, until: stopAt() }));
+    if (s !== sim) return;
+    if (gen !== null) plan.push({ ...event, gen });    // comes again after a restart
+    setState(r.state);
   } catch (e) { fail(e); }
+}
+const canonical = e => JSON.stringify(e, (_, v) => v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort()) : v);
+async function cancelEvent(index) {
+  clearErrors();
+  try {
+    const s = sim, gone = canonical(s.state.pending[index]);
+    const r = await call('cancel', () => ({ id: s.id, index, until: stopAt() }));
+    if (s !== sim) return;
+    const k = plan.findIndex(e => canonical(e) === gone);
+    if (k >= 0) plan.splice(k, 1);
+    setState(r.state);
+  } catch (e) { fail(e); }
+}
+async function refreshState() {                    // the outlook reaches as far as “Stop at”
+  const s = sim;
+  if (!s) return;
+  try {
+    const r = await call('state', () => ({ id: s.id, until: stopAt() }));
+    if (s === sim) setState(r.state);
+  } catch (e) { /* the next request reports any problem */ }
 }
 
 // ── Numbers ─────────────────────────────────────────────────────────────────
@@ -441,7 +481,14 @@ function add(parent, name, attrs, text) {
   return e;
 }
 const H = 212, M = { l: 50, r: 12, t: 8, b: 34 };
-const NAMES = { sweep: 'mutation introduced', bottleneck: 'bottleneck', growth: 'growth starts', set: 'settings changed' };
+function describe(e) {
+  const option = (k, v) => [...$(k).options].find(o => o.value === v)?.text;
+  return e.type === 'set' ? Object.entries(e.values).map(([k, v]) => `${LABELS[k]} → ${$(k).tagName === 'SELECT' ? option(k, v) : fmt(v)}`).join(', ')
+    : e.type === 'sweep' ? `new mutation, ${onTrait() ? 'effect' : 's'} = ${fmt(e.s)}`
+    : e.type === 'bottleneck' ? `${fmt(e.size)} individuals for ${fmt(e.duration)} generations`
+    : e.type === 'split' ? (e.demes === 1 ? 'subpopulations merge into one' : `${e.demes} subpopulations`)
+    : `growth to ${fmt(e.max)}`;
+}
 
 // Each card has: title, text, draw(plot) → {keys, hover}, table() → {head, rows}, and shown().
 class Card {
@@ -469,7 +516,9 @@ class Card {
       this.hover();
     });
     for (const type of ['pointerleave', 'blur']) this.svg.addEventListener(type, () => { this.at = null; this.hover(); });
+    this.svg.addEventListener('click', () => { if (this.at && this.onClick) this.onClick(this.at); });
     this.svg.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && this.at && this.onClick) return this.onClick(this.at);
       const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
       if (!d) return;
       e.preventDefault();
@@ -497,6 +546,8 @@ class Card {
     this.svg.setAttribute('aria-label', this.title + '. ' + (r.summary || ''));
     this.stops = r.stops;
     this.onHover = r.hover;
+    this.onClick = r.click;
+    this.svg.style.cursor = r.click ? 'pointer' : '';
     this.overlay = add(this.svg, 'g', {});
     if (this.at) this.hover();
   }
@@ -576,7 +627,7 @@ function nearest(xs, x) {
   return best;
 }
 function eventRows(x, px) {
-  return sim.state.log.filter(e => Math.abs(x(e.gen) - px) < 5).map(e => ['Event', NAMES[e.type] + ', generation ' + e.gen]);
+  return sim.state.log.filter(e => Math.abs(x(e.gen) - px) < 5).map(e => ['Generation ' + e.gen, describe(e)]);
 }
 
 /// A statistic over time: every replicate thin, their mean bold, theory dashed.
@@ -636,6 +687,65 @@ const kindOf = s => s < 0 ? 1 : s > 0 ? 2 : 0;
 
 const cards = [
   new Card({
+    title: 'Population history', text: 'Individuals and subpopulations over the whole run, with the events that are planned. Click a generation to plan an event for it.', shown: () => true,
+    draw(c) {
+      // [generation, individuals, subpopulations] wherever they change
+      const S = sim.state, now = sim.gen, end = Math.max(stopAt(), now, 10), P = [...S.history, ...S.outlook].filter(p => p[0] <= end);
+      const { x, y } = c.axes(0, end, 0, Math.max(...P.map(p => p[1])) * 1.06, 'Generation');
+      const pieces = [];                             // [from, to, individuals, subpopulations], cut at the present
+      P.forEach((p, i) => {
+        const to = i + 1 < P.length ? P[i + 1][0] : end;
+        if (p[0] < now && to > now) pieces.push([p[0], now, p[1], p[2]], [now, to, p[1], p[2]]);
+        else if (to > p[0]) pieces.push([p[0], to, p[1], p[2]]);
+      });
+      for (const future of [false, true]) {
+        let area = '', line = '', borders = '';
+        for (const q of pieces.filter(q => (q[0] >= now) === future)) {
+          const a = x(q[0]).toFixed(1), b = x(q[1]).toFixed(1), h = y(q[2]).toFixed(1);
+          area += `M${a} ${y(0)}V${h}H${b}V${y(0)}Z`;
+          line += (line ? `V${h}` : `M${a} ${h}`) + `H${b}`;
+          for (let k = 1; k < q[3]; ++k) borders += `M${a} ${y(q[2] * k / q[3]).toFixed(1)}H${b}`;
+        }
+        if (!line) continue;
+        add(c.svg, 'path', { d: area, fill: 'var(--s1)', 'fill-opacity': future ? 0.1 : 0.28 });
+        if (borders) add(c.svg, 'path', { d: borders, fill: 'none', stroke: 'var(--surface)', 'stroke-width': 2 });
+        add(c.svg, 'path', { d: line, fill: 'none', stroke: 'var(--s1)', 'stroke-linejoin': 'round', ...(future ? STYLE.expected : STYLE.mean) });
+      }
+      const events = [...S.log.map(e => [e, false]), ...S.pending.filter(e => e.gen <= end).map(e => [e, true])];
+      for (const [e, planned] of events) {
+        add(c.svg, 'line', { x1: x(e.gen), x2: x(e.gen), y1: M.t, y2: H - M.b, stroke: 'var(--axis)', ...(planned ? { 'stroke-dasharray': '3 3' } : {}) });
+        add(c.svg, 'circle', { cx: x(e.gen), cy: M.t, r: 3.5, fill: planned ? 'var(--surface)' : 'var(--ink-2)', stroke: 'var(--ink-2)', 'stroke-width': 1.5 });
+      }
+      if (now > 0 && now < end) add(c.svg, 'line', { x1: x(now), x2: x(now), y1: M.t, y2: H - M.b, stroke: 'var(--ink-2)' });
+      const generation = p => Math.max(0, Math.min(end, Math.round((p.x - M.l) / (c.width - M.l - M.r) * end)));
+      const sizeAt = g => P.filter(p => p[0] <= g).pop() || P[0], latest = sizeAt(now);
+      const keys = [['So far', 'mean', 'var(--s1)']];
+      if (now < end) keys.push(['Planned', 'expected', 'var(--s1)']);
+      return {
+        keys, stops: [...new Set([...P.map(p => p[0]), ...events.map(e => e[0].gen), now])].sort((a, b) => a - b).map(x),
+        summary: `${fmt(latest[1])} individuals in ${latest[2]} subpopulation${latest[2] > 1 ? 's' : ''} at generation ${now}; ${S.pending.length} events planned.`,
+        hover(p, layer) {
+          const g = generation(p), q = sizeAt(g), px = x(g);
+          add(layer, 'line', { x1: px, x2: px, y1: M.t, y2: H - M.b, stroke: 'var(--ink-2)' });
+          add(layer, 'circle', { cx: px, cy: y(q[1]), r: 4, fill: 'var(--s1)', stroke: 'var(--surface)', 'stroke-width': 2 });
+          const rows = ['Generation ' + g.toLocaleString('en') + (g > now ? ', planned' : ''), [fmt(q[1]), 'individuals']];
+          if (q[2] > 1) rows.push([String(q[2]), 'subpopulations of ' + fmt(Math.round(q[1] / q[2]))]);
+          for (const [e, planned] of events) if (Math.abs(x(e.gen) - px) < 5) rows.push([(planned ? 'Planned for ' : 'Generation ') + e.gen, describe(e)]);
+          rows.x = px;
+          return rows;
+        },
+        click(p) {
+          const g = generation(p);
+          $('ev-gen').value = g > now ? g : '';
+          showPlanning();
+          $('ev-gen').focus();
+        },
+      };
+    },
+    table: () => ({ head: ['From generation', 'Individuals', 'Subpopulations', ''],
+      rows: [...sim.state.history, ...sim.state.outlook].reverse().map(p => [...p, p[0] > sim.gen ? 'planned' : '']) }),
+  }),
+  new Card({
     title: 'Allele frequencies', text: 'Mutations in the first replicate, from when they first reach 5%.', shown: () => true,
     draw(c) {
       const last = sim.gen, { x, y } = c.axes(0, Math.max(last, 10), 0, 1, 'Generation');
@@ -675,7 +785,7 @@ const cards = [
   timeCard({ title: 'Trait mean', text: 'Mean trait value in each replicate.', reference: 'Best value', field: 'trait_mean', expected: 'optimum', shown: () => onTrait() }),
   timeCard({ title: 'Genetic variance of the trait', text: 'Variance of trait values among individuals.', field: 'trait_var', floor: 0, shown: () => onTrait() }),
   timeCard({ title: 'Mean fitness', text: 'Compared with an individual without mutations or, for a trait, at the best value.', field: 'w' }),
-  timeCard({ title: 'Differentiation (Fst)', text: 'Between subpopulations.', expectation: 'long-term value for neutral mutations.', field: 'fst', constant: 'fst', shown: () => sim.state.settings.demes > 1 }),
+  timeCard({ title: 'Differentiation (Fst)', text: 'Between subpopulations.', expectation: 'long-term value for neutral mutations.', field: 'fst', constant: 'fst', shown: () => sim.samples.some(s => s.fst) }),
   timeCard({ title: 'Inbreeding (Fis)', text: 'Shortage of heterozygotes compared with random mating.', field: 'fis', constant: 'fis' }),
   new Card({
     title: 'Frequency spectrum', text: 'Mutations at each frequency, mean per replicate.', expectation: 'long-term, if all were neutral.', shown: () => true,
@@ -724,7 +834,6 @@ const cards = [
     },
     table: () => ({ head: ['Distance up to', 'Mean r²', 'Pairs'], rows: sim.ld }),
   }),
-  timeCard({ title: 'Population size', text: 'Individuals in each replicate.', field: 'n', floor: 0, single: true }),
 ];
 
 // ── Page ────────────────────────────────────────────────────────────────────
@@ -752,21 +861,29 @@ function draw() {
     tiles.push(tile('Mutation fixed', `${S.sweep.fixed} of ${R}`), tile('Times lost', `${S.sweep.lost} of ${S.sweep.introductions}`));
     if (S.theory.fixation !== undefined) tiles.push(tile('Chance to fix', (100 * S.theory.fixation).toFixed(1) + '%'));
   }
+  const demes = S.history[S.history.length - 1][2];
+  if (demes > 1) tiles.splice(2, 0, tile('Subpopulations', String(demes)));
   $('tiles').replaceChildren(...tiles);
   for (const c of cards) c.update();
 
-  const item = (e, when) => {
-    const li = document.createElement('li');
-    const what = e.type === 'set' ? Object.entries(e.values).map(([k, v]) => `${LABELS[k]} → ${$(k).tagName === 'SELECT' ? [...$(k).options].find(o => o.value === v)?.text : fmt(v)}`).join(', ')
-      : e.type === 'sweep' ? `new mutation, ${onTrait() ? 'effect' : 's'} = ${fmt(e.s)}` : e.type === 'bottleneck' ? `${fmt(e.size)} individuals for ${fmt(e.duration)} generations` : `growth to ${fmt(e.max)}`;
-    li.textContent = `${when} ${e.gen}: ${what}`;
+  $('planned').replaceChildren(...S.pending.map((e, index) => {
+    const li = document.createElement('li'), remove = document.createElement('button');
+    remove.className = 'plain';
+    remove.textContent = 'Remove';
+    remove.setAttribute('aria-label', `Remove the event planned for generation ${e.gen}`);
+    remove.onclick = () => cancelEvent(index);
+    li.append(`Generation ${e.gen}: ${describe(e)}`, remove);
     return li;
-  };
-  $('log').replaceChildren(...S.pending.map(e => item(e, 'Planned for generation')), ...S.log.slice().reverse().map(e => item(e, 'Generation')));
+  }));
+  $('log').replaceChildren(...S.log.slice().reverse().map(e => {
+    const li = document.createElement('li');
+    li.textContent = `Generation ${e.gen}: ${describe(e)}`;
+    return li;
+  }));
 }
 
 function load(settings, events, stop) {
-  plan = events || [];
+  plan = [...(events || [])];
   writeForm({ ...DEFAULTS, ...settings });
   if (stop) $('stop').value = stop;
   return create();
@@ -802,11 +919,25 @@ $('run').onclick = () => running ? pause() : run();
 $('step').onclick = async () => { pause(); await creating; if (sim) { message(''); advance(1, 1000, 1).catch(fail).then(fetchLD); } };
 $('restart').onclick = create;
 $('new-seed').onclick = () => { $('seed').value = Math.floor(Math.random() * 1e6); create(); };
-$('stop').onchange = () => message('');
+$('stop').onchange = () => { message(''); refreshState(); };
 const num = id => $(id).value === '' ? null : Number($(id).value);
-$('sweep').onclick = () => sendEvent({ type: 'sweep', s: num('sweep-s'), h: num('sweep-h'), copies: num('sweep-copies'), reintroduce: $('sweep-again').checked });
-$('bottleneck').onclick = () => sendEvent({ type: 'bottleneck', size: num('bn-size'), duration: num('bn-duration') });
-$('growth').onclick = () => sendEvent({ type: 'growth', rate: num('gr-rate'), max: num('gr-max') });
+function showPlanning() {
+  $('ev-add').textContent = $('ev-gen').value === '' ? 'Do it now' : 'Plan it for generation ' + $('ev-gen').value;
+}
+$('event').onchange = showFields;
+$('ev-gen').oninput = showPlanning;
+$('ev-add').onclick = async () => {
+  const type = $('event').value, gen = num('ev-gen');
+  const event = type === 'sweep' ? { type, s: num('sweep-s'), h: num('sweep-h'), copies: num('sweep-copies'), reintroduce: $('sweep-again').checked }
+    : type === 'bottleneck' ? { type, size: num('bn-size'), duration: num('bn-duration') }
+    : type === 'growth' ? { type, rate: num('gr-rate'), max: num('gr-max') }
+    : type === 'split' ? { type, demes: num('ev-demes') }
+    : { type: 'set', values: { migration: num('ev-migration') } };
+  await creating;
+  if (!sim) return;
+  if (gen !== null && gen < sim.gen) { clearErrors(); return message(`Generation ${gen} has passed. Leave “In generation” empty for an event now.`, true); }
+  sendEvent(event, gen === sim.gen ? null : gen);
+};
 
 $('save-settings').onclick = () => {
   if (!sim) return;

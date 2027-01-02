@@ -361,6 +361,99 @@ static void test_sizes() {
     check(e.genotypes(0).num_individuals() == 100, "actual number of individuals");
 }
 
+// ── Planned events, splits, and the size over the whole run ─────────────────
+static void test_plan() {
+    const std::string settings = R"("settings":{"N":80,"sites":200,"replicates":2,"mu":0.0005,"migration":0})";
+    auto refuses = [](Engine& e, auto&& change) {
+        const std::string before = e.state(500).dump();
+        try { change(); } catch (const std::invalid_argument&) { return e.state(500).dump() == before; }
+        return false;
+    };
+    // The size in a generation, from [generation, size, subpopulations] where they change.
+    auto at = [](const Json& points, double g, std::size_t column = 1) {
+        double value = column == 1 ? 80 : 1;             // as at the start
+        for (const Json& p : points.array("points"))
+            if (p.array("point")[0].number("g") <= g) value = p.array("point")[column].number("value");
+        return value;
+    };
+
+    Engine live(Json::parse("{" + settings + "}"));
+    live.schedule(event(R"({"type":"bottleneck","size":10,"duration":5})"), 60);
+    live.schedule(event(R"({"type":"split","demes":2})"), 20);
+    live.schedule(event(R"({"type":"growth","rate":0.05,"max":300})"), 100);
+    live.schedule(event(R"({"type":"sweep","s":0.3,"copies":4})"), 20);
+    live.schedule(event(R"({"type":"split","demes":1})"), 150);
+    live.schedule(event(R"({"type":"set","values":{"mu":0.001}})"), 40);
+    const Json planned = live.state(400);
+    const auto& pending = planned["pending"].array("pending");
+    check(pending.size() == 6 && pending[0]["type"].string("type") == "split" && pending[1]["type"].string("type") == "sweep" &&
+          pending[5]["gen"].number("gen") == 150, "planned events are in order");
+
+    // What is foreseen is what happens.
+    const Json& outlook = planned["outlook"];
+    check(planned["history"].dump() == "[[0,80,1]]", "history at the start");
+    check(at(outlook, 20, 2) == 1 && at(outlook, 21, 2) == 2 && at(outlook, 61) == 10 && at(outlook, 65) == 10 &&
+          at(outlook, 66) == 80 && at(outlook, 400) == 300 && at(outlook, 150, 2) == 2 && at(outlook, 151, 2) == 1, "outlook");
+    std::vector<double> n{80};
+    for (const auto& s : live.advance(200, 1)) n.push_back(s["n"].number("n"));
+    const Json done = live.state(400);
+    bool same = true;
+    for (std::size_t g = 1; g <= 200; ++g)
+        if (g <= 100 || g > 130) same = same && at(done["history"], double(g)) == n[g] && at(outlook, double(g)) == n[g];
+        else same = same && std::abs(at(done["history"], double(g)) - n[g]) <= 0.011 * n[g];   // growth, in steps of 1%
+    check(same && n[100] == 80 && n[110] > 120 && n[200] == 300, "history and outlook give the sizes");
+    check(done["history"].array("history").size() < 160 && done["outlook"].dump() == "[]" &&
+          done["pending"].dump() == "[]" && done["log"].array("log").size() == 6, "history is brief, nothing is left to come");
+    check(at(done["history"], 30, 2) == 2 && at(done["history"], 151, 2) == 1 && done["settings"]["demes"].number("demes") == 1 &&
+          done["settings"]["N"].number("N") == 300, "subpopulations in the history");
+
+    // Planning and giving the events at the start are the same.
+    Json::Object saved = Json::parse("{" + settings + "}").object("saved");
+    saved["events"] = done["log"];
+    Engine replay(Json::parse(Json(saved).dump()));
+    const auto samples = replay.advance(200, 50);
+    check(replay.sample()["pi"].dump() == live.sample()["pi"].dump(), "replay of a plan: statistics");
+    check(replay.state(400).dump() == live.state(400).dump(), "replay of a plan: state");
+    check(samples[0]["fst"].array("fst")[0].number("fst") > 0.01 && samples[3]["fst"].is_null() &&
+          samples[0]["pi_theory"].is_null(), "subpopulations drift apart, then merge");
+    check(live.individuals(0)[0].deme == kNoDeme && live.genotypes(0).num_individuals() == 300, "one population at the end");
+
+    // Splits
+    Engine e(Json::parse(R"({"settings":{"N":40,"sites":20,"replicates":1,"demes":2,"mating":"sexual"}})"));
+    for (const char* bad : {R"({"type":"split","demes":2})", R"({"type":"split","demes":3})", R"({"type":"split","demes":0})",
+                            R"({"type":"split","demes":20})", R"({"type":"split"})", R"({"type":"set","values":{"demes":4}})"})
+        check(refuses(e, [&] { e.apply(event(bad)); }), std::string("invalid split accepted: ") + bad);
+    e.apply(event(R"({"type":"split","demes":6})"));
+    e.advance(30, 0);
+    const auto who = e.individuals(0);
+    check(who[0].deme == 0 && who[6].deme == 0 && who[7].deme == 1 && who[39].deme == 5 && !e.extinct(), "every subpopulation splits");
+    check(refuses(e, [&] { e.apply(event(R"({"type":"bottleneck","size":10,"duration":5})")); }), "too few for the subpopulations");
+    e.apply(event(R"({"type":"split","demes":3})"));
+    e.advance(5, 0);
+    check(e.individuals(0)[13].deme == 0 && e.individuals(0)[14].deme == 1, "subpopulations merge");
+
+    // Events that depend on each other
+    Engine p(Json::parse(R"({"settings":{"N":100,"sites":20,"replicates":1}})"));
+    p.advance(10, 0);
+    p.schedule(event(R"({"type":"split","demes":4})"), 50);
+    p.schedule(event(R"({"type":"split","demes":1})"), 90);
+    p.schedule(event(R"({"type":"growth","rate":0.1,"max":150})"), 70);
+    check(refuses(p, [&] { p.schedule(event(R"({"type":"split","demes":5})"), 60); }), "split that does not fit the current number");
+    check(refuses(p, [&] { p.schedule(event(R"({"type":"split","demes":3})"), 40); }), "event that makes a planned one impossible");
+    check(refuses(p, [&] { p.schedule(event(R"({"type":"bottleneck","size":6,"duration":30})"), 55); }), "bottleneck too small for the split");
+    check(refuses(p, [&] { p.schedule(event(R"({"type":"growth","rate":0.1,"max":120})"), 80); }), "growth to less than the size by then");
+    check(refuses(p, [&] { p.apply(event(R"({"type":"set","values":{"N":200}})")); }), "change now that makes a planned one impossible");
+    check(refuses(p, [&] { p.cancel(0); }) && refuses(p, [&] { p.cancel(3); }), "cancelling an event that another needs");
+    p.cancel(2);
+    p.cancel(0);
+    check(p.state()["pending"].array("pending").size() == 1 && p.state(100).dump().find("[[72,111,1],") != std::string::npos, "cancel");
+    p.schedule(event(R"({"type":"set","values":{"N":60}})"), 5);        // in the past: now
+    check(p.size() == 60 && p.state()["log"].array("log")[0]["gen"].number("gen") == 10, "an event for the past happens now");
+    check(rejects(R"({"events":[{"gen":5,"type":"split","demes":2},{"gen":3,"type":"split","demes":2},{"gen":9,"type":"split","demes":1}]})") &&
+          !rejects(R"({"events":[{"gen":5,"type":"split","demes":1},{"gen":3,"type":"split","demes":2}]})") &&
+          rejects(R"({"events":[{"gen":1.5,"type":"split","demes":2}]})"), "events at the start are checked in order");
+}
+
 // ── Theory ──────────────────────────────────────────────────────────────────
 static void test_diversity_theory() {
     // A bottleneck, with free recombination so that sites are independent.
@@ -480,6 +573,11 @@ static void test_server() {
     check(run["samples"].array("samples").size() == 2 && run["state"]["generation"].number("g") == 10, "advance");
     check(status(post("/api/event", R"({"id":)" + id + R"(,"event":{"type":"sweep","s":9}})")) == 400, "invalid event");
     check(status(post("/api/ld", R"({"id":)" + id + "}")) == 200, "LD");
+    const auto plan = body(post("/api/event", R"({"id":)" + id + R"(,"gen":40,"until":100,"event":{"type":"bottleneck","size":4,"duration":5}})"));
+    check(plan["state"]["pending"].array("pending").size() == 1 && plan["state"]["outlook"].dump() == "[[41,4,1],[46,20,1]]", "planned event");
+    check(status(post("/api/event", R"({"id":)" + id + R"(,"gen":-1,"event":{"type":"split","demes":2}})")) == 400, "invalid generation");
+    check(status(post("/api/cancel", R"({"id":)" + id + R"(,"index":1})")) == 400, "no such planned event");
+    check(body(post("/api/cancel", R"({"id":)" + id + R"(,"index":0})"))["state"]["pending"].dump() == "[]", "cancel");
 
     // A request arriving in pieces
     const int slow = connect_to();
@@ -524,6 +622,7 @@ int main() {
     test_census();
     test_repeatable();
     test_sizes();
+    test_plan();
     test_diversity_theory();
     test_structure_theory();
     test_fixation_theory();

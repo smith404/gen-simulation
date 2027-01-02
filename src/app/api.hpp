@@ -2,13 +2,20 @@
 // api.hpp — What the web page can ask for, independent of the HTTP transport.
 //
 // All requests are JSON objects sent by POST; errors are {"error": "..."}:
-//   /api/create   {settings, events, replaces}                  → {id, sample, state}
+//   /api/create   {settings, events, replaces}           → {id, sample, state}
 //   /api/advance  {id, generations, every, budget_ms}    → {samples, state}
-//   /api/event    {id, event}                            → {state}
+//   /api/event    {id, event, gen}                       → {state}
+//       gen: the generation to plan it for, or null to carry it out now
+//   /api/cancel   {id, index}                            → {state}
+//       index: of the planned event in state.pending
+//   /api/state    {id}                                   → {state}
 //   /api/ld       {id}                                   → {ld}
 //   /api/export   {id, format, replicates, sample}       → a file, or several as .zip
 //       format: see Engine::export_genotypes(); replicates: [1, 2, …] or null for
 //       all that have not died out; sample: number of individuals, or null for all
+//
+//   Requests that return the state may give `until`, the generation up to which
+//   state.outlook should foresee the population size.
 //
 // The page drives the simulation: nothing runs between its requests.
 // =============================================================================
@@ -43,8 +50,8 @@ public:
         try {
             const Json request = Json::parse(body);
             if (path == "/api/create") return ok(create(request));
-            if (path != "/api/advance" && path != "/api/event" && path != "/api/ld" &&
-                path != "/api/export")
+            if (path != "/api/advance" && path != "/api/event" && path != "/api/cancel" &&
+                path != "/api/state" && path != "/api/ld" && path != "/api/export")
                 return error(404, "No such address");
 
             Engine* engine = find(request["id"].string("id"));
@@ -56,8 +63,13 @@ public:
             }
             if (path == "/api/export") return export_files(*engine, request);
             if (path == "/api/event") {
-                engine->apply(request["event"]);
-            } else {
+                if (request["gen"].is_null()) engine->apply(request["event"]);
+                else engine->schedule(request["event"], Engine::generation_of(request["gen"]));
+            } else if (path == "/api/cancel") {
+                const double index = request["index"].number("index");
+                if (!(index >= 0 && index == std::floor(index))) throw std::invalid_argument("Invalid index");
+                engine->cancel(index < 1e9 ? std::size_t(index) : SIZE_MAX);
+            } else if (path == "/api/advance") {
                 auto count = [&](const char* key, double max) {
                     const double x = request[key].number(key);
                     if (!(x >= 1 && x <= max)) throw std::invalid_argument(std::string("Invalid ") + key);
@@ -66,7 +78,7 @@ public:
                 reply["samples"] = engine->advance(count("generations", 1e6), count("every", 1e6),
                                                    double(count("budget_ms", 1000)));
             }
-            reply["state"] = engine->state();
+            reply["state"] = engine->state(until(request));
             return ok(std::move(reply));
         } catch (const std::invalid_argument& e) {
             return error(400, e.what());
@@ -77,6 +89,10 @@ public:
 
 private:
     struct Session { std::string id; std::unique_ptr<Engine> engine; };
+
+    static Generation until(const Json& request) {
+        return request["until"].is_null() ? 0 : Engine::generation_of(request["until"]);
+    }
 
     static Response export_files(Engine& engine, const Json& request) {
         const std::string& format = request["format"].string("format");
@@ -119,7 +135,7 @@ private:
         Json::Object reply;
         reply["id"]     = s.id;
         reply["sample"] = s.engine->sample();
-        reply["state"]  = s.engine->state();
+        reply["state"]  = s.engine->state(until(request));
         sessions_.push_front(std::move(s));
         return reply;
     }
