@@ -2052,7 +2052,7 @@ Small populations gain nothing: starting the threads costs more than they save.
 | File | Role |
 |------|------|
 | `engine.hpp` | `Settings`, `Course` (what events do to the settings and the size), `Engine` (replicates, demes, events, sampling), `Census` (statistics), theory |
-| `api.hpp` | Turns JSON requests into `Engine` calls; keeps up to 4 simulations, one per open page |
+| `api.hpp` | Turns JSON requests into `Engine` calls; keeps up to 4 simulations, one per open page. Its header comment lists the requests |
 | `server.hpp` | Single-threaded HTTP server using `poll()`, POSIX only |
 | `cli.hpp` | `gensim serve`, `gensim run`, `gensim help` |
 | `json.hpp` | JSON values, parser and writer |
@@ -2076,6 +2076,16 @@ Small populations gain nothing: starting the threads costs more than they save.
 **Recombination.** `LiveRecombination` draws crossovers over the whole genome and switches copies between chromosomes with probability ½. With `hotspots`, that share (`hotspot_share`) of the crossovers falls into as many evenly spaced places. `Engine::ld_along()` shows the result: the mean r² between variable sites on either side of places along the genome.
 
 **Migration.** An offspring is an immigrant with probability `migration`: from any other subpopulation (`migration_pattern` `island`), or from one of the two next to its own in a row (`stepping`).
+
+**Analyses.** Samples hold what is followed over time, for every replicate: see `Engine::sample()`. Tajima's D (`tajd`) is for the autosomes. What is shown once comes from three places:
+
+| From | What |
+|------|------|
+| `state()` | The frequency spectrum, and Fst between every two subpopulations (`fst_pairs`): both are means of the replicates, worked out with the last sample |
+| `/api/analysis` | For the first replicate: linkage by distance and along the genome, and `Engine::pca()`, the individuals along the two directions in which their genotypes differ most |
+| `/api/tree` | `Engine::family_tree()`: the ancestry of some gene copies at one site. It needs the genealogy, which the page's simulations do not record: `Engine::ancestry()` repeats the run with recording and keeps the ancestry of the chosen individuals only. `Api` holds on to that until the simulation moves on, so other sites are quick |
+
+**Charts.** Every chart in the page is a `Card` with `shown()`, which says whether it has something to show, and belongs to one of the `TABS`. A tab is there while one of its charts is shown. To add a chart, add a `Card` (or `timeCard` for a statistic over time) and name it in `TABS`.
 
 **Genotype files.** `Engine::export_genotypes()` returns the files of one replicate, using the library's exporters; `/api/export` sends them to the page, several as a zip file, and `gensim run --genotypes FILE` writes them to disk. Recording the genealogy slows a run down, so the page's simulations do not: for a `.trees` file, `Engine::replay_with_trees()` repeats the run with recording.
 
