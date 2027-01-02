@@ -179,7 +179,7 @@ static void test_variations() {
 // ── Chromosomes ─────────────────────────────────────────────────────────────
 static void test_chromosomes() {
     // Chance that two sites are inherited from different copies.
-    LiveRecombination rec{{2.0}, 3};                         // chromosomes of 33, 33 and 34 sites
+    LiveRecombination rec{{2.0}, 3, 0, 0, {}};                       // chromosomes of 33, 33 and 34 sites
     std::mt19937_64 rng(5);
     const int R = 40000;
     std::map<std::pair<std::size_t, std::size_t>, int> n{{{32, 33}, 0}, {{10, 90}, 0}, {{65, 66}, 0}, {{31, 32}, 0}, {{34, 64}, 0}};
@@ -370,6 +370,204 @@ static void test_large() {
     };
     const std::string large = run("1");
     check(large == run("1") && large != run("0") && run("0") == run("0"), "large runs are repeatable");
+}
+
+// ── More models: sex chromosomes, hotspots, ways to select and to migrate ───
+static void test_models() {
+    // What cannot be.
+    check(rejects(R"({"settings":{"chromosomes":3,"sex_chromosomes":1}})") &&
+          rejects(R"({"settings":{"chromosomes":2,"sex_chromosomes":1,"mating":"sexual"}})") &&
+          rejects(R"({"settings":{"sites":10,"hotspots":10}})") &&
+          rejects(R"({"settings":{"selection":"lottery"}})") &&
+          rejects(R"({"settings":{"migration_pattern":"ring"}})") &&
+          rejects(R"({"settings":{"fitness":"trait_sideways"}})") &&
+          rejects(R"({"settings":{"chromosomes":3,"sex_chromosomes":1,"mating":"sexual"},
+                      "events":[{"gen":5,"type":"set","values":{"mating":"random"}}]})") &&
+          rejects(R"({"settings":{"N":50},"events":[{"gen":5,"type":"set","values":{"sex_chromosomes":1}}]})"),
+          "impossible models are refused");
+
+    // Sex chromosomes: three chromosomes of 200 sites, the last two X and Y.
+    {
+        Engine e(Json::parse(R"({"settings":{"N":100,"sites":600,"chromosomes":3,"sex_chromosomes":1,"mating":"sexual",
+            "mu":2e-4,"replicates":20,"init_sites":60}})"));
+        e.advance(600, 0);
+        double a = 0, x = 0, y = 0;
+        std::size_t samples = 0;
+        for (const Json& s : e.advance(900, 50)) { a += mean(s["pi_auto"]); x += mean(s["pi_x"]); y += mean(s["pi_y"]); ++samples; }
+        // Heterozygosity θ/(1 + θ) with θ = 4Nμ for 2N copies, 3N for the X and N/2 for the Y.
+        near(a / double(samples), 0.08 / 1.08, 0.010, "sex chromosomes: diversity of the autosomes");
+        near(x / double(samples), 0.06 / 1.06, 0.008, "sex chromosomes: diversity of the X");
+        near(y / double(samples), 0.02 / 1.02, 0.004, "sex chromosomes: diversity of the Y");
+        bool only_where_they_exist = true;
+        std::size_t on_x = 0, on_y = 0;
+        const DenseHaplotypes& g = e.genotypes(0);
+        for (std::size_t h = 0; h < g.num_haplotypes(); ++h) {
+            const bool fathers_in_son = h % 2 == 1 && (h / 2) % 2 == 1;
+            for (std::size_t site = 400; site < 600; ++site) {
+                const bool mutated = g.get(h, site) != kRefAllele;
+                if (mutated && !fathers_in_son) only_where_they_exist = false;
+                on_y += mutated;
+            }
+            for (std::size_t site = 200; site < 400; ++site) {
+                const bool mutated = g.get(h, site) != kRefAllele;
+                if (mutated && fathers_in_son) only_where_they_exist = false;
+                on_x += mutated;
+            }
+        }
+        check(only_where_they_exist && on_x > 0 && on_y > 0, "sex chromosomes: males have one X and one Y, females two X");
+        const std::string vcf = e.export_genotypes("vcf", "a", 0).at(0).bytes;
+        check(vcf.find("\nX\t") != std::string::npos && vcf.find("\nY\t") != std::string::npos, "sex chromosomes: named in VCF files");
+        check(e.export_genotypes("plink", "a", 0, 10).size() == 2, "sex chromosomes: PLINK files");
+        check(!e.ld_decay().array("ld").empty() && !e.ld_along().array("ld").empty(), "sex chromosomes: linkage on the autosomes");
+
+        // A mutation on the X is followed among the copies that exist.
+        Engine t(Json::parse(R"({"settings":{"N":40,"sites":60,"chromosomes":3,"sex_chromosomes":1,"mating":"monogamous","mu":0,"replicates":2},
+            "events":[{"gen":0,"type":"sweep","s":0,"copies":20000,"site":30}]})"));
+        near(mean(t.advance(2, 2).at(0)["track"]), 1, 0, "sex chromosomes: all 60 copies of the X carry the mutation");
+        t.apply(event(R"({"type":"sweep","s":0,"copies":7,"site":50})"));
+        near(mean(t.sample()["track"]), 7.0 / 20, 0, "sex chromosomes: 7 of the 20 Y");
+        auto trees = Engine(Json::parse(R"({"settings":{"N":30,"sites":60,"chromosomes":3,"sex_chromosomes":1,"mating":"sexual","mu":1e-3,"replicates":1}})"), true);
+        trees.advance(20, 0);
+        check(trees.export_genotypes("trees", "a", 0).at(0).bytes.size() > 1000, "sex chromosomes: genealogy");
+    }
+
+    // An allele with one copy has its whole effect: a recessive lethal on the X kills sons.
+    {
+        Engine e(Json::parse(R"({"settings":{"N":400,"sites":30,"chromosomes":3,"sex_chromosomes":1,"mating":"sexual","mu":0,"replicates":1},
+            "events":[{"gen":0,"type":"sweep","s":-1,"h":0,"copies":200,"site":15}]})"));
+        e.advance(1, 0);
+        const DenseHaplotypes& g = e.genotypes(0);
+        std::size_t in_sons = 0, in_daughters = 0;
+        for (std::size_t i = 0; i < 400; ++i) {
+            const std::size_t copies = (g.get(2 * i, 15) != kRefAllele) + (g.get(2 * i + 1, 15) != kRefAllele);
+            (i % 2 ? in_sons : in_daughters) += copies;
+        }
+        // Sons get it from their mothers, who all live; daughters never from their fathers, who died.
+        check(in_sons > 20 && in_daughters > 20, "sex chromosomes: carriers are born");
+        const double before = mean(e.sample()["track"]);
+        e.advance(1, 0);
+        check(mean(e.sample()["track"]) < before * 0.85, "sex chromosomes: a lethal on the single X is removed");
+    }
+
+    // Hotspots: crossovers gather in the middle of the genome.
+    {
+        LiveRecombination rec{{3.0}, 1, 1, 1.0, {}};
+        std::mt19937_64 rng(1);
+        bool there = true;
+        std::size_t some = 0, mixed = 0;
+        for (int k = 0; k < 2000; ++k) {
+            const auto bps = rec.breakpoints(1000, rng);
+            for (const SiteIndex bp : bps) there = there && bp == 500;
+            there = there && bps.size() <= 1;
+            some += bps.size();
+        }
+        near(double(some) / 2000, (1 - std::exp(-6.0)) / 2, 0.04, "hotspots: an odd number of crossovers in one place is one");
+        rec.hotspot_share = 0.5;
+        rec.hotspots = 4;
+        rec.crossovers.expected_breakpoints = 0.2;     // rarely two in one place
+        std::size_t all = 0;
+        for (int k = 0; k < 20000; ++k)
+            for (const SiteIndex bp : rec.breakpoints(1000, rng)) { mixed += bp % 200 == 0; ++all; }
+        near(double(mixed) / double(all), 0.5, 0.06, "hotspots: their share of the crossovers");
+        check(there && hotspot_site(0, 1000, 4) == 200 && hotspot_site(3, 1000, 4) == 800, "hotspots divide the genome evenly");
+
+        Engine e(Json::parse(R"({"settings":{"N":200,"sites":1200,"init_sites":600,"mu":0,"crossovers":2,"hotspots":2,
+            "hotspot_share":1,"replicates":1}})"));
+        e.advance(150, 0);
+        double at = 0, elsewhere = 0;
+        std::size_t n_at = 0, n_elsewhere = 0;
+        const Json along = e.ld_along();
+        for (const Json& p : along.array("ld")) {
+            const double site = p.array("point").at(0).number("site"), r2 = p.array("point").at(1).number("r2");
+            if (site == 400 || site == 800) { at += r2; ++n_at; } else { elsewhere += r2; ++n_elsewhere; }
+        }
+        check(n_at == 2 && n_elsewhere > 30 && at / double(n_at) < 0.25 * elsewhere / double(n_elsewhere),
+              "hotspots: linkage breaks down across them");
+    }
+
+    // Who breeds.
+    {
+        const std::vector<Fitness> fit = {0.5, 0, 3, 1, 2, 0, 1.5, 0.1};
+        std::mt19937_64 rng(2);
+        LiveSelection best{LiveSelection::Truncation, 0.25, 3};
+        LiveSelection rounds{LiveSelection::Tournament, 0.25, 40};
+        auto top = best.prepare(fit);
+        auto winner = rounds.prepare(fit);
+        bool right = true;
+        std::size_t wins = 0;
+        for (int k = 0; k < 500; ++k) {
+            const std::size_t a = top(rng), b = winner(rng);
+            right = right && (a == 2 || a == 4) && fit[b] > 0;
+            wins += b == 2;
+        }
+        check(right && wins > 450, "selection: the best share, or the winner of a tournament");
+        best.share = 1;
+        auto viable = best.prepare(fit);
+        for (int k = 0; k < 200; ++k) right = right && fit[viable(rng)] > 0;
+        bool extinct = false;
+        try { (void)rounds.prepare({0, 0}); } catch (const ExtinctionError&) { extinct = true; }
+        check(right && extinct, "selection: nobody breeds with fitness 0");
+
+        // Breeding from the best fifth: the trait responds, and less so when it is partly environmental.
+        auto gain = [](const char* more) {
+            Engine e(Json::parse(std::string(R"({"settings":{"N":400,"sites":400,"init_sites":200,"mu":0,"crossovers":20,"replicates":6,
+                "fitness":"trait_directional","effect_sd":0.3,)") + more + "}}"));
+            const Json end = e.advance(10, 10).at(0);
+            return std::pair{mean(end["trait_mean"]), end["h2"].is_null() ? 1.0 : mean(end["h2"])};
+        };
+        const auto inherited = gain(R"("selection":"truncation","breeding_share":0.2)");
+        const auto partly    = gain(R"("selection":"truncation","breeding_share":0.2,"env_sd":6)");
+        const auto gentle    = gain(R"("selection":"proportional","width":50)");
+        const auto rivals    = gain(R"("selection":"tournament","tournament_size":5)");
+        check(inherited.first > 5 && partly.first > 0.5 && partly.first < 0.6 * inherited.first && gentle.first < 0.3 * inherited.first &&
+              rivals.first > 3, "selection: the trait responds to breeding from the best");
+        check(partly.second > 0.02 && partly.second < 0.5 && inherited.second == 1, "environment: the heritability is below 1");
+
+        // Selection away from a value keeps more variance than selection towards it.
+        auto variance = [](const char* fitness) {
+            Engine e(Json::parse(std::string(R"({"settings":{"N":300,"sites":200,"init_sites":100,"mu":0,"crossovers":20,"replicates":8,
+                "effect_sd":0.5,"width":2,"fitness":")") + fitness + "\"}}"));
+            return mean(e.advance(40, 40).at(0)["trait_var"]);
+        };
+        check(variance("trait_disruptive") > 1.5 * variance("trait"), "selection away from a value spreads the trait");
+    }
+
+    // Heterozygotes fittest: both alleles stay, at h / (2h − 1).
+    {
+        Engine e(Json::parse(R"({"settings":{"N":1000,"mu":0,"sites":10,"replicates":8},
+            "events":[{"gen":0,"type":"sweep","s":0.05,"h":3,"copies":200}]})"));
+        const Json end = e.advance(400, 400).at(0);
+        near(end["track_theory"].number("theory"), 0.6, 0.01, "heterozygote advantage: expected frequency");
+        near(mean(end["track"]), 0.6, 0.06, "heterozygote advantage: simulated frequency");
+    }
+
+    // Migration between neighbours only leaves the populations more different.
+    {
+        auto fst = [](const char* pattern) {
+            Engine e(Json::parse(std::string(R"({"settings":{"N":480,"demes":8,"migration":0.05,"init_sites":100,"sites":400,"mu":1e-4,
+                "replicates":8,"migration_pattern":")") + pattern + "\"}}"));
+            e.advance(300, 0);
+            double sum = 0;
+            for (const Json& s : e.advance(200, 20)) sum += mean(s["fst"]);
+            return std::pair{sum / 10, !e.state()["theory"]["fst"].is_null()};
+        };
+        const auto island = fst("island"), row = fst("stepping");
+        check(row.first > 1.4 * island.first && island.second && !row.second, "migration between neighbours: higher Fst, " +
+              std::to_string(row.first) + " and " + std::to_string(island.first));
+    }
+
+    // All of it repeats.
+    auto run = [] {
+        Engine e(Json::parse(R"({"settings":{"N":120,"sites":300,"chromosomes":4,"sex_chromosomes":1,"mating":"sexual","demes":3,
+            "migration_pattern":"stepping","hotspots":3,"hotspot_share":0.7,"fitness":"trait","env_sd":1,"selection":"tournament",
+            "mu":1e-3,"init_sites":50,"replicates":3},
+            "events":[{"gen":10,"type":"set","values":{"selection":"truncation","env_sd":0.5,"hotspot_share":0.2}},
+                      {"gen":20,"type":"set","values":{"fitness":"trait_disruptive","migration_pattern":"island"}}]})"));
+        std::string out;
+        for (const Json& s : e.advance(40, 5)) out += Json(s).dump();
+        return out + e.ld_along().dump();
+    };
+    check(run() == run() && run().find("\"h2\"") != std::string::npos, "the new models are repeatable");
 }
 
 // ── Population size ─────────────────────────────────────────────────────────
@@ -647,6 +845,7 @@ int main() {
     test_census();
     test_repeatable();
     test_large();
+    test_models();
     test_sizes();
     test_plan();
     test_diversity_theory();

@@ -16,6 +16,7 @@
 #include "genetics/gensim.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -49,6 +50,8 @@ struct Settings {
     double init_sites = 0;       // sites that start with two neutral alleles
     double init_freq  = 0.5;
     double large      = 0;       // 1: ten times the size, on several processor cores
+    double sex_chromosomes = 0;  // 1: the last two chromosomes are an X and a Y
+    double hotspots   = 0;       // evenly spaced places where crossovers gather
 
     // Adjustable while running
     double N                = 200;    // total individuals, over all demes
@@ -64,8 +67,34 @@ struct Settings {
     double effect_sd        = 0.5;    // of new mutations on the trait, with fitness == "trait"
     double optimum          = 0;      // of the trait
     double width            = 5;      // how far from it fitness falls to 61%
-    std::string mating  = "random";
-    std::string fitness = "multiplicative";
+    double env_sd           = 0;      // of the environment's effect on the trait
+    double hotspot_share    = 0.9;    // of the crossovers, with hotspots
+    double breeding_share   = 0.2;    // the best, with selection == "truncation"
+    double tournament_size  = 3;      // with selection == "tournament"
+    std::string mating    = "random";
+    std::string fitness   = "multiplicative";
+    std::string selection = "proportional";       // how fitness decides who breeds
+    std::string migration_pattern = "island";     // where migrants come from
+
+    /// Settings with a fixed set of values.  All can change while running.
+    struct Choice {
+        const char* name;
+        std::string Settings::* member;
+        std::vector<const char*> options;
+    };
+    static const std::vector<Choice>& choices() {
+        static const std::vector<Choice> c = {
+            {"mating",  &Settings::mating,  {"random", "sexual", "selfing", "monogamous", "clonal"}},
+            // A trait is the sum of allele effects: fitness is highest at the optimum,
+            // rises with the trait, or rises with the distance from the optimum.
+            {"fitness", &Settings::fitness, {"multiplicative", "additive", "trait", "trait_directional",
+                                             "trait_disruptive"}},
+            {"selection", &Settings::selection, {"proportional", "truncation", "tournament"}},
+            // Migrants come from any other deme, or from a neighbour in a row of demes.
+            {"migration_pattern", &Settings::migration_pattern, {"island", "stepping"}},
+        };
+        return c;
+    }
 
     struct Field {
         const char* name;
@@ -83,6 +112,8 @@ struct Settings {
             {"init_sites",       &Settings::init_sites,       0, 20000, true,  false},
             {"init_freq",        &Settings::init_freq,        0, 1,     false, false},
             {"large",            &Settings::large,            0, 1,     true,  false},
+            {"sex_chromosomes",  &Settings::sex_chromosomes,  0, 1,     true,  false},
+            {"hotspots",         &Settings::hotspots,         0, 50,    true,  false},
             {"N",                &Settings::N,                2, 10000, true,  true},
             {"mu",               &Settings::mu,               0, 0.01,  false, true},
             {"crossovers",       &Settings::crossovers,       0, 50,    false, true},
@@ -96,6 +127,10 @@ struct Settings {
             {"effect_sd",        &Settings::effect_sd,        0, 10,    false, true},
             {"optimum",          &Settings::optimum,      -1000, 1000,  false, true},
             {"width",            &Settings::width,         0.01, 1000,  false, true},
+            {"env_sd",           &Settings::env_sd,           0, 100,   false, true},
+            {"hotspot_share",    &Settings::hotspot_share,    0, 1,     false, true},
+            {"breeding_share",   &Settings::breeding_share,   0.01, 1,  false, true},
+            {"tournament_size",  &Settings::tournament_size,  2, 50,    true,  true},
         };
         return f;
     }
@@ -109,8 +144,10 @@ struct Settings {
     void assign(const Json& values, bool live) {
         Settings next = *this;
         for (const auto& [key, value] : values.object("settings")) {
-            if (key == "mating" || key == "fitness") {
-                (key == "mating" ? next.mating : next.fitness) = value.string(key);
+            const Choice* choice = nullptr;
+            for (const auto& c : choices()) if (key == c.name) choice = &c;
+            if (choice) {
+                next.*(choice->member) = value.string(key);
                 continue;
             }
             const Field* field = nullptr;
@@ -137,15 +174,18 @@ struct Settings {
                 throw std::invalid_argument(std::string(f.name) + range);
             }
         }
-        auto one_of = [](const std::string& name, const std::string& v,
-                         std::initializer_list<const char*> options) {
-            if (std::none_of(options.begin(), options.end(), [&](auto o) { return v == o; }))
-                throw std::invalid_argument("Unknown " + name + ": " + v);
-        };
-        one_of("mating", mating, {"random", "sexual", "selfing", "monogamous", "clonal"});
-        one_of("fitness", fitness, {"multiplicative", "additive", "trait"});
+        for (const auto& c : choices()) {
+            const std::string& v = this->*(c.member);
+            if (std::none_of(c.options.begin(), c.options.end(), [&](auto o) { return v == o; }))
+                throw std::invalid_argument(std::string("Unknown ") + c.name + ": " + v);
+        }
         if (init_sites > sites) throw std::invalid_argument("init_sites cannot exceed sites");
         if (chromosomes > sites) throw std::invalid_argument("chromosomes cannot exceed sites");
+        if (hotspots >= sites) throw std::invalid_argument("hotspots must be fewer than sites");
+        if (sex_chromosomes && chromosomes < 3)
+            throw std::invalid_argument("sex_chromosomes needs at least 3 chromosomes: the last two are the X and the Y");
+        if (sex_chromosomes && mating != "sexual" && mating != "monogamous")
+            throw std::invalid_argument("sex_chromosomes needs two sexes: mating must be sexual or monogamous");
         if (frac_deleterious + frac_beneficial > 1 + 1e-12)
             throw std::invalid_argument("frac_deleterious and frac_beneficial cannot add up to more than 1");
         check_size(N);
@@ -168,13 +208,12 @@ struct Settings {
     [[nodiscard]] Json json() const {
         Json::Object o;
         for (const auto& f : fields()) o[f.name] = this->*(f.member);
-        o["mating"]  = mating;
-        o["fitness"] = fitness;
+        for (const auto& c : choices()) o[c.name] = this->*(c.member);
         return o;
     }
 
     /// Is fitness determined by a quantitative trait, the sum of allele effects?
-    [[nodiscard]] bool on_trait() const { return fitness == "trait"; }
+    [[nodiscard]] bool on_trait() const { return fitness.rfind("trait", 0) == 0; }
 
     [[nodiscard]] DFEMutation mutation() const {
         if (on_trait()) {
@@ -203,13 +242,70 @@ inline std::size_t chromosome_begin(std::size_t c, std::size_t L, std::size_t K)
 
 // ── Policies that can change while running ──────────────────────────────────
 
+/// Hotspot h of H: the gap before this site.  They divide the genome evenly.
+inline std::size_t hotspot_site(std::size_t h, std::size_t L, std::size_t H) {
+    return std::clamp<std::size_t>((h + 1) * L / (H + 1), 1, L - 1);
+}
+
+/// Which copies of the chromosomes exist.  With sex chromosomes, the last two
+/// chromosomes are the X and the Y, and individual i is male if i is odd: he has
+/// his X in haplotype 2i and his Y in 2i + 1.  Females have two X.  Copies that
+/// do not exist hold the reference allele everywhere.
+struct Karyotype {
+    std::size_t sites = 0, x = 0, y = 0;       // X: sites [x, y), Y: [y, sites)
+
+    Karyotype() = default;
+    explicit Karyotype(const Settings& s) : sites(std::size_t(s.sites)), x(sites), y(sites) {
+        if (!s.sex_chromosomes) return;
+        const auto K = std::size_t(s.chromosomes);
+        x = chromosome_begin(K - 2, sites, K);
+        y = chromosome_begin(K - 1, sites, K);
+    }
+    [[nodiscard]] bool sexed() const { return x < sites; }
+    /// 0: autosomes, 1: X, 2: Y.
+    [[nodiscard]] std::size_t region(std::size_t site) const { return site < x ? 0 : site < y ? 1 : 2; }
+    [[nodiscard]] std::size_t length(std::size_t region) const {
+        return region == 0 ? x : region == 1 ? y - x : sites - y;
+    }
+    /// Does haplotype `hap` hold a copy of such a chromosome?
+    [[nodiscard]] static bool has(std::size_t region, std::size_t hap) {
+        const bool from_father_in_son = hap % 2 == 1 && (hap / 2) % 2 == 1;
+        return region == 0 || (region == 2) == from_father_in_son;
+    }
+    /// The copies in individuals [begin, end).
+    [[nodiscard]] static std::size_t copies(std::size_t region, std::size_t begin, std::size_t end) {
+        const std::size_t males = end / 2 - begin / 2;
+        return region == 0 ? 2 * (end - begin) : region == 1 ? 2 * (end - begin) - males : males;
+    }
+};
+
 /// Crossovers anywhere in the genome, with chromosomes inherited independently.
 struct LiveRecombination {
     MultiBreakpoint crossovers;
     std::size_t chromosomes = 1;
+    std::size_t hotspots = 0;
+    double hotspot_share = 0;              // of the crossovers
+    Karyotype karyotype;
+
+    /// Crossovers of which a share falls into the hotspots.
+    [[nodiscard]] std::vector<SiteIndex> gathered(std::size_t L, std::mt19937_64& rng) const {
+        if (crossovers.expected_breakpoints <= 0.0 || L < 2) return {};
+        std::vector<SiteIndex> all(std::poisson_distribution<std::size_t>(crossovers.expected_breakpoints)(rng));
+        for (SiteIndex& bp : all)
+            bp = std::bernoulli_distribution(hotspot_share)(rng)
+               ? hotspot_site(std::uniform_int_distribution<std::size_t>(0, hotspots - 1)(rng), L, hotspots)
+               : std::uniform_int_distribution<SiteIndex>(1, L - 1)(rng);
+        std::sort(all.begin(), all.end());
+        std::vector<SiteIndex> bps;                // two in one place undo each other
+        for (std::size_t i = 0, j; i < all.size(); i = j) {
+            for (j = i; j < all.size() && all[j] == all[i];) ++j;
+            if ((j - i) % 2) bps.push_back(all[i]);
+        }
+        return bps;
+    }
 
     [[nodiscard]] std::vector<SiteIndex> breakpoints(std::size_t L, std::mt19937_64& rng) const {
-        auto bps = crossovers.breakpoints(L, rng);
+        auto bps = hotspots > 0 && hotspot_share > 0 ? gathered(L, rng) : crossovers.breakpoints(L, rng);
         if (chromosomes == 1) return bps;
         // Between chromosomes, switch copies with probability ½ and not otherwise.
         std::vector<SiteIndex> all;
@@ -227,18 +323,125 @@ struct LiveRecombination {
         detail::copy_alternating(parents, offspring, hap0, hap1, offspring_hap,
                                  breakpoints(parents.num_sites(), rng));
     }
+
+    /// Write offspring haplotype 2i from the mother or 2i + 1 from the father of
+    /// offspring i.  A mother passes on a recombined X; a father his X to
+    /// daughters and his Y to sons.
+    void gamete(DenseHaplotypes& g, std::size_t parent, Sex, std::size_t offspring_hap, Sex,
+                std::mt19937_64& rng, std::vector<InheritedSegment>* segments = nullptr) const {
+        const std::size_t L = g.num_sites();
+        std::size_t h0 = 2 * parent, h1 = h0 + 1;
+        if (std::bernoulli_distribution(0.5)(rng)) std::swap(h0, h1);
+        std::vector<SiteIndex> bps = breakpoints(L, rng);
+        if (!segments && !karyotype.sexed()) return detail::copy_alternating(g, g, h0, h1, offspring_hap, bps);
+
+        auto copy = [&](SiteIndex begin, SiteIndex end, std::size_t hap) {
+            g.copy_segment(hap, offspring_hap, begin, end);
+            if (segments && begin < end) segments->push_back({begin, end, hap});
+        };
+        if (!karyotype.sexed()) return detail::for_each_segment(bps, 0, L, h0, h1, copy);
+
+        const SiteIndex x = karyotype.x, y = karyotype.y;
+        const bool maternal = offspring_hap % 2 == 0;
+        const SiteIndex end = maternal ? y : x;            // up to here, both copies recombine
+        std::erase_if(bps, [&](SiteIndex bp) { return bp >= end; });
+        detail::for_each_segment(bps, 0, end, h0, h1, copy);
+        AlleleID* out = g.offspring_hap_ptr(offspring_hap);
+        if (maternal) {
+            std::fill(out + y, out + L, kRefAllele);
+        } else if (Karyotype::has(2, offspring_hap)) {     // a son
+            std::fill(out + x, out + y, kRefAllele);
+            copy(y, L, 2 * parent + 1);
+        } else {
+            copy(x, y, 2 * parent);
+            std::fill(out + y, out + L, kRefAllele);
+        }
+    }
+
+    /// Undo mutations in copies that do not exist.
+    void clear_missing_copies(DenseHaplotypes& g, const std::vector<Individual>& offspring) const {
+        if (!karyotype.sexed()) return;
+        for (std::size_t h = 0; h < 2 * offspring.size(); ++h) {
+            AlleleID* out = g.offspring_hap_ptr(h);
+            if (!Karyotype::has(1, h)) std::fill(out + karyotype.x, out + karyotype.y, kRefAllele);
+            if (!Karyotype::has(2, h)) std::fill(out + karyotype.y, out + g.num_sites(), kRefAllele);
+        }
+    }
 };
 
 struct LiveFitness {
+    enum Trait { None, Optimum, Larger, Away };
     bool neutral  = true;    // no selected allele exists: skip the work
     bool additive = false;
-    bool trait    = false;   // stabilizing selection, and not the other two
+    Trait trait   = None;    // selection on the sum of allele effects, and not the other two
     double optimum = 0, width = 1;
+    double env_sd = 0;                          // of the environment's effect on the trait
+    const std::vector<double>* env = nullptr;   // that effect for each individual, in SD
+    std::optional<ChromosomeFitness> sexed;     // with sex chromosomes
 
-    Fitness operator()(const DenseHaplotypes& s, std::size_t i, const AlleleTable& t) const {
+    Fitness operator()(const DenseHaplotypes& s, std::size_t i, const AlleleTable& t,
+                       const Individual& who) const {
+        if (trait == Optimum && env_sd == 0) return StabilizingSelectionFitness{optimum, width * width}(s, i, t);
+        if (trait != None) return of_trait(phenotype(s, i, t));
         if (neutral) return 1.0;
-        if (trait) return StabilizingSelectionFitness{optimum, width * width}(s, i, t);
+        if (sexed) return (*sexed)(s, i, t, who);
         return additive ? AdditiveFitness{}(s, i, t) : MultiplicativeFitness{}(s, i, t);
+    }
+
+    /// The trait as selection sees it: the sum of allele effects and the environment's.
+    [[nodiscard]] double phenotype(const DenseHaplotypes& s, std::size_t i, const AlleleTable& t) const {
+        const AlleleID* h0 = s.hap_ptr(2 * i);
+        const AlleleID* h1 = s.hap_ptr(2 * i + 1);
+        double z = 0;
+        for (std::size_t k = 0; k < s.num_sites(); ++k) {
+            if (h0[k] != kRefAllele) z += t[h0[k]].sel_coeff;
+            if (h1[k] != kRefAllele) z += t[h1[k]].sel_coeff;
+        }
+        return env_sd > 0 && env && i < env->size() ? z + env_sd * (*env)[i] : z;
+    }
+    [[nodiscard]] Fitness of_trait(double z) const {
+        const double d = z - optimum;
+        if (trait == Larger) return std::exp(std::clamp(d / width, -300.0, 300.0));
+        const double bell = std::exp(-(d * d) / (2.0 * width * width));
+        return trait == Away ? 2 - bell : bell;
+    }
+};
+
+/// Who breeds, given fitness: in proportion to it, only the best share, or the
+/// fittest of a few chosen at random.  Nobody breeds with fitness 0.
+struct LiveSelection {
+    enum Kind { Proportional, Truncation, Tournament };
+    Kind kind = Proportional;
+    double share = 0.2;
+    std::size_t size = 3;
+
+    using Pick = std::function<std::size_t(std::mt19937_64&)>;
+
+    [[nodiscard]] Pick prepare(const std::vector<Fitness>& fit) const {
+        if (kind == Proportional) return FitnessProportionate{}.prepare(fit);
+        std::vector<std::size_t> viable;
+        for (std::size_t i = 0; i < fit.size(); ++i) if (fit[i] > 0) viable.push_back(i);
+        if (viable.empty()) throw ExtinctionError("No individual has positive fitness");
+        if (kind == Truncation) {
+            const auto keep = std::clamp<std::size_t>(std::size_t(std::ceil(share * double(fit.size()))),
+                                                      1, viable.size());
+            std::partial_sort(viable.begin(), viable.begin() + std::ptrdiff_t(keep), viable.end(),
+                              [&](std::size_t a, std::size_t b) { return fit[a] != fit[b] ? fit[a] > fit[b] : a < b; });
+            viable.resize(keep);
+            return [viable = std::move(viable)](std::mt19937_64& rng) {
+                return viable[std::uniform_int_distribution<std::size_t>(0, viable.size() - 1)(rng)];
+            };
+        }
+        return [viable = std::move(viable), fit, k = size](std::mt19937_64& rng) {
+            std::uniform_int_distribution<std::size_t> any(0, viable.size() - 1);
+            std::size_t best = viable[any(rng)];
+            for (std::size_t t = 1; t < k; ++t)
+                if (const std::size_t other = viable[any(rng)]; fit[other] > fit[best]) best = other;
+            return best;
+        };
+    }
+    [[nodiscard]] std::size_t operator()(const std::vector<Fitness>& fit, std::mt19937_64& rng) const {
+        return prepare(fit)(rng);
     }
 };
 
@@ -248,7 +451,8 @@ inline std::size_t deme_begin(std::size_t d, std::size_t n, std::size_t D) {
 }
 
 /// Mating within demes.  With probability `migration` an offspring comes from
-/// another deme, chosen at random, where both its parents live.
+/// another deme, where both its parents live: any other, or with the pattern
+/// "stepping" one of the two next to it in a row.
 struct LiveMating {
     const Settings* settings = nullptr;
     std::size_t offspring = 0;            // size of the next generation
@@ -273,12 +477,17 @@ struct LiveMating {
             deme.fit.assign(fit.begin() + b, fit.begin() + e);
             deme.draw = within(deme.inds, deme.fit, selection, rng);
         }
-        return [demes, D, m = settings->migration, n = offspring, i = std::size_t{0}]
+        return [demes, D, m = settings->migration, n = offspring, i = std::size_t{0},
+                row = settings->migration_pattern == "stepping"]
                (std::mt19937_64& rng) mutable -> ParentPair {
             std::size_t d = i++ * D / n;             // offspring are made in order
             if (std::bernoulli_distribution(m)(rng)) {
-                const std::size_t other = std::uniform_int_distribution<std::size_t>(0, D - 2)(rng);
-                d = other < d ? other : other + 1;
+                if (row) {
+                    d = d == 0 ? 1 : d == D - 1 ? D - 2 : std::bernoulli_distribution(0.5)(rng) ? d + 1 : d - 1;
+                } else {
+                    const std::size_t other = std::uniform_int_distribution<std::size_t>(0, D - 2)(rng);
+                    d = other < d ? other : other + 1;
+                }
             }
             Deme& deme = (*demes)[d];
             ParentPair p = deme.draw(rng);
@@ -336,11 +545,20 @@ struct Census {
     double fst = 0;           // Hudson, over all pairs of demes
     std::vector<std::uint32_t> count;   // haplotypes carrying each allele
     std::vector<std::uint32_t> site;    // where it occurs
+    // By kind of chromosome (autosomes, X, Y): diversity, variable sites, copies.
+    // Fis and Fst are for the autosomes.
+    std::array<double, 3> pi_of{};
+    std::array<std::size_t, 3> segregating_of{};
+    std::array<std::size_t, 3> copies_of{};
+    std::vector<double> pair_fst;       // Hudson, for demes x and y at x * D + y
 
-    Census(const DenseHaplotypes& g, std::size_t alleles, std::size_t D)
-        : count(alleles, 0), site(alleles, 0)
+    [[nodiscard]] std::size_t copies(std::size_t at_site) const { return copies_of[karyotype_.region(at_site)]; }
+
+    Census(const DenseHaplotypes& g, std::size_t alleles, std::size_t D, const Karyotype& karyotype)
+        : count(alleles, 0), site(alleles, 0), karyotype_(karyotype)
     {
-        const std::size_t N = g.num_individuals(), L = g.num_sites(), n = 2 * N;
+        const std::size_t N = g.num_individuals(), L = g.num_sites();
+        const std::size_t autosomal = karyotype.x;         // sites before the sex chromosomes
         std::vector<std::uint32_t> in_deme(alleles * D, 0), derived(L * D, 0);
         std::size_t het = 0;
         constexpr std::size_t kBlock = 32;
@@ -355,7 +573,7 @@ struct Census {
                 for (std::size_t s = begin; s < end; ++s) any |= a[s] | b[s];
                 if (any == kRefAllele) continue;
                 for (std::size_t s = begin; s < end; ++s) {
-                    het += a[s] != b[s];
+                    het += a[s] != b[s] && s < autosomal;
                     for (AlleleID x : {a[s], b[s]})
                         if (x != kRefAllele) {
                             ++in_deme[x * D + d];
@@ -368,45 +586,69 @@ struct Census {
 
         // Sums over sites and alleles of products of counts.
         std::vector<double> product(D * D, 0);
-        double squares = 0;
+        std::array<double, 3> squares{};
         std::vector<std::uint8_t> kinds(L, 0);
         auto add = [&](const std::uint32_t* c, std::size_t s) {
+            const std::size_t region = karyotype.region(s);
             std::size_t total = 0;
             for (std::size_t x = 0; x < D; ++x) {
                 total += c[x];
-                if (c[x] && D > 1)
+                if (c[x] && D > 1 && region == 0)
                     for (std::size_t y = x; y < D; ++y) product[x * D + y] += double(c[x]) * c[y];
             }
-            if (total) { squares += double(total) * double(total); kinds[s] = std::uint8_t(std::min(kinds[s] + 1, 2)); }
+            if (total) { squares[region] += double(total) * double(total); kinds[s] = std::uint8_t(std::min(kinds[s] + 1, 2)); }
             return static_cast<std::uint32_t>(total);
+        };
+        auto in = [&](std::size_t region, std::size_t d) {       // copies in deme d
+            return Karyotype::copies(region, deme_begin(d, N, D), deme_begin(d + 1, N, D));
         };
         std::vector<std::uint32_t> ref(D);
         for (std::size_t s = 0; s < L; ++s) {
             for (std::size_t d = 0; d < D; ++d)
-                ref[d] = static_cast<std::uint32_t>(2 * (deme_begin(d + 1, N, D) - deme_begin(d, N, D))) - derived[s * D + d];
+                ref[d] = static_cast<std::uint32_t>(in(karyotype.region(s), d)) - derived[s * D + d];
             add(ref.data(), s);
         }
         for (std::size_t a = 1; a < alleles; ++a) count[a] = add(&in_deme[a * D], site[a]);
 
-        const double l = double(L), dn = double(n);
-        segregating = static_cast<std::size_t>(std::count(kinds.begin(), kinds.end(), 2));
-        pi = (1 - squares / (dn * dn * l)) * dn / (dn - 1);
-        if (segregating == 0) pi = 0;            // no rounding residue
-        fis = pi > 0 ? 1 - double(het) / double(N) / l / pi : 0;
+        for (std::size_t s = 0; s < L; ++s) segregating_of[karyotype.region(s)] += kinds[s] == 2;
+        segregating = segregating_of[0] + segregating_of[1] + segregating_of[2];
+        for (std::size_t r = 0; r < 3; ++r) {
+            copies_of[r] = Karyotype::copies(r, 0, N);
+            const double l = double(karyotype.length(r)), dn = double(copies_of[r]);
+            if (segregating_of[r] == 0 || dn < 2) continue;      // no rounding residue
+            pi_of[r] = (1 - squares[r] / (dn * dn * l)) * dn / (dn - 1);
+        }
+        pi = pi_of[0];
+        if (karyotype.sexed()) {
+            pi = 0;
+            for (std::size_t r = 0; r < 3; ++r) pi += pi_of[r] * double(karyotype.length(r)) / double(L);
+        }
+        const double l = double(autosomal);
+        fis = pi_of[0] > 0 ? 1 - double(het) / double(N) / l / pi_of[0] : 0;
 
         if (D > 1) {
             double within = 0, between = 0;
-            std::vector<double> size(D);
-            for (std::size_t d = 0; d < D; ++d)
+            std::vector<double> size(D), inside(D);
+            pair_fst.assign(D * D, 0);
+            for (std::size_t d = 0; d < D; ++d) {
                 size[d] = 2.0 * double(deme_begin(d + 1, N, D) - deme_begin(d, N, D));
+                inside[d] = (1 - product[d * D + d] / (size[d] * size[d] * l)) * size[d] / (size[d] - 1);
+            }
             for (std::size_t x = 0; x < D; ++x) {
                 within += (1 - product[x * D + x] / (size[x] * size[x] * l)) * size[x] / (size[x] - 1) / double(D);
-                for (std::size_t y = x + 1; y < D; ++y)
-                    between += (1 - product[x * D + y] / (size[x] * size[y] * l)) / (double(D) * double(D - 1) / 2);
+                for (std::size_t y = x + 1; y < D; ++y) {
+                    const double apart = 1 - product[x * D + y] / (size[x] * size[y] * l);
+                    between += apart / (double(D) * double(D - 1) / 2);
+                    pair_fst[x * D + y] = pair_fst[y * D + x] =
+                        apart > 1e-12 ? 1 - (inside[x] + inside[y]) / 2 / apart : 0;
+                }
             }
             fst = between > 1e-12 ? 1 - within / between : 0;
         }
     }
+
+private:
+    Karyotype karyotype_;
 };
 
 // ── The course of a run ─────────────────────────────────────────────────────
@@ -418,7 +660,8 @@ struct Census {
 ///   bottleneck  size, duration
 ///   growth      rate, max
 ///   split       demes: every subpopulation splits evenly, or they merge
-///   sweep       s, h, copies, reintroduce [, site]
+///   sweep       s, h, copies, reintroduce [, site]: a mutation with fitness 1 + hs in
+///               heterozygotes and 1 + s in homozygotes
 struct Course {
     Settings settings;                     // N: the size once `sizes` has run its course
     DemographicSchedule sizes;             // latest size-changing event, if any
@@ -473,7 +716,7 @@ struct Course {
             copy.check_size(double(std::min(now, std::size_t(settings.N))));
         } else if (type == "sweep") {
             within("s", -1, 1, false);
-            within("h", 0, 1, false, true);
+            within("h", -10, 10, false, true);      // outside 0 to 1: heterozygotes beyond both
             within("copies", 1, 20000, true, true);
             within("site", 0, settings.sites - 1, true, true);
             if (!e["reintroduce"].is_null()) (void)e["reintroduce"].boolean("reintroduce");
@@ -571,7 +814,7 @@ public:
         for (std::size_t i = 0; i < N; ++i) {
             out[i].index = i;
             if (settings_.mating == "sexual" || settings_.mating == "monogamous")
-                out[i].sex = i % 2 ? Sex::Male : Sex::Female;    // as in Replicate
+                out[i].sex = i % 2 ? Sex::Male : Sex::Female;    // as in Replicate and Karyotype
             if (D > 1) out[i].deme = static_cast<DemeID>(i * D / N);
         }
         return out;
@@ -584,6 +827,12 @@ public:
         for (std::size_t c = 0; c < K; ++c) {
             g.chromosomes[c].name = std::to_string(c + 1);
             g.chromosomes[c].num_sites = chromosome_begin(c + 1, L, K) - chromosome_begin(c, L, K);
+        }
+        if (settings_.sex_chromosomes) {
+            g.chromosomes[K - 2].name = "X";
+            g.chromosomes[K - 2].type = ChromosomeType::X;
+            g.chromosomes[K - 1].name = "Y";
+            g.chromosomes[K - 1].type = ChromosomeType::Y;
         }
         return g;
     }
@@ -767,26 +1016,34 @@ public:
     /// Current values for the time charts.  Per-replicate lists hold null for
     /// replicates that have died out.
     Json sample() {
-        Json::Array pi, seg, w, fst, fis, track, trait_mean, trait_var;
+        Json::Array pi, seg, w, fst, fis, track, trait_mean, trait_var, h2, pi_auto, pi_x, pi_y;
         bool tracking = false;
         std::vector<double> sfs(kSfsBins, 0);
         std::size_t alive = 0;
         std::vector<std::optional<Census>> census(reps_.size());
         std::vector<TraitStatistics> traits(reps_.size());
+        std::vector<double> phenotypic(reps_.size(), 0);   // variance of the trait with the environment's effects
         for_each_replicate([&](std::size_t k) {
             if (reps_[k]->extinct) return;
             census[k].emplace(reps_[k]->census(*this));
             auto& pop = reps_[k]->pop;
             pop.compute_fitness(threads_inside());
             if (!settings_.on_trait()) return;
-            std::mt19937_64 unused;                    // no environmental variation
+            std::mt19937_64 unused;                    // the genetic values
             pop.compute_traits(AdditiveTraitModel{}, unused);
             traits[k] = compute_trait_statistics(pop.individuals(), 0);
+            if (settings_.env_sd <= 0) return;
+            // With the environment's effects: how much of the variance is genetic.
+            auto& inds = pop.individuals();
+            for (std::size_t i = 0; i < inds.size(); ++i)
+                inds[i].traits[0] += settings_.env_sd * reps_[k]->env.at(i);
+            phenotypic[k] = compute_trait_statistics(inds, 0).variance;
         });
         for (std::size_t k = 0; k < reps_.size(); ++k) {
             const auto& r = reps_[k];
             if (r->extinct) {
-                for (auto* a : {&pi, &seg, &w, &fst, &fis, &track, &trait_mean, &trait_var}) a->emplace_back();
+                for (auto* a : {&pi, &seg, &w, &fst, &fis, &track, &trait_mean, &trait_var, &h2, &pi_auto, &pi_x, &pi_y})
+                    a->emplace_back();
                 continue;
             }
             const Census& c = *census[k];
@@ -797,13 +1054,17 @@ public:
             w.emplace_back(r->pop.mean_fitness());
             trait_mean.emplace_back(traits[k].mean);
             trait_var.emplace_back(traits[k].variance);
+            h2.emplace_back(phenotypic[k] > 0 ? Json(traits[k].variance / phenotypic[k]) : Json());
+            pi_auto.emplace_back(c.pi_of[0]);
+            pi_x.emplace_back(c.pi_of[1]);
+            pi_y.emplace_back(c.pi_of[2]);
             track.emplace_back(r->tracked ? Json(r->tracked->freq) : Json());
             tracking = tracking || r->tracked;
 
             ++alive;
-            const std::size_t n = r->pop.storage().num_haplotypes();
             for (std::size_t a = 1; a < c.count.size(); ++a)
-                if (c.count[a] > 0 && c.count[a] < n) sfs[c.count[a] * kSfsBins / n] += 1;
+                if (const std::size_t n = c.copies(c.site[a]); c.count[a] > 0 && c.count[a] < n)
+                    sfs[c.count[a] * kSfsBins / n] += 1;
             if (r == reps_.front()) trajectories(*r, c);
         }
         for (double& x : sfs) x = alive ? x / double(alive) : 0;
@@ -818,6 +1079,12 @@ public:
             o["trait_mean"] = trait_mean;
             o["trait_var"]  = trait_var;
             o["optimum"]    = settings_.optimum;
+            if (settings_.env_sd > 0) o["h2"] = h2;
+        }
+        if (settings_.sex_chromosomes) {
+            o["pi_auto"] = pi_auto;
+            o["pi_x"]    = pi_x;
+            o["pi_y"]    = pi_y;
         }
         if (has_neutral_theory()) o["pi_theory"] = expected_pi_;
         const auto& t = reps_.front()->tracked;
@@ -852,7 +1119,8 @@ public:
                 bins[k * kSfsBins / n] += 4 * effective_size(N) * settings_.mu * settings_.sites / double(k);
             theory["sfs"] = Json::Array(bins.begin(), bins.end());
         }
-        if (settings_.demes > 1 && settings_.migration > 0 && settings_.mating != "clonal") {
+        if (settings_.demes > 1 && settings_.migration > 0 && settings_.mating != "clonal" &&
+            (settings_.migration_pattern == "island" || settings_.demes == 2)) {
             const double D = settings_.demes;
             theory["fst"] = 1 / (1 + 4 * effective_size(N / D) * settings_.migration * D / (D - 1));
         }
@@ -886,7 +1154,8 @@ public:
         const std::size_t L = std::size_t(settings_.sites), K = std::size_t(settings_.chromosomes);
         const auto bin = std::max<std::size_t>(1, L / K / 25);
         std::map<std::size_t, LDDecayPoint> bins;
-        for (std::size_t c = 0; c < K && !r.extinct; ++c) {
+        // Not the sex chromosomes: not every individual has two copies.
+        for (std::size_t c = 0; c < K - (settings_.sex_chromosomes ? 2 : 0) && !r.extinct; ++c) {
             const auto begin = chromosome_begin(c, L, K), end = chromosome_begin(c + 1, L, K);
             if (end - begin < 2) continue;
             for (const auto& p : compute_ld_decay(r.pop.storage(), bin, begin, end, std::max<std::size_t>(200 / K, 10))) {
@@ -900,9 +1169,53 @@ public:
         return out;
     }
 
+    /// Mean r² between variable sites on either side of places along the
+    /// autosomes, in the first replicate: [site, r², pairs].  It is low where
+    /// crossovers are frequent, and between chromosomes.
+    [[nodiscard]] Json ld_along() const {
+        constexpr std::size_t kPlaces = 60, kHaplotypes = 400, kEachSide = 8;
+        Json::Array out;
+        const auto& r = *reps_.front();
+        const DenseHaplotypes& g = r.pop.storage();
+        const std::size_t L = Karyotype(settings_).x;
+        if (r.extinct || L < 2) return out;
+        // Some of the haplotypes, and the sites where 5% to 95% of them have a mutation.
+        const std::size_t stride = std::max<std::size_t>(1, g.num_haplotypes() / kHaplotypes);
+        std::vector<const AlleleID*> rows;
+        for (std::size_t h = 0; h < g.num_haplotypes(); h += stride) rows.push_back(g.hap_ptr(h));
+        std::vector<std::uint32_t> carriers(L, 0);
+        for (const AlleleID* row : rows)
+            for (std::size_t s = 0; s < L; ++s) carriers[s] += row[s] != kRefAllele;
+        std::vector<std::size_t> sites;
+        const double m = double(rows.size());
+        for (std::size_t s = 0; s < L; ++s)
+            if (carriers[s] >= 0.05 * m && carriers[s] <= 0.95 * m) sites.push_back(s);
+
+        auto r_squared = [&](std::size_t a, std::size_t b) {
+            std::size_t both = 0;
+            for (const AlleleID* row : rows) both += row[a] != kRefAllele && row[b] != kRefAllele;
+            const double pa = carriers[a] / m, pb = carriers[b] / m, d = double(both) / m - pa * pb;
+            return d * d / (pa * (1 - pa) * pb * (1 - pb));
+        };
+        const std::size_t places = std::min(kPlaces, L), reach = std::max<std::size_t>(2, L / places);
+        for (std::size_t k = 1; k < places; ++k) {
+            const std::size_t at = k * L / places;
+            const auto right = std::lower_bound(sites.begin(), sites.end(), at);
+            double sum = 0;
+            std::size_t pairs = 0;
+            for (auto a = right; a != sites.begin() && right - a < std::ptrdiff_t(kEachSide) && *(a - 1) + reach >= at;) {
+                --a;
+                for (auto b = right; b != sites.end() && b - right < std::ptrdiff_t(kEachSide) && *b < at + reach; ++b, ++pairs)
+                    sum += r_squared(*a, *b);
+            }
+            if (pairs) out.push_back(Json::Array{at, sum / double(pairs), pairs});
+        }
+        return out;
+    }
+
 private:
     using Pop = Population<DenseHaplotypes, DFEMutation, LiveRecombination, LiveFitness>;
-    using Sim = AdvancedSimulation<Pop, FitnessProportionate, LiveMating>;
+    using Sim = AdvancedSimulation<Pop, LiveSelection, LiveMating>;
 
     /// A mutation the user has introduced and follows.
     struct Tracked {
@@ -920,6 +1233,9 @@ private:
         Pop pop;
         Sim sim;
         std::mt19937_64 event_rng;         // so that events do not disturb `sim`
+        std::mt19937_64 env_rng;           // nor does the environment
+        std::vector<double> env;           // its effect on each individual's trait, in SD
+        Karyotype karyotype;
         std::optional<Tracked> tracked;
         bool extinct = false;              // sim.generation() is then the first without anybody
 
@@ -928,7 +1244,10 @@ private:
                   e.settings_.mutation(), LiveRecombination{}, LiveFitness{}, table)
             , sim(pop, std::uint64_t(e.settings_.seed) * 1000 + index, {}, LiveMating{&e.settings_, 0})
             , event_rng(std::uint64_t(e.settings_.seed) * 1000 + index + (std::uint64_t{1} << 40))
+            , env_rng(std::uint64_t(e.settings_.seed) * 1000 + index + (std::uint64_t{1} << 42))
+            , karyotype(e.settings_)
         {
+            pop.fitness_policy().env = &env;
             configure(e.settings_);
             label(e, pop.individuals());
             sim.set_gc_interval(20);
@@ -948,13 +1267,15 @@ private:
             // Standing variation, at evenly spaced sites.
             const std::size_t n = 2 * pop.size(), L = std::size_t(e.settings_.sites);
             const std::size_t K = std::size_t(e.settings_.init_sites);
-            const auto copies = std::size_t(std::round(e.settings_.init_freq * double(n)));
             // For a trait, pairs of opposite effects: the mean starts at 0.
             double effect = 0;
             for (std::size_t k = 0; k < K; ++k) {
                 if (e.settings_.on_trait() && e.settings_.effect_sd > 0)
                     effect = k % 2 ? -effect : k + 1 == K ? 0 : std::normal_distribution<double>(0, e.settings_.effect_sd)(event_rng);
-                put(table.new_allele({0, effect, 0.5, {}}), k * L / K, copies, 0, n);
+                const std::size_t site = k * L / K;
+                const double there = double(Karyotype::copies(karyotype.region(site), 0, pop.size()));
+                put(table.new_allele({0, effect, 0.5, {}}), site,
+                    std::size_t(std::round(e.settings_.init_freq * there)), 0, n);
             }
         }
 
@@ -971,17 +1292,48 @@ private:
             pop.mutation_policy() = s.mutation();
             pop.recomb_policy().crossovers.expected_breakpoints = s.crossovers;
             pop.recomb_policy().chromosomes = std::size_t(s.chromosomes);
-            pop.fitness_policy().additive = s.fitness == "additive";
-            pop.fitness_policy().trait    = s.on_trait();
-            pop.fitness_policy().optimum  = s.optimum;
-            pop.fitness_policy().width    = s.width;
-            if (s.selects()) pop.fitness_policy().neutral = false;   // stays so: alleles persist
+            pop.recomb_policy().hotspots = std::size_t(s.hotspots);
+            pop.recomb_policy().hotspot_share = s.hotspot_share;
+            pop.recomb_policy().karyotype = karyotype;
+            LiveFitness& fitness = pop.fitness_policy();
+            fitness.additive = s.fitness == "additive";
+            fitness.trait    = s.fitness == "trait" ? LiveFitness::Optimum
+                             : s.fitness == "trait_directional" ? LiveFitness::Larger
+                             : s.fitness == "trait_disruptive" ? LiveFitness::Away : LiveFitness::None;
+            fitness.optimum  = s.optimum;
+            fitness.width    = s.width;
+            fitness.env_sd   = s.on_trait() ? s.env_sd : 0;
+            if (s.selects()) fitness.neutral = false;   // stays so: alleles persist
+            if (s.sex_chromosomes) {
+                // An allele with a single copy, as on a male's X, has its whole effect.
+                const std::size_t L = std::size_t(s.sites);
+                GenomeSpec genome;
+                genome.chromosomes = {{0, "autosomes", karyotype.x, ChromosomeType::Autosome, 0, {}},
+                                      {1, "X", karyotype.y - karyotype.x, ChromosomeType::X, 0, {}},
+                                      {2, "Y", L - karyotype.y, ChromosomeType::Y, 0, {}}};
+                fitness.sexed = ChromosomeFitness{std::move(genome), fitness.additive};
+            }
+            sim.selection_policy().kind  = s.selection == "truncation" ? LiveSelection::Truncation
+                                         : s.selection == "tournament" ? LiveSelection::Tournament
+                                         : LiveSelection::Proportional;
+            sim.selection_policy().share = s.breeding_share;
+            sim.selection_policy().size  = std::size_t(s.tournament_size);
+            if (fitness.env_sd > 0 && env.size() != pop.size()) weather();
         }
 
-        /// Give `copies` random haplotypes in [begin, end) the allele.
+        /// The environment's effects on the trait, for the individuals alive now.
+        void weather() {
+            env.resize(pop.size());
+            std::normal_distribution<double> normal;
+            for (double& x : env) x = normal(env_rng);
+        }
+
+        /// Give `copies` random haplotypes in [begin, end) the allele, of those
+        /// that have a copy of its chromosome.
         void put(AlleleID id, std::size_t site, std::size_t copies, std::size_t begin, std::size_t end) {
-            std::vector<std::size_t> haps(end - begin), chosen;
-            std::iota(haps.begin(), haps.end(), begin);
+            std::vector<std::size_t> haps, chosen;
+            for (std::size_t h = begin; h < end; ++h)
+                if (Karyotype::has(karyotype.region(site), h)) haps.push_back(h);
             std::sample(haps.begin(), haps.end(), std::back_inserter(chosen), copies, event_rng);
             for (std::size_t h : chosen) pop.storage().hap_ptr(h)[site] = id;
         }
@@ -1014,7 +1366,7 @@ private:
         [[nodiscard]] double frequency(AlleleID id, std::size_t site) const {
             std::size_t n = 0;
             for (std::size_t h = 0; h < 2 * pop.size(); ++h) n += pop.storage().hap_ptr(h)[site] == id;
-            return double(n) / (2.0 * double(pop.size()));
+            return double(n) / double(Karyotype::copies(karyotype.region(site), 0, pop.size()));
         }
 
         void step(const Engine& e) {
@@ -1025,6 +1377,7 @@ private:
                 extinct = true;
                 return;
             }
+            if (pop.fitness_policy().env_sd > 0) weather();
             if (!tracked || tracked->fixed || tracked->lost) return;
             Tracked& t = *tracked;
             const double p = t.expected, q = 1 - p, het = std::max(0.0, 1 + t.h * t.s), hom = std::max(0.0, 1 + t.s);
@@ -1036,7 +1389,7 @@ private:
         }
 
         [[nodiscard]] Census census(const Engine& e) const {
-            return Census(pop.storage(), table.size(), std::size_t(e.settings_.demes));
+            return Census(pop.storage(), table.size(), std::size_t(e.settings_.demes), karyotype);
         }
     };
 
@@ -1162,10 +1515,12 @@ private:
 
     // Theory assumes one random-mating population, or selfing via Ne.
     [[nodiscard]] bool standard_ancestry() const {
-        return settings_.demes == 1 && settings_.mating != "clonal" && settings_.mating != "selfing";
+        return settings_.demes == 1 && settings_.mating != "clonal" && settings_.mating != "selfing" &&
+               settings_.selection == "proportional" && !settings_.sex_chromosomes;
     }
     [[nodiscard]] bool has_neutral_theory() const {     // nor for one that was subdivided
-        return settings_.demes == 1 && !restructured_ && settings_.mating != "clonal";
+        return settings_.demes == 1 && !restructured_ && settings_.mating != "clonal" &&
+               !settings_.sex_chromosomes;
     }
     [[nodiscard]] double effective_size(double N) const {
         return settings_.mating == "selfing" ? N * (2 - settings_.selfing_rate) / 2 : N;
@@ -1180,7 +1535,7 @@ private:
     void trajectories(const Replicate& r, const Census& c) {
         constexpr double kShowFrom = 0.05;
         constexpr std::size_t kMaxLines = 40;      // the introduced mutation always gets one
-        const double n = double(r.pop.storage().num_haplotypes());
+        auto copies = [&](AlleleID id) { return double(c.copies(c.site[id])); };
         auto report = [&](std::size_t k, double f) { moves_.push_back(Json::Object{{"k", k}, {"f", f}}); };
 
         std::vector<std::uint8_t> shown(c.count.size(), 0);
@@ -1197,6 +1552,7 @@ private:
                 report(line.k, fixed ? 1 : 0);
                 return true;
             }
+            const double n = copies(line.id);
             report(line.k, c.count[line.id] / n);
             shown[line.id] = 1;
             if (c.count[line.id] == n) done_.push_back({line.id, line.origin});
@@ -1205,7 +1561,7 @@ private:
 
         std::vector<std::pair<std::uint32_t, AlleleID>> candidates;
         for (std::size_t a = 1; a < c.count.size(); ++a)
-            if (!shown[a] && c.count[a] >= kShowFrom * n && c.count[a] < n &&
+            if (const double n = copies(AlleleID(a)); !shown[a] && c.count[a] >= kShowFrom * n && c.count[a] < n &&
                 std::none_of(done_.begin(), done_.end(), [&](auto& d) {
                     return d.first == a && d.second == r.table[AlleleID(a)].origin_gen; }))
                 candidates.emplace_back(c.count[a], AlleleID(a));
@@ -1213,7 +1569,7 @@ private:
         for (auto [count, id] : candidates) {
             if (lines_.size() >= kMaxLines && !(r.tracked && id == r.tracked->id)) continue;
             lines_.push_back({next_line_++, id, r.table[id].origin_gen, c.site[id]});
-            moves_.push_back(Json::Object{{"k", lines_.back().k}, {"f", count / n},
+            moves_.push_back(Json::Object{{"k", lines_.back().k}, {"f", count / copies(id)},
                                           {"site", std::size_t(c.site[id])}, {"s", r.table[id].sel_coeff}});
         }
     }

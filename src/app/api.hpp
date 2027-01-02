@@ -9,7 +9,8 @@
 //   /api/cancel   {id, index}                            → {state}
 //       index: of the planned event in state.pending
 //   /api/state    {id}                                   → {state}
-//   /api/ld       {id}                                   → {ld}
+//   /api/ld       {id}                                   → {ld, along}
+//       linkage by distance and along the genome: Engine::ld_decay(), ld_along()
 //   /api/export   {id, format, replicates, sample}       → a file, or several as .zip
 //       format: see Engine::export_genotypes(); replicates: [1, 2, …] or null for
 //       all that have not died out; sample: number of individuals, or null for all
@@ -58,7 +59,8 @@ public:
             if (!engine) return error(410, "This simulation is no longer in memory. Restart it to continue.");
             Json::Object reply;
             if (path == "/api/ld") {
-                reply["ld"] = engine->ld_decay();
+                reply["ld"]    = engine->ld_decay();
+                reply["along"] = engine->ld_along();
                 return ok(std::move(reply));
             }
             if (path == "/api/export") return export_files(*engine, request);
