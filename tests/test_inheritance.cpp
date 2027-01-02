@@ -366,6 +366,106 @@ static void test_drive(const std::string& backend) {
     }
 }
 
+// ── Meiotic drive ───────────────────────────────────────────────────────────
+template <typename Storage>
+static void test_meiotic_drive(const std::string& backend) {
+    const std::size_t L = 30, site = 12;
+
+    // Shares of gametes
+    {
+        AlleleTable table;
+        const AlleleID strong = table.new_allele({}), weak = table.new_allele({}), plain = table.new_allele({});
+        MeioticDrive drive;
+        drive.add(site, strong, 0.9).add(site, weak, 0.7).add(3, weak, 0.6);
+        auto share = [&](AlleleID first, AlleleID second, AlleleID at3 = 0) {      // of gametes with `second` at the site
+            using Rec = Driven<MultiBreakpoint>;
+            Population<Storage, NoMutation, Rec, NeutralFitness> pop(1, L, {}, Rec{{1.0}, drive}, {}, table);
+            put(pop.storage(), 0, site, first);
+            put(pop.storage(), 1, site, second);
+            put(pop.storage(), 1, 3, at3);
+            std::mt19937_64 rng(5);
+            double n = 0;
+            for (int t = 0; t < 20000; ++t) {
+                pop.prepare_offspring_buffer();
+                pop.recombine(0, 0, rng);
+                n += pop.storage().offspring_get(0, site) == second;
+            }
+            return n / 20000;
+        };
+        check_near(share(plain, strong), 0.9, 0.01, backend + ": a driver gets its share");
+        check_near(share(strong, plain), 0.1, 0.01, backend + ": on either haplotype");
+        check_near(share(kRefAllele, weak), 0.7, 0.01, backend + ": against the reference allele");
+        {
+            Population<Storage, NoMutation, NoBreakpoints, NeutralFitness> two(1, L, {}, {}, {}, table);
+            put(two.storage(), 0, site, strong);
+            put(two.storage(), 1, site, strong);
+            check(drive.transmission(two.storage(), 0, 0).first == 0.5, backend + ": no drive with two copies");
+        }
+        check_near(share(plain, kRefAllele), 0.5, 0.015, backend + ": no drive without a driver");
+        // Odds 9 against 7/3
+        check_near(share(weak, strong), 9.0 / (9.0 + 7.0 / 3.0), 0.01, backend + ": two drivers compete by their odds");
+        // The weaker driver at site 3 is on the same haplotype: the stronger one decides.
+        check_near(share(plain, strong, weak), 0.9, 0.01, backend + ": the strongest driver acts");
+        bool refused = false;
+        try { drive.add(0, plain, 1.5); } catch (const std::invalid_argument&) { refused = true; }
+        check(refused && drive.share_of(site, plain) == 0.5 && drive.share_of(3, weak) == 0.6, backend + ": shares are checked");
+    }
+
+    // In a population, against what is expected without chance.
+    //   share, s, h, what should happen
+    struct Case { double share, s, h; const char* what; };
+    for (const Case& c : {Case{0.8, 0.0, 0.5, "without a cost the driver takes over"},
+                          Case{0.8, -0.8, 0.0, "a cost with two copies holds it at a balance"},
+                          Case{0.6, -0.6, 1.0, "a cost with one copy that outweighs the drive removes it"}}) {
+        const std::size_t N = 4000;
+        AlleleTable table;
+        const AlleleID driver = table.new_allele({0, c.s, c.h, "driver"});
+        using Rec = Driven<MultiBreakpoint>;
+        using Pop = Population<Storage, NoMutation, Rec, MultiplicativeFitness>;
+        Pop pop(N, L, {}, Rec{{1.0}, MeioticDrive{}.add(site, driver, c.share)}, {}, table);
+        for (std::size_t h = 0; h < 2 * N; h += 5) put(pop.storage(), h, site, driver);       // frequency 0.2
+        AdvancedSimulation<Pop> sim(pop, 11);
+        double expected = 0.2, worst = 0;
+        for (int g = 0; g < 60; ++g) {
+            sim.run(1);
+            expected = driver_frequency_after(expected, c.share, c.s, c.h);
+            double n = 0;
+            for (std::size_t h = 0; h < 2 * N; ++h) n += pop.storage().get(h, site) == driver;
+            worst = std::max(worst, std::abs(n / double(2 * N) - expected));
+        }
+        check(worst < 0.04, backend + ": " + c.what + ", as expected to within " + std::to_string(worst));
+        const double end = driver_equilibrium(c.share, c.s, c.h, 0.2);
+        check_near(expected, end, 0.02, backend + ": " + c.what + ", settled");
+    }
+    check(driver_equilibrium(0.8, 0.0, 0.5) > 0.999 && driver_equilibrium(0.6, -0.6, 1.0) < 1e-6, "driver_equilibrium: the ends");
+    // With a recessive cost the balance is at (2 share - 1) / -s.
+    check_near(driver_equilibrium(0.8, -0.8, 0.0), 0.75, 1e-6, "driver_equilibrium: a balance in between");
+    check(driver_equilibrium(0.8, -0.5, 0.0) > 0.999, "driver_equilibrium: a cost too small to stop it");
+    check_near(driver_frequency_after(0.3, 0.5, 0.0, 0.5), 0.3, 1e-12, "driver_frequency_after: nothing changes without drive and cost");
+
+    // Several chromosomes
+    {
+        AlleleTable table;
+        const AlleleID driver = table.new_allele({});
+        GenomeSpec genome = GenomeSpec::uniform_autosomes(2, 15);
+        for (auto& c : genome.chromosomes) c.recomb_map = RecombinationMap::uniform(15, 0.05);
+        using Rec = BasicChromosomeRecombination<MeioticDrive>;
+        Population<Storage, NoMutation, Rec, NeutralFitness> pop(1, L, {}, Rec{genome, MeioticDrive{}.add(20, driver, 0.85, 1)}, {}, table);
+        put(pop.storage(), 1, 20, driver);
+        put(pop.storage(), 1, 5, driver);              // not a driver there
+        std::mt19937_64 rng(5);
+        double at20 = 0, at5 = 0;
+        for (int t = 0; t < 20000; ++t) {
+            pop.prepare_offspring_buffer();
+            pop.recombine(0, 0, rng);
+            at20 += pop.storage().offspring_get(0, 20) == driver;
+            at5  += pop.storage().offspring_get(0, 5) == driver;
+        }
+        check_near(at20 / 20000, 0.85, 0.01, backend + ": a driver on the second chromosome");
+        check_near(at5 / 20000, 0.5, 0.015, backend + ": the first chromosome is passed on fairly");
+    }
+}
+
 // ── What is passed on outside the genome ────────────────────────────────────
 // Offspring record who their parents were, and live where their mother did.
 struct Upbringing {
@@ -472,6 +572,8 @@ static void test_inherit(const std::string& backend) {
 int main() {
     test_drive<DenseHaplotypes>("Dense drive");
     test_drive<SparseVariants>("Sparse drive");
+    test_meiotic_drive<DenseHaplotypes>("Dense meiotic drive");
+    test_meiotic_drive<SparseVariants>("Sparse meiotic drive");
     test_inherit<DenseHaplotypes>("Dense inherit");
     test_inherit<SparseVariants>("Sparse inherit");
     test_transmission_all<DenseHaplotypes>("Dense");

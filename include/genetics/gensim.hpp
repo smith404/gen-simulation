@@ -40,6 +40,7 @@
 
 // ── Multi-chromosome & quantitative genetics ────────────────────────────────
 #include "chromosome.hpp"
+#include "selfish.hpp"
 #include "quantitative_trait.hpp"
 #include "mutation_rate_map.hpp"
 
