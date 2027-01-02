@@ -1927,6 +1927,7 @@ for (int t = 0; t < num_threads; ++t)
 | `server.hpp` | Single-threaded HTTP server using `poll()`, POSIX only |
 | `cli.hpp` | `gensim serve`, `gensim run`, `gensim help` |
 | `json.hpp` | JSON values, parser and writer |
+| `zip.hpp` | Several files as one zip file |
 | `web/index.html` | The page: plain HTML, CSS and JavaScript, no build step. Read from disk for every request, so reloading the browser shows an edit |
 
 **How it works.** The library fixes its models at compile time. `Engine` uses one `Population` type whose policies can be adjusted at run time: `DFEMutation` with a `MixtureDFE`, `LiveRecombination`, `LiveFitness` and `LiveMating`. The page drives the simulation: each `/api/advance` request runs some generations within a time budget and returns samples. Nothing runs between requests.
@@ -1935,7 +1936,7 @@ for (int t = 0; t < num_threads; ++t)
 
 **Traits.** With `fitness` set to `trait`, `sel_coeff` is an effect on a trait and `LiveFitness` applies stabilizing selection. That changes the meaning of every allele, so switching needs a restart.
 
-**Genotype files.** `Engine::write_genotypes()` and `save_genotypes()` use the library's exporters. The page saves the first replicate as VCF; `gensim run --genotypes FILE` saves all of them, in the format of the file name. For `.trees`, the engine records the genealogy from the start.
+**Genotype files.** `Engine::export_genotypes()` returns the files of one replicate, using the library's exporters; `/api/export` sends them to the page, several as a zip file, and `gensim run --genotypes FILE` writes them to disk. Recording the genealogy slows a run down, so the page's simulations do not: for a `.trees` file, `Engine::replay_with_trees()` repeats the run with recording.
 
 **Comparing settings.** `gensim run --set NAME=VALUE,...` runs all combinations one after the other, each with its replicates in parallel, and adds a column per varied setting. All combinations are checked before the first one runs. They use the same random seed unless `seed` is varied too, so compare replicates *within* a combination for the variation by chance.
 

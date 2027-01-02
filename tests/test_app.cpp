@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -56,9 +57,7 @@ static void test_genotypes() {
         "events":[{"gen":3,"type":"sweep","s":0.5,"h":0.25,"copies":10,"site":26}]})"));
     e.advance(5, 5);
 
-    std::ostringstream vcf;
-    e.write_genotypes(vcf, "vcf", 1);
-    const std::string text = vcf.str();
+    const std::string text = e.export_genotypes("vcf", "a", 1).at(0).bytes;
     check(text.find("\tpop1_ind9\tpop2_ind10\t") != std::string::npos, "VCF: samples are named by deme");
     check(text.find("LABEL=tracked;S=0.5;DOM=0.25") != std::string::npos, "VCF: the introduced mutation");
     std::size_t sites = 0;
@@ -79,6 +78,31 @@ static void test_genotypes() {
     check(slurp(dir / "a.ped").find("Pop2 ind11 0 0 1 ") != std::string::npos && fs::exists(dir / "a.map"), "PLINK files");
     check(slurp(dir / "a.ind").find("ind11\tM\tPop2") != std::string::npos && fs::exists(dir / "a.snp"), "EIGENSTRAT files");
     auto fails = [](auto f) { try { f(); } catch (const std::exception&) { return true; } return false; };
+    // A sample: the same number from both demes, with their own genotypes
+    const auto sample = e.export_genotypes("plink", "x", 1, 6);
+    check(sample.size() == 2 && sample[0].name == "x.ped" && sample[1].name == "x.map", "names of exported files");
+    std::istringstream ped(sample[0].bytes);
+    const std::string full = slurp(dir / "a.ped");
+    std::size_t people = 0, second = 0;
+    for (std::string line; std::getline(ped, line); ++people) {
+        second += line.find("Pop2") != line.npos;
+        std::size_t at = 0;                          // genotypes start at the 7th column
+        for (int k = 0; k < 6; ++k) at = line.find(' ', at) + 1;
+        check(full.find(line.substr(at)) != full.npos, "sampled genotypes are those of an individual");
+    }
+    check(people == 6 && second == 3, "sample: equal numbers from every deme");
+    check(e.export_genotypes("plink", "x", 1, 6)[0].bytes == sample[0].bytes, "sample: always the same");
+    check(e.export_genotypes("vcf", "x", 1, 1000)[0].bytes == text, "sample larger than the population");
+
+    // Genealogies are recorded by running again, and give the same genotypes
+    check(!e.records_trees(), "genealogy not recorded");
+    const auto again = e.replay_with_trees();
+    check(again->records_trees() && again->generation() == e.generation() &&
+          again->export_genotypes("vcf", "a", 1)[0].bytes == text, "replay with genealogy");
+    check(again->export_genotypes("trees", "a", 1, 4)[0].bytes.size() > 100, "sampled genealogy");
+    check(fails([&] { (void)e.export_genotypes("trees", "a", 1); }), "genealogy that was not recorded");
+
+    check(crc32("123456789") == 0xCBF43926U, "CRC-32");
     check(fails([&] { e.save_genotypes(dir / "a.txt", 0); }), "unknown format");
     check(fails([&] { e.save_genotypes(dir / "none" / "a.vcf", 0); }), "unwritable file");
     check(fails([&] { e.save_genotypes(dir / "a.vcf", 2); }), "no such replicate");
@@ -178,10 +202,9 @@ static void test_chromosomes() {
     bool within = !ld.array("ld").empty();
     for (const Json& p : ld.array("ld")) within = within && p.array("bin")[0].number("distance") <= 34;
     check(within, "LD is shown within chromosomes");
-    std::ostringstream vcf;
-    e.write_genotypes(vcf, "vcf", 0);
-    check(vcf.str().find("##contig=<ID=3,length=34>") != std::string::npos &&
-          vcf.str().find("\n2\t1\t") != std::string::npos, "chromosomes in the VCF file");
+    const std::string vcf = e.export_genotypes("vcf", "a", 0)[0].bytes;
+    check(vcf.find("##contig=<ID=3,length=34>") != std::string::npos &&
+          vcf.find("\n2\t1\t") != std::string::npos, "chromosomes in the VCF file");
     check(rejects(R"({"settings":{"sites":5,"chromosomes":6}})"), "more chromosomes than sites");
 
     // Recording genealogies changes nothing; without it there are none to save.
@@ -468,9 +491,17 @@ static void test_server() {
     }
     check(body(read_reply(slow))["state"]["generation"].number("g") == 20, "request in pieces");
 
-    const Json vcf = body(post("/api/genotypes", R"({"format":"vcf","id":)" + id + "}"));
-    check(vcf["text"].string("text").rfind("##fileformat=VCFv4.2\n", 0) == 0, "genotypes");
-    check(status(post("/api/genotypes", R"({"format":"exe","id":)" + id + "}")) == 400, "unknown genotype format");
+    auto save = [&](const std::string& what) { return post("/api/export", "{" + what + ",\"id\":" + id + "}"); };
+    const std::string vcf = save(R"("format":"vcf","replicates":[2],"sample":3)");
+    check(vcf.find("filename=\"gensim-2.vcf\"") != vcf.npos && vcf.find("\r\n\r\n##fileformat=VCFv4.2\n") != vcf.npos, "export one file");
+    const std::string all = save(R"("format":"plink")");
+    check(all.find("filename=\"gensim-plink.zip\"") != all.npos && all.find("\r\n\r\nPK\3\4") != all.npos &&
+          all.find("gensim-5.map") != all.npos, "export all replicates");
+    if (const char* file = std::getenv("GENSIM_ZIP")) std::ofstream(file, std::ios::binary) << all.substr(all.find("\r\n\r\n") + 4);
+    check(status(save(R"("format":"trees","replicates":[1])")) == 200, "export a genealogy");
+    for (const char* bad : {R"("format":"exe")", R"("format":"vcf","replicates":[6])", R"("format":"vcf","replicates":[])",
+                            R"("format":"vcf","replicates":[1.5])", R"("format":"vcf","sample":0)"})
+        check(status(save(bad)) == 400, std::string("invalid export accepted: ") + bad);
 
     // Old simulations make way; an invalid replacement does not remove the old one.
     check(status(post("/api/create", R"({"settings":{"N":1},"replaces":)" + id + "}")) == 400, "invalid replacement");

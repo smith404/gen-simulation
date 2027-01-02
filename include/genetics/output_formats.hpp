@@ -442,61 +442,58 @@ inline bool write_plink(const std::string& basename,
 // With a genome, autosomes are numbered 1, 2, …; X is 23, Y 24 and mtDNA 90.  A
 // single copy counts as 2 or 0, and a missing one is 9.
 
+inline void write_eigenstrat_geno(std::ostream& out, const DenseHaplotypes& storage,
+                                  const std::vector<Individual>& inds = {},
+                                  const GenomeSpec& genome = {})
+{
+    detail::SiteLayout layout(genome, storage.num_sites(), inds);
+    for (std::size_t s = 0; s < storage.num_sites(); ++s) {
+        layout.go_to(s);
+        for (std::size_t i = 0; i < storage.num_individuals(); ++i) {
+            const bool first = layout.has(i, 0), second = layout.has(i, 1);
+            if (!first && !second) { out << 9; continue; }
+            out << (storage.get(2 * i + !first, s) == kRefAllele) +
+                   (storage.get(2 * i + second, s) == kRefAllele);
+        }
+        out << '\n';
+    }
+}
+
+inline void write_eigenstrat_snp(std::ostream& out, std::size_t num_sites,
+                                 const GenomeSpec& genome = {})
+{
+    const std::vector<Individual> nobody;
+    detail::SiteLayout layout(genome, num_sites, nobody);
+    for (std::size_t s = 0; s < num_sites; ++s) {
+        layout.go_to(s);
+        out << "snp" << s << '\t' << layout.code("23", "24", "90") << "\t0.0\t"
+            << layout.position() << "\tA\tT\n";
+    }
+}
+
+inline void write_eigenstrat_ind(std::ostream& out, std::size_t num_individuals,
+                                 const std::vector<Individual>& inds = {})
+{
+    for (std::size_t i = 0; i < num_individuals; ++i) {
+        const Sex sex = i < inds.size() ? inds[i].sex : Sex::Hermaphrodite;
+        const bool deme = i < inds.size() && inds[i].deme != kNoDeme;
+        out << "ind" << i << '\t' << (sex == Sex::Male ? 'M' : sex == Sex::Female ? 'F' : 'U')
+            << "\tPop" << (deme ? inds[i].deme + 1 : 1) << '\n';
+    }
+}
+
+/// Write all three files.
 inline bool write_eigenstrat(const std::string& basename,
                               const DenseHaplotypes& storage,
                               const std::vector<Individual>& inds = {},
                               const GenomeSpec& genome = {})
 {
-    const std::size_t N = storage.num_individuals();
-    const std::size_t L = storage.num_sites();
-    detail::SiteLayout layout(genome, L, inds);
-
-    // .geno file
-    {
-        std::ofstream geno(basename + ".geno");
-        if (!geno) return false;
-        for (std::size_t s = 0; s < L; ++s) {
-            layout.go_to(s);
-            for (std::size_t i = 0; i < N; ++i) {
-                const bool first = layout.has(i, 0), second = layout.has(i, 1);
-                if (!first && !second) { geno << 9; continue; }
-                AlleleID a0 = storage.get(2 * i + !first, s);
-                AlleleID a1 = storage.get(2 * i + second, s);
-                geno << (a0 == kRefAllele) + (a1 == kRefAllele);
-            }
-            geno << '\n';
-        }
-        if (!geno.flush()) return false;
-    }
-
-    // .snp file
-    {
-        std::ofstream snp(basename + ".snp");
-        if (!snp) return false;
-        for (std::size_t s = 0; s < L; ++s) {
-            layout.go_to(s);
-            snp << "snp" << s << '\t' << layout.code("23", "24", "90") << "\t0.0\t"
-                << layout.position() << "\tA\tT\n";
-        }
-        if (!snp.flush()) return false;
-    }
-
-    // .ind file
-    {
-        std::ofstream ind(basename + ".ind");
-        if (!ind) return false;
-        for (std::size_t i = 0; i < N; ++i) {
-            std::string sex_str = "U";
-            if (i < inds.size()) {
-                if (inds[i].sex == Sex::Male) sex_str = "M";
-                else if (inds[i].sex == Sex::Female) sex_str = "F";
-            }
-            const bool deme = i < inds.size() && inds[i].deme != kNoDeme;
-            ind << "ind" << i << "\t" << sex_str << "\tPop" << (deme ? inds[i].deme + 1 : 1) << "\n";
-        }
-        if (!ind.flush()) return false;
-    }
-    return true;
+    std::ofstream geno(basename + ".geno"), snp(basename + ".snp"), ind(basename + ".ind");
+    if (!geno || !snp || !ind) return false;
+    write_eigenstrat_geno(geno, storage, inds, genome);
+    write_eigenstrat_snp(snp, storage.num_sites(), genome);
+    write_eigenstrat_ind(ind, storage.num_individuals(), inds);
+    return geno.flush() && snp.flush() && ind.flush();
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

@@ -26,12 +26,14 @@ inline constexpr const char* kUsage =
     "  gensim serve [--port 8080] [--web FILE]\n"
     "      Start the interactive web page on this computer.\n"
     "  gensim run SETTINGS.json [--generations G] [--every K] [--genotypes FILE]\n"
-    "             [--set NAME=VALUE,VALUE,...]...\n"
+    "             [--sample N] [--set NAME=VALUE,VALUE,...]...\n"
     "      Run settings saved from the web page and print the results as CSV.\n"
     "      --genotypes saves the final genotypes.  The format follows from the\n"
     "      name: .vcf, .ms, .ped (PLINK), .geno (EIGENSTRAT) or .trees (tskit,\n"
     "      with the genealogy and all mutations).  With several\n"
     "      replicates there is a file for each: out.vcf becomes out-1.vcf, ...\n"
+    "      --sample N takes only N random individuals, equally from all\n"
+    "      subpopulations.\n"
     "      --set changes a setting, such as N, mu or mating.  With several values\n"
     "      every one is run; with several --set, every combination.  The values\n"
     "      are added to the results as columns.\n"
@@ -88,8 +90,8 @@ inline void write_csv(std::ostream& os, const Json& sample, const std::string& p
 
 inline int run_settings(const std::string& file, double generations, double every,
                         const std::filesystem::path& genotypes = {},
-                        const std::vector<Variation>& variations = {}) {
-    if (!genotypes.empty()) Engine::check_genotype_file(genotypes);     // before the long part
+                        const std::vector<Variation>& variations = {}, std::size_t sample = 0) {
+    if (!genotypes.empty()) (void)Engine::genotype_format(genotypes);   // before the long part
     std::ifstream in(file, std::ios::binary);
     if (!in) throw std::runtime_error("Cannot open " + file);
     const Json setup = Json::parse(std::string{std::istreambuf_iterator<char>(in), {}});
@@ -161,7 +163,7 @@ inline int run_settings(const std::string& file, double generations, double ever
             if (R > 1) name.replace_filename(genotypes.stem().string() + "-" + std::to_string(r + 1) +
                                              genotypes.extension().string());
             if (engine.extinct(r)) std::cerr << "Replicate " << r + 1 << " died out: no genotypes\n";
-            else                   engine.save_genotypes(name, r);
+            else                   engine.save_genotypes(name, r, sample);
         }
     }
     return 0;
@@ -185,7 +187,7 @@ inline int command_line(int argc, char* argv[]) {
         const std::string& command = args[0];
         std::string file, web, genotypes;
         std::vector<Variation> variations;
-        double port = 8080, generations = 0, every = 0;
+        double port = 8080, generations = 0, every = 0, sample = 0;
         auto bad = [](const std::string& why) { throw std::invalid_argument(why + "\n\n" + kUsage); };
 
         if (command == "help" || command == "--help" || command == "-h") {
@@ -210,6 +212,7 @@ inline int command_line(int argc, char* argv[]) {
             else if (command == "serve" && a == "--web")       web = value();
             else if (command == "run" && a == "--generations") generations = number(1, 1e9);
             else if (command == "run" && a == "--every")       every = number(1, 1e9);
+            else if (command == "run" && a == "--sample")      sample = number(1, 1e9);
             else if (command == "run" && a == "--set")         variations.push_back(parse_variation(value()));
             else if (command == "run" && a == "--genotypes")   genotypes = value();
             else if (command == "run" && file.empty() && a[0] != '-') file = a;
@@ -218,7 +221,8 @@ inline int command_line(int argc, char* argv[]) {
         if (command == "serve")
             return serve(static_cast<std::uint16_t>(port), web.empty() ? find_page(argv[0]) : std::filesystem::path(web));
         if (file.empty()) bad("Which settings file?");
-        return run_settings(file, generations, every, genotypes, variations);
+        if (sample > 0 && genotypes.empty()) bad("--sample needs --genotypes");
+        return run_settings(file, generations, every, genotypes, variations, std::size_t(sample));
     } catch (const std::exception& e) {
         std::cerr << "gensim: " << e.what() << "\n";
         return 1;
