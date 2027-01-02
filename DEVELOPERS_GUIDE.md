@@ -119,7 +119,7 @@ done
 
 | Program | Checks |
 |---------|--------|
-| `test_inheritance` | Mendelian transmission, neutral diversity against theory, selection policies with every mating system, cloning versus selfing |
+| `test_inheritance` | Mendelian and biased transmission, inheritance outside the genome, neutral diversity against theory, selection policies with every mating system, cloning versus selfing |
 | `test_chromosome` | X, Y and mitochondrial DNA along lines of descent and in simulations, drift, fitness, exports |
 | `test_demographics` | Population-size schedules; genotypes, mutation, sexes and drift while the size changes |
 | `test_migration` | Where parents come from, for every mating system; Fst against theory; empty demes, checkpoints |
@@ -129,7 +129,7 @@ done
 | `test_tree_sequence` | Recorded genealogies and mutations reproduce the genotypes exactly; coalescence times |
 | `test_output` | The exact contents of every export format |
 | `test_core` | Monogamy, extinction, zero rates, mixture DFEs, checkpoints |
-| `test_app` | The web app (§33): statistics, theory, exact repetition of saved runs, HTTP server |
+| `test_app` | The web app (§33): statistics, theory, planned events and splits, exact repetition of saved runs, HTTP server |
 
 Run `test_app` from the root of the repository. GitHub Actions (`.github/workflows/tests.yml`) builds the demo, the complete programs in the README and all tests with GCC and Clang, with warnings as errors, on every pull request. New files named `tests/test_*.cpp` are included automatically.
 
@@ -518,6 +518,56 @@ The built-in policies also have `breakpoints(num_sites, rng)`, the sorted sites 
 
 For several chromosomes, use `ChromosomeRecombination` ([section 13](#13-multi-chromosome-genomes)).
 
+### Biased transmission
+
+A policy can change the chance that each of a parent's two haplotypes is passed on, for meiotic drive and gene drives. Give it the member
+
+```cpp
+Transmission transmission(const Storage& parents, size_t parent, size_t chromosome) const;
+
+struct Transmission {
+    double    first = 0.5;   // chance that the gamete carries haplotype 2 * parent at `site`
+    SiteIndex site  = 0;     // site in the genome, on the chromosome asked about
+};
+```
+
+It is asked once for every chromosome of every gamete and can read the parent's genotype. The chance applies at `site`; crossovers are placed as always, so other sites follow as far as they are linked to it. A policy without the member, or one that returns `{}`, is fair, and gives the same results as before draw for draw.
+
+```cpp
+// Heterozygotes pass the driver at site 500 to 90% of their gametes.
+struct Drive : MultiBreakpoint {
+    AlleleID driver;
+    Transmission transmission(const DenseHaplotypes& g, size_t parent, size_t) const {
+        const bool first = g.get(2 * parent, 500) == driver, second = g.get(2 * parent + 1, 500) == driver;
+        return {first == second ? 0.5 : first ? 0.9 : 0.1, 500};
+    }
+};
+```
+
+A bias at a site other than 0 needs the policy's `breakpoints()`. With several chromosomes, pass the rules to `BasicChromosomeRecombination<Rules>` ([section 13](#13-multi-chromosome-genomes)).
+
+### Inheritance outside the genome
+
+Records of individuals belong to slots, so a newborn has the sex, deme, position and info fields of the slot it is born into. A policy that has
+
+```cpp
+void inherit(Individual& child, const Individual& mother, const Individual& father, mt19937_64& rng) const;
+```
+
+decides instead what offspring take from their parents. `Simulation` and `AdvancedSimulation` call it once for every birth, after the two haplotypes are made; `child` starts as the record of its slot, and a clone has the same mother and father. Offspring then get records of their own, which replace those of the parents in `advance()`.
+
+```cpp
+// Offspring are born where their mother lives, and learn a habit from either parent.
+struct Upbringing : MultiBreakpoint {
+    void inherit(Individual& child, const Individual& mother, const Individual& father, std::mt19937_64& rng) const {
+        child.position    = mother.position;
+        child.info_fields = (std::bernoulli_distribution(0.5)(rng) ? mother : father).info_fields;
+    }
+};
+```
+
+The sex and deme of a slot are used before `inherit()` is called: for the sex chromosomes a gamete carries, and for the deme its parents are drawn from.
+
 ### Example: recombination hotspot
 
 ```cpp
@@ -668,7 +718,7 @@ AdvancedSimulation<Pop, FitnessProportionate, SexualMating> sim(pop, 42);
 sim.run(1000);
 ```
 
-- **`ChromosomeRecombination`** is the recombination policy. It works with both storage backends and everything `AdvancedSimulation` offers. Mutations in slots without a copy, such as the Y of a female, are removed.
+- **`ChromosomeRecombination`** is the recombination policy. It works with both storage backends and everything `AdvancedSimulation` offers. Mutations in slots without a copy, such as the Y of a female, are removed. It is `BasicChromosomeRecombination<>`; give that template a type with `transmission()` or `inherit()` ([section 9](#9-recombination-policies)), as in `BasicChromosomeRecombination<Drive>{genome, drive}`, to bias which copy of a chromosome is passed on or to pass on what is not in the genome.
 - **`ChromosomeFitness{genome, additive}`** is `MultiplicativeFitness`, or `AdditiveFitness` if `additive` is true, except that an allele on a chromosome with a single copy has its full effect `s`. The standard policies would treat it as heterozygous. So do the trait models: a single copy counts as one copy.
 - **Sexes.** With sex chromosomes, every individual needs a sex, and the mating system must return the mother first, as `SexualMating` and `MonogamousMating` do. Otherwise a step throws `std::invalid_argument`. An offspring has the sex of its slot, so the number of each sex stays the same while the population size does. Do not change `Individual::sex` during a run.
 - **Statistics.** Slots without a copy hold the reference allele, so statistics of the whole storage are wrong for X, Y and mtDNA. Use `ChromosomeCopies(storage, genome, chromosome, individuals)`, which works with the functions of `statistics.hpp` and `ld.hpp`. Likewise, garbage collection never sees an allele as fixed if some individuals have no copy.
@@ -1000,6 +1050,7 @@ public:
     size_t select_parent(mt19937_64& rng) const;     // fitness-proportionate
     void recombine(size_t parent_ind, size_t offspring_hap, mt19937_64& rng);
     void clone(size_t parent_ind, size_t offspring_ind);  // exact diploid copy
+    void inherit(size_t child, size_t mother, size_t father, mt19937_64& rng);  // the policy's inherit(), if any
     void mutate(Generation gen, mt19937_64& rng);
     void set_fitness(std::vector<Fitness> fitness);  // replaces the computed values
     size_t offspring_size() const;                   // size() unless changed
@@ -1103,7 +1154,7 @@ public:
 1. `on_generation_start` hook
 2. `compute_fitness()`, then selection on traits if set → `on_post_fitness`
 3. `on_pre_selection_mut` (mutable hook), then the demographic schedule sets the offspring count
-4. With demes, draw each offspring's source deme. For each offspring: mating system → `ParentPair` → `recombine()` each, or `clone()` if clonal
+4. With demes, draw each offspring's source deme. For each offspring: mating system → `ParentPair` → `recombine()` each, or `clone()` if clonal → `inherit()`
 5. `on_post_recombination`
 6. `mutate()` → `on_post_mutation`
 7. `advance()` (swap buffers)
@@ -1222,7 +1273,7 @@ Events are kept sorted by `when`, and each one holds until the next; of two even
 
 `AdvancedSimulation` evaluates the schedule in each step `g`. The current parents, however many there are, produce `size_at(g)` offspring; genotypes are never copied or dropped separately. `pop.size()` changes when the offspring replace the parents, so `on_generation_end(g)` sees the new size.
 
-- **Per-individual records** (sex, deme, position, …) stay with their slots: shrinking keeps a random subset and growing copies random ones. Both sexes are kept when N ≥ 2.
+- **Per-individual records** (sex, deme, position, …) stay with their slots: shrinking keeps a random subset and growing copies random ones. Both sexes are kept when N ≥ 2. A recombination policy with `inherit()` ([section 9](#9-recombination-policies)) then changes the record of each newborn.
 - **`DemeAssignment` objects** are not resized. Make a new one from `pop.individuals()`.
 - **Without a schedule**, call `pop.set_offspring_size(n, rng)` from `on_pre_selection_mut`.
 - **Custom storage backends** must satisfy `ResizableOffspringStorage`; otherwise a size change throws `std::logic_error`.
@@ -1922,7 +1973,7 @@ for (int t = 0; t < num_threads; ++t)
 
 | File | Role |
 |------|------|
-| `engine.hpp` | `Settings`, `Engine` (replicates, demes, events, sampling), `Census` (statistics), theory |
+| `engine.hpp` | `Settings`, `Course` (what events do to the settings and the size), `Engine` (replicates, demes, events, sampling), `Census` (statistics), theory |
 | `api.hpp` | Turns JSON requests into `Engine` calls; keeps up to 4 simulations, one per open page |
 | `server.hpp` | Single-threaded HTTP server using `poll()`, POSIX only |
 | `cli.hpp` | `gensim serve`, `gensim run`, `gensim help` |
@@ -1933,6 +1984,10 @@ for (int t = 0; t < num_threads; ++t)
 **How it works.** The library fixes its models at compile time. `Engine` uses one `Population` type whose policies can be adjusted at run time: `DFEMutation` with a `MixtureDFE`, `LiveRecombination`, `LiveFitness` and `LiveMating`. The page drives the simulation: each `/api/advance` request runs some generations within a time budget and returns samples. Nothing runs between requests.
 
 **Repeatable runs.** Results depend only on the settings and on the events with their generations, never on timing, sampling or the number of threads. Keep it that way when adding features: draw random numbers for events from `Replicate::event_rng`, and change a running simulation only through `Engine::apply()`, which logs the event. `test_repeatable` checks this.
+
+**Events.** `Course` holds the settings and the population size as the events so far leave them, and knows what each event needs (`check`) and does (`carry_out`): `set`, `bottleneck`, `growth`, `split` and `sweep`. The engine follows one `Course`; to look ahead it runs a copy through the planned events. That gives `state()["outlook"]`, the sizes to come, next to `state()["history"]`, those so far. An event is carried out now with `Engine::apply()`, or planned with `Engine::schedule()` and dropped again with `Engine::cancel()`. All three refuse a change after which a planned event could not happen, so a planned event never fails when its generation comes. To add an event, handle it in both functions of `Course` and, if it does more than change settings or size, in `Engine::apply()`; then add it to the event menu and to `describe()` in the page.
+
+**Subpopulations.** They are consecutive, equal blocks of individuals, so nothing is stored for them. A `split` event changes their number to a multiple or a divisor of what it was: then every block divides into equal blocks, or neighbours join. The page shows the migration rate whenever a run has several subpopulations at some time.
 
 **Traits.** With `fitness` set to `trait`, `sel_coeff` is an effect on a trait and `LiveFitness` applies stabilizing selection. That changes the meaning of every allele, so switching needs a restart.
 
@@ -1959,11 +2014,11 @@ for (int t = 0; t < num_threads; ++t)
 | `sparse_variants.hpp` | `Variant`, `SparseVariants` |
 | `dfe.hpp` | 6 DFE types, `DFEVariant`, `MixtureDFE` |
 | `mutation_model.hpp` | `BernoulliInfiniteAlleles`, `BernoulliFiniteAlleles`, `DFEMutation` |
-| `recombination_model.hpp` | `RecombinationMap`, `SingleCrossover`, `MultiBreakpoint`, `MappedCrossover`, `InheritedSegment` |
+| `recombination_model.hpp` | `RecombinationMap`, `SingleCrossover`, `MultiBreakpoint`, `MappedCrossover`, `InheritedSegment`, `Transmission` |
 | `fitness_model.hpp` | `NeutralFitness`, `AdditiveFitness`, `MultiplicativeFitness`, `StabilizingSelectionFitness` |
 | `selection.hpp` | `FitnessProportionate`, `TournamentSelection`, `TruncationSelection`, `RankSelection`, `BoltzmannSelection` |
 | `mating_system.hpp` | 7 mating policies, `ParentPair`, `MatingSystemConcept` |
-| `chromosome.hpp` | `ChromosomeSpec`, `GenomeSpec`, `ChromosomeRecombination`, `ChromosomeFitness`, `ChromosomeCopies`, `MultiChromGenome` |
+| `chromosome.hpp` | `ChromosomeSpec`, `GenomeSpec`, `ChromosomeRecombination`, `BasicChromosomeRecombination`, `ChromosomeFitness`, `ChromosomeCopies`, `MultiChromGenome` |
 | `quantitative_trait.hpp` | 3 trait models, 3 trait fitness functions, `compute_trait_statistics`, `additive_genetic_variance`, `MovingOptimumSchedule`, `FrequencyDependentFitness` |
 | `mutation_rate_map.hpp` | `MutationRateMap`, `MutationTypeMap`, `MappedMutation`, `RegionalDFEMutation` |
 | `output_formats.hpp` | VCF, MS, PLINK, EIGENSTRAT, genotype matrix exporters |

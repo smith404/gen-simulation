@@ -13,11 +13,12 @@ g++ -O3 -std=c++20 -Iinclude -pthread -o gensim src/main.cpp
 
 Then open <http://localhost:8080>. Everything runs on your own computer, and other computers cannot connect.
 
-- **Choose an example** (drift, selective sweep, bottleneck, islands, selfing, harmful mutations, adaptation of a trait) or set up your own population, and press **Run**.
+- **Choose an example** (drift, selective sweep, bottleneck, a population that splits, islands, selfing, harmful mutations, adaptation of a trait) or set up your own population, and press **Run**.
 - **Change it while it runs**: population size, mutation, recombination, selection, mating and migration.
 - **Select on a trait** that many mutations influence, and move its optimum to see the population adapt.
-- **Cause events**: introduce a mutation and follow its sweep, start a bottleneck, or let the population grow.
-- **Watch** allele frequencies, diversity, fitness, Fst, Fis, the frequency spectrum, linkage disequilibrium and population size, for up to 50 replicates, with theoretical expectations where they are known.
+- **Cause events**, now or planned for any generation: introduce a mutation and follow its sweep, start a bottleneck, let the population grow, split it into subpopulations or merge them, and change the migration between them.
+- **See the whole run** in the population history: the size and the subpopulations so far, and what the planned events will make of them. Click a generation to plan an event for it.
+- **Watch** allele frequencies, diversity, fitness, Fst, Fis, the frequency spectrum, and linkage disequilibrium, for up to 50 replicates, with theoretical expectations where they are known.
 - **Export** results as CSV, genotypes as VCF, PLINK, EIGENSTRAT, ms or tskit files, and charts as images. You can export every replicate and a random sample of the individuals; the page shows how to open the files in other programs. On the command line: `./gensim run gensim-settings.json --genotypes out.vcf --sample 50`.
 - **Compare settings** in one go: `./gensim run gensim-settings.json --set N=100,200,500 --set mating=random,selfing > results.csv` runs every combination and adds the values as columns.
 - **Save the settings** and repeat exactly the same run later, in the page or with `./gensim run gensim-settings.json > results.csv`.

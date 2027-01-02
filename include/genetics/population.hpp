@@ -7,7 +7,9 @@
 //                      satisfies the HaplotypeStorage concept).
 //   MutationPolicy   – callable (storage, table, gen, rng)
 //   RecombPolicy     – callable (parents, offspring, h0, h1, ohap, rng), or
-//                      with gamete() like ChromosomeRecombination
+//                      with gamete() like ChromosomeRecombination.  Optional
+//                      members: transmission() and inherit(), see
+//                      recombination_model.hpp
 //   FitnessPolicy    – callable (storage, individual, table) → Fitness, or
 //                      (storage, individual, table, const Individual&)
 //
@@ -145,6 +147,7 @@ public:
     /// Recombination policies start copying from the first haplotype they are
     /// given, so the order is randomised here.  Without this, sites left of the
     /// first crossover would always come from haplotype 0 (non-Mendelian).
+    /// A policy with transmission() sets the chances itself.
     ///
     /// `segments`, if given, receives where each part was copied from.  This
     /// does not change the result.
@@ -170,6 +173,34 @@ public:
         const std::size_t L = storage_.num_sites();
         storage_.copy_segment(2 * parent_ind,     2 * offspring_ind,     0, L);
         storage_.copy_segment(2 * parent_ind + 1, 2 * offspring_ind + 1, 0, L);
+    }
+
+    /// Does the recombination policy pass on what is not in the genome?
+    static constexpr bool kInherits =
+        requires(const RecombPolicy& policy, Individual& child, const Individual& parent,
+                 std::mt19937_64& rng) { policy.inherit(child, parent, parent, rng); };
+
+    /// Let offspring `child` take after its parents in what is not in the
+    /// genome: sex, deme, position, age, traits, info fields.  Call once for
+    /// every birth, after its haplotypes are made; for a clone, mother and
+    /// father are the same.
+    ///
+    /// This calls the recombination policy's
+    ///   inherit(Individual& child, const Individual& mother,
+    ///           const Individual& father, rng) const
+    /// where `child` starts as the record of the slot it is born into.  Without
+    /// that member nothing happens, and records stay with their slots.
+    void inherit(std::size_t child, std::size_t mother, std::size_t father, std::mt19937_64& rng) {
+        if constexpr (kInherits) {
+            // Parents and offspring share the slots: the offspring need records
+            // of their own, which replace those of the parents at advance().
+            if (next_individuals_.empty()) next_individuals_ = individuals_;
+            rec_policy_.inherit(next_individuals_[child], std::as_const(individuals_[mother]),
+                                std::as_const(individuals_[father]), rng);
+            next_individuals_[child].index = child;
+        } else {
+            (void)child; (void)mother; (void)father; (void)rng;
+        }
     }
 
     /// Apply mutations to all offspring haplotypes in the back buffer.
@@ -230,15 +261,15 @@ public:
 
     /// Swap the offspring buffer to become the current generation.
     void advance() {
-        const std::size_t new_N = offspring_size();
+        const std::size_t new_N = offspring_size(), old_N = size();
         storage_.swap_buffers();
-        if (new_N != size()) {
+        if (!next_individuals_.empty()) {      // the size changed, or inherit() was used
             individuals_ = std::move(next_individuals_);
             next_individuals_.clear();
-            // The cache still describes the parents, as it always does until
-            // compute_fitness(); keep its mean but match the new size.
-            fitness_cache_.assign(new_N, mean_fitness());
         }
+        // The cache still describes the parents, as it always does until
+        // compute_fitness(); keep its mean but match the new size.
+        if (new_N != old_N) fitness_cache_.assign(new_N, mean_fitness());
     }
 
     /// Prepare offspring buffer for sparse backend.
@@ -294,19 +325,34 @@ private:
                          std::mt19937_64& rng, std::vector<InheritedSegment>* segments)
     {
         std::size_t h0 = 2 * parent_ind, h1 = h0 + 1;
-        if (std::bernoulli_distribution(0.5)(rng)) std::swap(h0, h1);
-        if (!segments) {
+        bool second;               // the gamete gets h1 at `site`
+        SiteIndex site = 0;
+        if constexpr (requires { rec_policy_.transmission(std::as_const(storage_), parent_ind,
+                                                          std::size_t{}); }) {
+            Transmission t =
+                rec_policy_.transmission(std::as_const(storage_), parent_ind, std::size_t{0});
+            second = detail::second_at_site(t, 0, storage_.num_sites(), rng);
+            site = t.site;
+        } else {
+            second = std::bernoulli_distribution(0.5)(rng);
+        }
+        if (!segments && site == 0) {
+            if (second) std::swap(h0, h1);
             rec_policy_(storage_, storage_, h0, h1, offspring_hap, rng);
         } else if constexpr (requires { rec_policy_.breakpoints(std::size_t{}, rng); }) {
             const std::vector<SiteIndex> bps = rec_policy_.breakpoints(storage_.num_sites(), rng);
+            if (detail::starts_with_second(second, site, bps)) std::swap(h0, h1);
             detail::copy_alternating(storage_, storage_, h0, h1, offspring_hap, bps);
-            detail::for_each_segment(bps, 0, storage_.num_sites(), h0, h1,
-                                     [&](SiteIndex begin, SiteIndex end, std::size_t hap) {
-                segments->push_back({begin, end, hap});
-            });
+            if (segments)
+                detail::for_each_segment(bps, 0, storage_.num_sites(), h0, h1,
+                                         [&](SiteIndex begin, SiteIndex end, std::size_t hap) {
+                    segments->push_back({begin, end, hap});
+                });
         } else {
-            throw std::logic_error("This recombination policy has no breakpoints(), so "
-                                   "inherited segments are unknown");
+            throw std::logic_error(segments
+                ? "This recombination policy has no breakpoints(), so inherited segments are unknown"
+                : "This recombination policy has no breakpoints(), so it can bias transmission "
+                  "at site 0 only");
         }
     }
 

@@ -403,6 +403,113 @@ struct Census {
     }
 };
 
+// ── The course of a run ─────────────────────────────────────────────────────
+/// The settings and the population size from some generation on, as the events
+/// up to then leave them.  The engine follows one; copies of it look ahead.
+///
+/// Events:
+///   set         values: {setting: value, ...}
+///   bottleneck  size, duration
+///   growth      rate, max
+///   split       demes: every subpopulation splits evenly, or they merge
+///   sweep       s, h, copies, reintroduce [, site]
+struct Course {
+    Settings settings;                     // N: the size once `sizes` has run its course
+    DemographicSchedule sizes;             // latest size-changing event, if any
+    std::size_t base = 0;                  // size before it
+    Generation from = 0, until = 0;        // when it changes the size, first and last
+    bool growing = false;                  // and in every generation between
+
+    /// Offspring produced in generation step g.
+    [[nodiscard]] std::size_t size_at(Generation g) const {
+        return sizes.empty() ? std::size_t(settings.N) : sizes.size_at(g, base);
+    }
+
+    /// Throws std::invalid_argument unless the event can happen in generation `when`.
+    void check(const Json& e, Generation when) const {
+        auto within = [&](const char* key, double min, double max, bool whole, bool optional = false) {
+            if (optional && e[key].is_null()) return;
+            const double x = e[key].number(key);
+            if (!(x >= min && x <= max) || (whole && x != std::floor(x))) {
+                char range[80];
+                std::snprintf(range, sizeof range, " must be %s from %g to %g",
+                              whole ? "a whole number" : "a number", min, max);
+                throw std::invalid_argument(std::string(key) + range);
+            }
+        };
+        const auto& type = e["type"].string("event type");
+        const std::size_t now = size_at(when);
+        if (type == "set") {
+            Settings copy = settings;
+            copy.assign(e["values"], true);
+            if (e["values"]["N"].is_null()) copy.check_size(double(std::max(now, std::size_t(settings.N))));
+        } else if (type == "bottleneck") {
+            within("size", 2, 10000, true);
+            within("duration", 1, 1e6, true);
+            settings.check_size(e["size"].number("size"));
+        } else if (type == "growth") {
+            within("rate", 1e-4, 1, false);
+            within("max", 2, 10000, true);
+            settings.check_size(e["max"].number("max"));
+            if (e["max"].number("max") <= double(now))
+                throw std::invalid_argument("The size to grow to must be larger than the current size");
+        } else if (type == "split") {
+            within("demes", 1, 10, true);
+            const auto to = std::size_t(e["demes"].number("demes")), have = std::size_t(settings.demes);
+            if (to == have)
+                throw std::invalid_argument(have == 1 ? "There is one subpopulation already"
+                                                      : "There are " + std::to_string(have) + " subpopulations already");
+            if (to % have != 0 && have % to != 0)
+                throw std::invalid_argument("Subpopulations split or merge evenly: their number must be a multiple "
+                                            "or a divisor of the current " + std::to_string(have));
+            Settings copy = settings;
+            copy.demes = double(to);
+            copy.check_size(double(std::min(now, std::size_t(settings.N))));
+        } else if (type == "sweep") {
+            within("s", -1, 1, false);
+            within("h", 0, 1, false, true);
+            within("copies", 1, 20000, true, true);
+            within("site", 0, settings.sites - 1, true, true);
+            if (!e["reintroduce"].is_null()) (void)e["reintroduce"].boolean("reintroduce");
+        } else {
+            throw std::invalid_argument("Unknown event type: " + type);
+        }
+    }
+
+    /// What an event that passed check() does to the settings and the size.
+    void carry_out(const Json& e, Generation when) {
+        const auto& type = e["type"].string("event type");
+        auto restart = [&](Generation last, bool gradual) {
+            sizes = {};                                 // also ends a bottleneck or growth
+            from = when;
+            until = last;
+            growing = gradual;
+        };
+        if (type == "set") {
+            settings.assign(e["values"], true);
+            if (e["values"]["N"].is_null()) return;
+            base = std::size_t(settings.N);
+            restart(when, false);
+            sizes.add_size_change(when, base);
+        } else if (type == "bottleneck") {
+            base = size_at(when);
+            const auto duration = Generation(e["duration"].number("duration"));
+            restart(when + duration, false);
+            sizes.add_bottleneck(when, std::size_t(e["size"].number("size")), duration, base);
+            settings.N = double(base);
+        } else if (type == "growth") {
+            const double rate = e["rate"].number("rate"), max = e["max"].number("max");
+            base = size_at(when);
+            restart(when + Generation(std::ceil(std::log(max / double(base)) / rate)), true);
+            sizes.add_exponential_growth(when, rate, base);
+            sizes.add_size_change(until, std::size_t(max));
+            settings.N = max;
+        } else if (type == "split") {
+            settings.demes = e["demes"].number("demes");
+        }
+    }
+};
+
 // ── Engine ──────────────────────────────────────────────────────────────────
 class Engine {
 public:
@@ -415,15 +522,19 @@ public:
         settings_.check();
         initial_ = settings_.json();
         record_trees_ = record_trees;
+        last_size_ = std::size_t(settings_.N);
+        history_.push_back({0, last_size_, std::size_t(settings_.demes), false});
         if (!setup["events"].is_null())
-            for (const auto& e : setup["events"].array("events")) {
-                check_event(e);
-                const double gen = e["gen"].number("gen");
-                if (!(gen >= 0 && gen <= 1e9)) throw std::invalid_argument("Invalid event generation");
-                pending_.push_back({static_cast<Generation>(gen), e});
-            }
+            for (const auto& e : setup["events"].array("events"))
+                pending_.push_back({generation_of(e["gen"]), e});
+        if (pending_.size() > kMaxPlanned) throw std::invalid_argument("Too many events");
         std::stable_sort(pending_.begin(), pending_.end(),
                          [](auto& a, auto& b) { return a.first < b.first; });
+        Course ahead = course_;                         // each must be possible when its time comes
+        for (const auto& [when, e] : pending_) {
+            ahead.check(e, when);
+            ahead.carry_out(e, when);
+        }
 
         for (std::size_t r = 0; r < std::size_t(settings_.replicates); ++r)
             reps_.push_back(std::make_unique<Replicate>(*this, r));
@@ -550,50 +661,69 @@ public:
     /// The same run up to now, but with the genealogy recorded.  This takes as
     /// long as the run itself.
     [[nodiscard]] std::unique_ptr<Engine> replay_with_trees() const {
-        Json::Array events = log_;
-        for (const auto& [gen, e] : pending_) events.push_back(e);
         auto copy = std::make_unique<Engine>(
-            Json(Json::Object{{"settings", initial_}, {"events", std::move(events)}}), true);
+            Json(Json::Object{{"settings", initial_}, {"events", log_}}), true);
         (void)copy->advance(std::size_t(gen_), 0);
         return copy;
     }
 
-    /// Carry out an event now, before the next generation.  Types:
-    ///   set         values: {setting: value, ...}
-    ///   bottleneck  size, duration
-    ///   growth      rate, max
-    ///   sweep       s, h, copies, reintroduce [, site]
+    static constexpr std::size_t kMaxPlanned = 1000;
+
+    /// Carry out an event now, before the next generation.  See Course for the
+    /// events.  Throws std::invalid_argument, and changes nothing, if it cannot
+    /// happen or would make a planned event impossible.
     void apply(const Json& event) {
-        check_event(event);
+        Course next = course_;
+        next.check(event, gen_);
+        next.carry_out(event, gen_);
+        check_plan(next, pending_.size(), "This would make the event planned for generation ", " impossible");
+        course_ = next;
+
         const auto& type = event["type"].string("type");
-        if (type == "set") {
-            settings_.assign(event["values"], true);
-            if (!event["values"]["N"].is_null()) {      // also ends a bottleneck or growth
-                sizes_ = {};
-                sizes_.add_size_change(gen_, std::size_t(settings_.N));
-            }
-            for (auto& r : reps_) r->configure(settings_);
-        } else if (type == "bottleneck") {
-            const auto back = size_at(gen_);
-            base_N_ = back;
-            sizes_ = {};
-            sizes_.add_bottleneck(gen_, std::size_t(event["size"].number("size")),
-                                  Generation(event["duration"].number("duration")), back);
-        } else if (type == "growth") {
-            const double rate = event["rate"].number("rate"), max = event["max"].number("max");
-            base_N_ = size_at(gen_);
-            if (max <= double(base_N_))
-                throw std::invalid_argument("The size to grow to must be larger than the current size");
-            sizes_ = {};
-            sizes_.add_exponential_growth(gen_, rate, base_N_);
-            sizes_.add_size_change(gen_ + Generation(std::ceil(std::log(max / double(base_N_)) / rate)),
-                                   std::size_t(max));
-        } else {
-            for (auto& r : reps_) r->introduce(*this, event);
-        }
+        if (type == "set")   for (auto& r : reps_) r->configure(settings_);
+        if (type == "split") restructured_ = true;
+        if (type == "sweep") for (auto& r : reps_) r->introduce(*this, event);
         Json::Object logged = event.object("event");
         logged["gen"] = std::size_t(gen_);
         log_.emplace_back(std::move(logged));
+    }
+
+    /// Plan an event for a later generation: it is carried out before that
+    /// generation step, after those already planned for it.  An event for this
+    /// generation or an earlier one happens at once.  Throws like apply().
+    void schedule(const Json& event, Generation when) {
+        if (when <= gen_) return apply(event);
+        if (pending_.size() >= kMaxPlanned) throw std::invalid_argument("Too many planned events");
+        const auto at = std::upper_bound(pending_.begin(), pending_.end(), when,
+                                         [](Generation g, const auto& e) { return g < e.first; });
+        Json::Object planned = event.object("event");
+        planned["gen"] = std::size_t(when);
+        const auto index = std::size_t(at - pending_.begin());
+        pending_.insert(at, {when, Json(std::move(planned))});
+        try {
+            Course ahead = course_;
+            for (std::size_t k = 0; k < index; ++k) ahead.carry_out(pending_[k].second, pending_[k].first);
+            ahead.check(event, when);
+            check_plan(course_, pending_.size(), "This would make the event planned for generation ", " impossible");
+        } catch (...) {
+            pending_.erase(pending_.begin() + std::ptrdiff_t(index));
+            throw;
+        }
+    }
+
+    /// Drop a planned event, counted as `state()` lists them.  Throws
+    /// std::invalid_argument if a later one cannot happen without it.
+    void cancel(std::size_t index) {
+        if (index >= pending_.size()) throw std::invalid_argument("There is no such planned event");
+        check_plan(course_, index, "The event planned for generation ", " needs this one");
+        pending_.erase(pending_.begin() + std::ptrdiff_t(index));
+    }
+
+    /// The generation an event is for, from a request or a file.
+    static Generation generation_of(const Json& gen) {
+        const double g = gen.number("gen");
+        if (!(g >= 0 && g <= 1e9 && g == std::floor(g))) throw std::invalid_argument("Invalid event generation");
+        return static_cast<Generation>(g);
     }
 
     /// Run up to `generations`, for at most `budget_ms` (0 = no limit) but at
@@ -690,8 +820,9 @@ public:
     }
 
     /// Everything that is shown once rather than over time.  Call after
-    /// sample(), which the frequency spectrum belongs to.
-    [[nodiscard]] Json state() const {
+    /// sample(), which the frequency spectrum belongs to.  `until`: how far
+    /// ahead to give the population size.
+    [[nodiscard]] Json state(Generation until = 0) const {
         Json::Array spectrum(sfs_.begin(), sfs_.end()), dead;
         for (auto& r : reps_) dead.emplace_back(r->extinct);
         Json::Object o{{"generation", std::size_t(gen_)}, {"size", size()},
@@ -700,6 +831,11 @@ public:
         Json::Array upcoming;
         for (auto& [gen, e] : pending_) upcoming.push_back(e);
         o["pending"] = upcoming;
+        // Size and number of subpopulations where they change: [generation, size, demes].
+        Json::Array past;
+        for (const Point& p : history_) past.push_back(Json::Array{std::size_t(p.g), p.n, p.d});
+        o["history"] = past;
+        o["outlook"] = outlook(until);
 
         Json::Object theory;
         const double N = double(size());
@@ -818,7 +954,7 @@ private:
             const std::size_t D = std::size_t(e.settings_.demes);
             for (std::size_t i = 0; i < inds.size(); ++i) {
                 inds[i].sex = i % 2 ? Sex::Male : Sex::Female;
-                if (D > 1) inds[i].deme = static_cast<DemeID>(i * D / inds.size());
+                inds[i].deme = D > 1 ? static_cast<DemeID>(i * D / inds.size()) : kNoDeme;
             }
         }
 
@@ -947,62 +1083,78 @@ private:
             const double copies = 2 * effective_size(double(size_at_last()));
             expected_pi_ = 1 - std::exp(-2 * settings_.mu) * (1 / copies + (1 - 1 / copies) * (1 - expected_pi_));
             last_size_ = size_at(gen_);
+            record(gen_ + 1, last_size_, std::size_t(settings_.demes));
+        }
+    }
+
+    /// Note the size and the subpopulations of a generation, if they changed.
+    void record(Generation g, std::size_t n, std::size_t d) {
+        const Point last = history_.back();
+        if (n == last.n && d == last.d) return;
+        // Growth changes the size every generation: keep steps of 1% and the latest.
+        const bool gradual = last.g + 1 == g;
+        if (gradual && last.gradual && history_.size() >= 2) {
+            const Point& before = history_[history_.size() - 2];
+            const double step = std::abs(double(n) - double(before.n));
+            if (d == before.d && step <= 0.01 * double(before.n)) history_.pop_back();
+        }
+        history_.push_back({g, n, d, gradual});
+    }
+
+    /// The size and the subpopulations from the next generation to `until`,
+    /// where they change, as the planned events will have it.
+    [[nodiscard]] Json outlook(Generation until) const {
+        Json::Array points;
+        Course c = course_;
+        std::size_t n = history_.back().n, d = history_.back().d;
+        const Generation stride = until > gen_ ? std::max<Generation>(1, (until - gen_) / 300) : 1;
+        auto next_event = pending_.begin();
+        for (Generation g = gen_; g < until;) {        // step g makes generation g + 1
+            for (; next_event != pending_.end() && next_event->first <= g; ++next_event)
+                c.carry_out(next_event->second, g);
+            const std::size_t n1 = c.size_at(g), d1 = std::size_t(c.settings.demes);
+            if (n1 != n || d1 != d) points.push_back(Json::Array{std::size_t(g + 1), n1, d1});
+            n = n1;
+            d = d1;
+            Generation next = until;
+            if (next_event != pending_.end()) next = std::min(next, next_event->first);
+            for (const Generation turn : {c.from, c.until}) if (turn > g) next = std::min(next, turn);
+            if (c.growing && g >= c.from && g < c.until) next = std::min(next, g + stride);
+            g = next;
+        }
+        return points;
+    }
+
+    /// Throws unless the planned events, leaving out number `skip`, can all
+    /// happen after `start`.  The message names the first that cannot.
+    void check_plan(const Course& start, std::size_t skip, const char* before, const char* after) const {
+        Course ahead = start;
+        for (std::size_t k = 0; k < pending_.size(); ++k) {
+            if (k == skip) continue;
+            const auto& [when, e] = pending_[k];
+            try {
+                ahead.check(e, when);
+            } catch (const std::invalid_argument& why) {
+                throw std::invalid_argument(before + std::to_string(when) + after + ": " + why.what());
+            }
+            ahead.carry_out(e, when);
         }
     }
 
     /// Offspring produced in generation step g.
-    [[nodiscard]] std::size_t size_at(Generation g) const {
-        return sizes_.empty() ? std::size_t(settings_.N) : sizes_.size_at(g, base_N_);
-    }
+    [[nodiscard]] std::size_t size_at(Generation g) const { return course_.size_at(g); }
     /// Individuals alive now.
-    [[nodiscard]] std::size_t size_at_last() const {
-        return last_size_ ? last_size_ : std::size_t(settings_.N);
-    }
+    [[nodiscard]] std::size_t size_at_last() const { return last_size_; }
 
     // Theory assumes one random-mating population, or selfing via Ne.
     [[nodiscard]] bool standard_ancestry() const {
         return settings_.demes == 1 && settings_.mating != "clonal" && settings_.mating != "selfing";
     }
-    [[nodiscard]] bool has_neutral_theory() const {
-        return settings_.demes == 1 && settings_.mating != "clonal";
+    [[nodiscard]] bool has_neutral_theory() const {     // nor for one that was subdivided
+        return settings_.demes == 1 && !restructured_ && settings_.mating != "clonal";
     }
     [[nodiscard]] double effective_size(double N) const {
         return settings_.mating == "selfing" ? N * (2 - settings_.selfing_rate) / 2 : N;
-    }
-
-    void check_event(const Json& e) const {
-        auto within = [&](const char* key, double min, double max, bool whole, bool optional = false) {
-            if (optional && e[key].is_null()) return;
-            const double x = e[key].number(key);
-            if (!(x >= min && x <= max) || (whole && x != std::floor(x))) {
-                char range[80];
-                std::snprintf(range, sizeof range, " must be %s from %g to %g",
-                              whole ? "a whole number" : "a number", min, max);
-                throw std::invalid_argument(std::string(key) + range);
-            }
-        };
-        const auto& type = e["type"].string("event type");
-        if (type == "set") {
-            Settings copy = settings_;
-            copy.assign(e["values"], true);
-            if (e["values"]["N"].is_null()) copy.check_size(double(std::max(size(), base_N_)));
-        } else if (type == "bottleneck") {
-            within("size", 2, 10000, true);
-            within("duration", 1, 1e6, true);
-            settings_.check_size(e["size"].number("size"));
-        } else if (type == "growth") {
-            within("rate", 1e-4, 1, false);
-            within("max", 2, 10000, true);
-            settings_.check_size(e["max"].number("max"));
-        } else if (type == "sweep") {
-            within("s", -1, 1, false);
-            within("h", 0, 1, false, true);
-            within("copies", 1, 20000, true, true);
-            within("site", 0, settings_.sites - 1, true, true);
-            if (!e["reintroduce"].is_null()) (void)e["reintroduce"].boolean("reintroduce");
-        } else {
-            throw std::invalid_argument("Unknown event type: " + type);
-        }
     }
 
     // ── Allele trajectories of the first replicate ──────────────────────────
@@ -1065,7 +1217,8 @@ private:
         return out;
     }
 
-    Settings settings_;
+    Course course_;
+    Settings& settings_ = course_.settings;   // as they are now
     Json initial_;                         // settings at the start
     bool record_trees_ = false;
     std::vector<std::unique_ptr<Replicate>> reps_;
@@ -1073,8 +1226,10 @@ private:
     Json::Array log_;
     Generation gen_ = 0;
 
-    DemographicSchedule sizes_;            // current size-changing event, if any
-    std::size_t base_N_ = 0, last_size_ = 0;
+    struct Point { Generation g; std::size_t n, d; bool gradual; };
+    std::vector<Point> history_;           // size and subpopulations, where they changed
+    std::size_t last_size_ = 0;
+    bool restructured_ = false;            // subpopulations have split or merged
     double expected_pi_ = 0;
     double ms_per_generation_ = 1;
 
