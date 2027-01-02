@@ -1038,6 +1038,220 @@ static std::string figures(const Json::Array& samples) {
     return out;
 }
 
+// ── Ready-made models (models.hpp) ──────────────────────────────────────────
+static double column(const Json& sample, const std::string& key) { return mean(sample["values"][key]); }
+
+static void test_ready_models() {
+    // What gensim says about them is complete: the page and `gensim models` rely on it.
+    const Json all = describe_models();
+    check(all.array("models").size() == 9 && models().size() == 9, "nine models");
+    for (const Json& m : all.array("models")) {
+        const std::string id = m["id"].string("id");
+        std::vector<std::string> keys;
+        for (const Json& c : m["columns"].array("columns")) keys.push_back(c["key"].string("key"));
+        bool charted = !m["charts"].array("charts").empty();
+        for (const Json& chart : m["charts"].array("charts"))
+            for (const Json& k : chart["columns"].array("columns"))
+                charted = charted && std::count(keys.begin(), keys.end(), k.string("column")) == 1;
+        check(charted && m["params"].array("params").size() >= 6 && !m["question"].string("question").empty() &&
+              !m["watch"].string("watch").empty() && m["stop"].number("stop") >= 10, id + " is described");
+
+        // It runs, reports its columns for every replicate, and repeats.
+        const std::string setup = "{\"settings\":{\"model\":\"" + id + "\",\"N\":120,\"replicates\":2,\"seed\":5}}";
+        Engine a(Json::parse(setup)), b(Json::parse(setup));
+        check(a.model() && a.model()->id == id && a.generation() == 0 && !a.extinct(), id + " starts");
+        const Json first = a.sample();
+        bool complete = first["g"].number("g") == 0 && first["n"].number("n") == 120 && first["alleles"].array("alleles").empty();
+        for (const std::string& k : keys) complete = complete && first["values"][k].array(k.c_str()).size() == 2;
+        check(complete, id + " reports its columns");
+        const Json::Array often = a.advance(30, 1);
+        (void)b.advance(30, 0);                          // sampling does not change the course
+        check(often.size() == 30 && a.generation() == 30 && a.sample().dump() == b.sample().dump(), id + " repeats");
+        check(a.state()["model"].string("model") == id && a.state()["settings"]["model"].string("model") == id &&
+              a.initial()["N"].number("N") == 120 && a.state()["pending"].array("pending").empty(), id + " state");
+
+        // Genotypes in the usual formats, but no family trees and no events.
+        const auto vcf = a.export_genotypes("vcf", "x", 1, 10);
+        check(vcf.size() == 1 && vcf[0].name == "x.vcf" && vcf[0].bytes.find("#CHROM") != std::string::npos &&
+              a.export_genotypes("plink", "x", 0).size() == 2 && a.export_genotypes("eigenstrat", "x", 0).size() == 3,
+              id + " exports genotypes");
+        bool refused = false;
+        try { (void)a.export_genotypes("trees", "x", 0); } catch (const std::invalid_argument&) { refused = true; }
+        try { a.apply(event(R"({"type":"bottleneck","size":10,"duration":5})")); refused = false; } catch (const std::invalid_argument&) {}
+        try { a.schedule(event(R"({"type":"bottleneck","size":10,"duration":5})"), 100); refused = false; } catch (const std::invalid_argument&) {}
+        try { (void)a.export_genotypes("vcf", "x", 2); refused = false; } catch (const std::invalid_argument&) {}
+        check(refused && a.ld_decay().array("ld").empty() && a.pca()["points"].array("points").empty(), id + " refuses what it cannot do");
+    }
+    check(rejects(R"({"settings":{"model":"nothing"}})") &&
+          rejects(R"({"settings":{"model":"gene_drive","cost":2}})") &&
+          rejects(R"({"settings":{"model":"gene_drive","mating":"sexual"}})") &&
+          rejects(R"({"settings":{"model":"gene_drive","N":100.5}})") &&
+          rejects(R"({"settings":{"model":"gene_drive","N":20000,"replicates":50}})") &&
+          rejects(R"({"settings":{"model":"gene_drive"},"events":[{"gen":5,"type":"split","demes":2}]})"),
+          "impossible settings of a model are refused");
+    try { Engine e(Json::parse(R"({"settings":{"model":"niche","recovery":3}})")); check(false, "out of range"); }
+    catch (const std::invalid_argument& e) { check(std::string(e.what()).rfind("recovery ", 0) == 0, "the message starts with the setting"); }
+
+    // What they show.
+    auto run = [](const std::string& settings, std::size_t generations) {
+        Engine e(Json::parse("{\"settings\":" + settings + "}"));
+        const Json start = e.sample();
+        (void)e.advance(generations, 0);
+        return std::pair{start, e.sample()};
+    };
+    {
+        const auto [start, end] = run(R"({"model":"meiotic_drive"})", 150);
+        near(column(end, "driver"), 0.75, 0.04, "a driver settles where drive and cost balance");
+        near(end["expected"]["driver"].number("driver"), 0.75, 1e-6, "as expected");
+        near(column(end, "mean_fitness"), end["expected"]["mean_fitness"].number("w"), 0.04, "and lowers mean fitness");
+    }
+    {
+        Engine e(Json::parse(R"({"settings":{"model":"gene_drive"}})"));
+        double peak = 0;
+        for (const Json& s : e.advance(80, 1)) {
+            peak = std::max(peak, column(s, "drive"));
+            if (s["g"].number("g") == 12) near(column(s, "drive"), s["expected"]["drive"].number("drive"), 0.05, "a gene drive spreads as expected");
+        }
+        const Json end = e.sample();
+        check(peak > 0.4 && column(end, "drive") < 0.02 && column(end, "resistant") > 0.95, "and is replaced by resistance");
+    }
+    {
+        const auto [start, end] = run(R"({"model":"inversion","N":300,"replicates":4,"advantage":0.3})", 1500);
+        near(column(end, "inverted"), 0.5, 0.08, "an inversion with an advantage in one copy is kept");
+        check(column(end, "differences_inside") > 1.3 * column(end, "differences_outside") && column(end, "differences_outside") > 0,
+              "the arrangements differ more within the inversion");
+    }
+    {
+        const auto [start, end] = run(R"({"model":"culture"})", 60);
+        check(column(start, "habit") == 1 && column(end, "allele") > 0.7 && column(end, "habit") > 0.9, "an allele that helps to learn spreads");
+        const auto [s0, useless] = run(R"({"model":"culture","benefit":0})", 60);
+        near(column(useless, "allele"), 0.2, 0.06, "but not for a habit without use");
+    }
+    {
+        Engine e(Json::parse(R"({"settings":{"model":"marks"}})"));
+        (void)e.advance(6, 0);
+        const Json early = e.sample();
+        (void)e.advance(394, 0);
+        const Json late = e.sample();
+        check(column(early, "trait_by_marks") > 1 && column(early, "trait_by_marks") > 5 * column(early, "trait_by_mutations"),
+              "marks move the trait first");
+        check(column(late, "trait_by_mutations") > column(late, "trait_by_marks"), "and mutations take their place");
+        near(column(late, "trait"), 3, 0.25, "at the optimum");
+        near(column(late, "trait"), column(late, "trait_by_marks") + column(late, "trait_by_mutations"), 1e-9, "the parts add up");
+    }
+    {
+        Engine e(Json::parse(R"({"settings":{"model":"niche"}})"));
+        double peak = 0, off = 0;
+        for (const Json& s : e.advance(150, 1)) {
+            peak = std::max(peak, column(s, "allele"));
+            off = std::max(off, std::abs(column(s, "allele") - s["expected"]["allele"].number("allele")));
+        }
+        const Json end = e.sample();
+        check(peak > 0.6 && off < 0.06, "an allele that uses its resource up overshoots, as expected");
+        near(column(end, "allele"), 0.5, 0.04, "and settles");
+        near(column(end, "resource"), 0.5, 0.04, "with the resource at the threshold");
+    }
+    {
+        const auto [start, end] = run(R"({"model":"space","N":400,"length":30})", 800);
+        check(column(end, "differences_near") > 0 && column(end, "differences_far") > 1.2 * column(end, "differences_near") &&
+              column(end, "differences_mid") > column(end, "differences_near"), "neighbours are more alike than those far apart");
+    }
+    {
+        const auto [start, end] = run(R"({"model":"networks","replicates":6})", 300);
+        check(column(end, "robustness") > column(start, "robustness") + 0.08 && column(end, "settled") > 0.9,
+              "networks become robust");
+    }
+    {
+        Engine e(Json::parse(R"({"settings":{"model":"host_parasite","replicates":3}})"));
+        double low = 1, high = 0, off = 0;
+        for (const Json& s : e.advance(60, 1)) {
+            const double h = s["values"]["host"].array("host")[0].number("host");
+            low = std::min(low, h);
+            high = std::max(high, h);
+            off = std::max(off, std::abs(column(s, "host") - s["expected"]["host"].number("host")));
+        }
+        check(high - low > 0.25 && off < 0.12, "host and parasite go round, as expected");
+        Engine fast(Json::parse(R"({"settings":{"model":"host_parasite","parasite_generations":3}})"));
+        check(fast.sample()["expected"]["host"].is_null(), "no expectation with several parasite generations");
+    }
+
+    // Tables of `gensim run`.
+    {
+        Engine e(Json::parse(R"({"settings":{"model":"niche","N":100,"replicates":2}})"));
+        const ResultColumns columns(e.model());
+        std::ostringstream csv, tsv, json;
+        write_header(csv, {"use"}, columns, TableFormat::Csv);
+        write_rows(csv, e.sample(), columns, TableFormat::Csv, {"0.05"}, {"use"});
+        check(csv.str() == "use,generation,replicate,individuals,allele,resource\n0.05,0,1,100,0.05,1\n0.05,0,2,100,0.05,1\n", "a model as CSV");
+        write_header(tsv, {}, columns, TableFormat::Tsv);
+        write_rows(tsv, e.sample(), columns, TableFormat::Tsv);
+        check(tsv.str() == "generation\treplicate\tindividuals\tallele\tresource\n0\t1\t100\t0.05\t1\n0\t2\t100\t0.05\t1\n", "as TSV");
+        write_header(json, {"mating"}, columns, TableFormat::JsonLines);
+        write_rows(json, e.sample(), columns, TableFormat::JsonLines, {"sexual"}, {"mating"});
+        const std::string line = json.str().substr(0, json.str().find('\n'));
+        check(line == R"({"mating":"sexual","generation":0,"replicate":1,"individuals":100,"allele":0.05,"resource":1})" &&
+              Json::parse(line)["resource"].number("resource") == 1, "as JSON lines");
+
+        Engine standard(Json::parse(R"({"settings":{"N":20,"sites":50,"replicates":1}})"));
+        std::ostringstream plain, lines;
+        write_header(plain, {}, ResultColumns{}, TableFormat::Csv);
+        write_rows(plain, standard.sample(), ResultColumns{}, TableFormat::Csv);
+        check(plain.str() == "generation,replicate,individuals,pi,segregating_sites,mean_fitness,fis,fst,tracked_frequency,trait_mean,"
+                             "trait_variance,tajimas_d,heritability,pi_autosomes,pi_x,pi_y,harmful_x,harmful_y,males\n"
+                             "0,1,20,0,0,1,0,,,,,,,,,,,,\n", "the standard simulation as CSV, as before");
+        write_rows(lines, standard.sample(), ResultColumns{}, TableFormat::JsonLines);
+        check(Json::parse(lines.str())["males"].is_null() && Json::parse(lines.str())["pi"].number("pi") == 0, "and as JSON lines");
+        bool refused = false;
+        try { (void)table_format("xml"); } catch (const std::invalid_argument&) { refused = true; }
+        check(refused && table_format("tsv") == TableFormat::Tsv, "formats by name");
+        std::ostringstream list;
+        list_models(list);
+        check(list.str().find("host_parasite") != std::string::npos && list.str().find("cleavage = 0.9") != std::string::npos, "gensim models");
+    }
+
+    // Through the server's requests, and kept like any run.
+    {
+        const auto folder = std::filesystem::temp_directory_path() / ("gensim-test-models-" + std::to_string(std::random_device{}()));
+        const std::string setup = R"({"settings":{"model":"gene_drive","N":200,"replicates":2,"cost":0.3},"title":"Drive"})";
+        Engine direct(Json::parse(setup));
+        Json::Array expected{direct.sample()};
+        for (const Json& s : direct.advance(40, 1)) expected.push_back(s);
+        std::string id;
+        {
+            Api api(folder);
+            check(ask(api, "models", "{}")["models"].array("models").size() == 9, "the server lists the models");
+            ask(api, "create", R"({"settings":{"model":"gene_drive","cost":7}})", 400);
+            id = quoted(ask(api, "create", setup)["id"]);
+            ask(api, "run", "{\"id\":" + id + ",\"until\":40}");
+            const Json end = finished(api, id, -1);
+            check(end["generation"].number("g") == 40 && figures(end["samples"].array("samples")) == figures(expected),
+                  "a model runs in the background as it does alone");
+            check(end["state"]["model"].string("model") == "gene_drive", "and says which it is");
+            ask(api, "event", "{\"id\":" + id + R"(,"event":{"type":"split","demes":2},"gen":null})", 400);
+            const Response vcf = api.handle("/api/export", "{\"id\":" + id + ",\"format\":\"vcf\",\"replicates\":[1],\"sample\":5}");
+            check(vcf.status == 200 && vcf.body.find("ind4") != std::string::npos, "with genotypes to export");
+            check(api.handle("/api/export", "{\"id\":" + id + ",\"format\":\"trees\",\"replicates\":[1]}").status == 400, "but no trees");
+        }
+        {
+            Api api(folder);                             // after gensim has been started again
+            const Json listed = ask(api, "runs", "{}");
+            check(listed["runs"].array("runs").size() == 1 && listed["runs"].array("runs")[0]["settings"]["model"].string("model") == "gene_drive",
+                  "a model's run is kept");
+            const Json opened = ask(api, "open", "{\"id\":" + id + "}");
+            check(opened["initial"]["cost"].number("cost") == 0.3 && figures(opened["samples"].array("samples")) == figures(expected),
+                  "with its results");
+            ask(api, "run", "{\"id\":" + id + ",\"until\":60}");
+            const Json end = finished(api, id, 40);
+            for (const Json& s : direct.advance(20, 1)) expected.push_back(s);
+            check(end["generation"].number("g") == 60 && end["error"].string("error").empty() &&
+                  end["samples"].array("samples").back().dump() == expected.back().dump(), "and continues where it was");
+            ask(api, "delete", "{\"id\":" + id + "}");
+        }
+        std::filesystem::remove_all(folder);
+    }
+}
+
+
 static void test_runs() {
     const std::string setup = R"({"settings":{"N":60,"sites":200,"init_sites":40,"mu":2e-5,"replicates":3,"seed":11},
         "events":[{"gen":40,"type":"sweep","s":0.3,"h":0.5,"copies":5,"reintroduce":true},{"gen":90,"type":"bottleneck","size":20,"duration":10}],
@@ -1381,6 +1595,7 @@ int main() {
     test_repeatable();
     test_large();
     test_models();
+    test_ready_models();
     test_analysis();
     test_young_pair();
     test_runs();

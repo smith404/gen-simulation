@@ -14,6 +14,7 @@ g++ -O3 -std=c++20 -Iinclude -pthread -o gensim src/main.cpp
 Then open <http://localhost:8080>. Everything runs on your own computer, and other computers cannot connect.
 
 - **Start from a question**, such as “How does a beneficial mutation spread?” or “Why do the sex chromosomes vary less?”. The page sets up the simulation, says what to watch, and shows the few settings that matter; all others are a click away. Or set up your own population. Then press **Run**.
+- **Go beyond the standard simulation** with nine ready-made models, each behind a question of its own: a gene that cheats in meiosis, a gene drive and the resistance that stops it, an inversion, a learned habit and an allele that helps to learn it, marks that are inherited for a few generations, an allele that uses up its resource, a landscape without barriers, gene networks that become robust, and a host with its parasite. Each shows its few settings, its own charts and, where one is known, the course to expect in a large population. `./gensim models` lists them with their settings.
 - **Change it while it runs**: population size, mutation, recombination, selection, mating and migration.
 - **Select on a trait** that many mutations influence: towards an optimum that you can move, for ever larger values, or away from a value. Add effects of the environment to see what heritability does to the response.
 - **Choose who breeds**: in proportion to fitness, only the fittest share, or the winners of contests.
@@ -23,12 +24,19 @@ Then open <http://localhost:8080>. Everything runs on your own computer, and oth
 - **See the whole run** in the population history: the size and the subpopulations so far, and what the planned events will make of them. Click a generation to plan an event for it.
 - **Watch** what happens in charts that are grouped by topic and appear when they have something to show: allele frequencies, diversity (also by kind of chromosome), Tajima's D, the frequency spectrum, fitness, trait values and heritability, Fst overall and between every two subpopulations, principal components, Fis, and linkage disequilibrium by distance and along the genome. Up to 50 replicates, with theoretical expectations where they are known.
 - **Draw the family tree** of some gene copies at any site: who has an ancestor in common with whom, and how long ago.
-- **Export** results as CSV, genotypes as VCF, PLINK, EIGENSTRAT, ms or tskit files, and charts as images. You can export every replicate and a random sample of the individuals; the page shows how to open the files in other programs. On the command line: `./gensim run gensim-settings.json --genotypes out.vcf --sample 50`.
+- **Export** what other programs need, from one panel that names the file it saves and shows how to open it in R, Python or the shell:
+  - the results as a table, CSV, tab-separated or JSON, with a row for every replicate or the means of the replicates, and a description of every column;
+  - the genotypes as VCF, PLINK, EIGENSTRAT, ms or tskit files, for every replicate and a random sample of the individuals;
+  - any chart as an SVG or PNG image, or the numbers in it as CSV;
+  - the settings, which repeat the run on the page or in a script;
+  - everything as one zip file with a description of its files and columns, for a colleague or a methods section.
+
+  On the command line: `./gensim run gensim-settings.json --genotypes out.vcf --sample 50`, with `--format tsv` or `--format jsonl` for other tables than CSV.
 - **Compare settings** in one go: `./gensim run gensim-settings.json --set N=100,200,500 --set mating=random,selfing > results.csv` runs every combination and adds the values as columns.
 - **Simulate large populations**: an option raises the limit to 100 million individuals × sites × replicates and uses several processor cores.
 - **Close the page** while a simulation runs: it goes on, up to the generation under “Stop at”. “Runs” lists the simulations that gensim has kept, also those from earlier days: open one to see its results or to continue it.
 - **Compare runs** in the “Compare” tab: give several values for one setting and gensim runs the simulation with each, in the background, and draws them in one chart next to the one shown. Kept runs can be added from “Runs”.
-- **Save the settings** and repeat exactly the same run later, in the page or with `./gensim run gensim-settings.json > results.csv`.
+- **Repeat a run exactly**: export its settings, and open them again on the page or run `./gensim run gensim-settings.json > results.csv`.
 
 `./gensim serve --port 9000` uses another port. The results of the last 50 runs are kept in `~/.local/share/gensim/runs` (or `$XDG_DATA_HOME/gensim/runs`): `--runs FOLDER` chooses another folder, `--no-history` keeps them only until gensim ends. The page works on Linux and macOS. Without a command, `./gensim` runs a demo of the library.
 
@@ -81,8 +89,9 @@ include/genetics/
 src/
   main.cpp                 Runnable demo (all features)
   app/engine.hpp           Simulations configured at run time, with replicates, events and theory
+  app/models.hpp           Ready-made models for the app: selfish genes, learning, space, networks, a parasite
   app/api.hpp, server.hpp  Requests from the web page; small HTTP server
-  app/cli.hpp, json.hpp    Commands `serve`, `run`, `help`; JSON
+  app/cli.hpp, json.hpp    Commands `serve`, `run`, `models`, `help`; JSON
   app/web/index.html       The web page
 tests/
   test_inheritance.cpp     Tests for transmission, selection and mating
@@ -738,14 +747,13 @@ Export simulation data in standard formats for downstream analysis.
 ## Where to extend
 
 - **Custom storage backend**: implement any type satisfying `HaplotypeStorage` (and optionally `ElementAccessStorage` / `PointerAccessStorage`). Generic statistics, GC, LD, and Fst will work automatically.
+- **Compressed haplotype blocks**: a run-length or PBWT-based backend satisfying the same concepts. There is none yet; `DenseHaplotypes` and `SparseVariants` are the two that exist.
 - **Custom selection**: write any callable `(const vector<Fitness>&, RNG&) → size_t` and pass it to `AdvancedSimulation`.
-- **Compressed haplotype blocks**: implement a run-length or PBWT-based backend satisfying the concepts.
-- **Parallel offspring production**: the loop in `Simulation::step()` is embarrassingly parallel. Give each thread its own RNG and local AlleleTable batch.
-- **Other file formats**: add exporters to `output_formats.hpp`.
-- **Non-Wright–Fisher models**: replace the selection step via events or a custom simulation loop.
-- **Epistasis**: extend `FitnessPolicy` to consider allele interactions across sites.
-- **Continuous space**: `Individual::position` is stored but not used; write a mating system that prefers nearby mates.
-- **Environmental fluctuation**: change selection coefficients or fitness model parameters via `on_pre_selection_mut`.
+- **Epistasis**: a fitness policy is any callable `(storage, individual, table) → fitness`, so it can look at several sites at once. The ones that come with the library multiply or add the effects of single sites; interactions exist only within a gene regulatory network (`regulatory.hpp`).
+- **Non-Wright–Fisher models**: generations do not overlap, and every individual is replaced in each. Overlapping generations, ages and survival need a simulation loop of their own.
+- **Environmental fluctuation**: `MovingOptimumFitness` and `Environment` (`niche.hpp`) cover an optimum that moves and an environment that the population changes. For anything else, change selection coefficients or the parameters of the fitness model in `on_pre_selection_mut`.
+- **Other file formats**: VCF, ms, PLINK, EIGENSTRAT and tskit are written by `output_formats.hpp` and `tree_sequence.hpp`; add exporters there. Nothing reads genotypes back in except checkpoints (`serialization.hpp`).
+- **Models for the web app**: see “Models” in the [Developer's Guide](DEVELOPERS_GUIDE.md#33-the-web-app).
 
 ---
 

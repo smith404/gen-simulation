@@ -135,7 +135,7 @@ done
 | `test_output` | The exact contents of every export format |
 | `test_core` | Monogamy, extinction, zero rates, mixture DFEs, checkpoints |
 | `test_parallel` | Simulations on several threads: the same results for every number of threads, with every option; Mendelian transmission |
-| `test_app` | The web app (§33): statistics, theory, planned events and splits, large populations, exact repetition of saved runs, HTTP server |
+| `test_app` | The web app (§33): statistics, theory, planned events and splits, large populations, exact repetition of saved runs, the ready-made models, tables as CSV, TSV and JSON, HTTP server |
 
 Run `test_app` from the root of the repository. GitHub Actions (`.github/workflows/tests.yml`) builds the demo, the complete programs in the README and all tests with GCC and Clang, with warnings as errors, on every pull request. New files named `tests/test_*.cpp` are included automatically.
 
@@ -2292,14 +2292,23 @@ Small populations gain nothing: starting the threads costs more than they save.
 | File | Role |
 |------|------|
 | `engine.hpp` | `Settings`, `Course` (what events do to the settings and the size), `Engine` (replicates, demes, events, sampling), `Census` (statistics), theory |
+| `models.hpp` | Ready-made models that run in place of the standard simulation: `Model`, `models()`, `describe_models()` |
 | `api.hpp` | Turns JSON requests into `Engine` calls; keeps the runs, advances them in the background and saves their results. Its header comment lists the requests |
 | `server.hpp` | HTTP server using `poll()`, POSIX only. It handles one request at a time |
-| `cli.hpp` | `gensim serve`, `gensim run`, `gensim help` |
+| `cli.hpp` | `gensim serve`, `gensim run`, `gensim models`, `gensim help` |
 | `json.hpp` | JSON values, parser and writer |
 | `zip.hpp` | Several files as one zip file |
 | `web/index.html` | The page: plain HTML, CSS and JavaScript, no build step. Read from disk for every request, so reloading the browser shows an edit |
 
 **How it works.** The library fixes its models at compile time. `Engine` uses one `Population` type whose policies can be adjusted at run time: `DFEMutation` with a `MixtureDFE`, `LiveRecombination`, `LiveFitness`, `LiveSelection` and `LiveMating`. The page asks gensim to advance a simulation to a generation (`/api/run`) and then asks every tenth of a second what is new (`/api/poll`). See “Runs” below.
+
+**Models.** What the settings of `Engine` cannot express is a model in `models.hpp`: a small simulation built from the library, as in the examples of the README, with a few parameters, the numbers it reports (its columns), the charts to draw from them and, where one is known, the course to expect in a large population. There are nine: `meiotic_drive`, `gene_drive`, `inversion`, `culture`, `marks`, `niche`, `space`, `networks` and `host_parasite`.
+
+- **Engine stays the only door.** Settings that name a model (`{"model": "gene_drive", "cost": 0.4}`) make `Engine` run it in place of its replicates (`Engine::start_model()`), so `Api`, the saved runs and `gensim run` need to know nothing about models. Of `Settings`, only `N`, `replicates`, `seed` and `sites` then mean anything. A model has no events, no family trees and no analysis of linkage: `apply()`, `ancestry()` and the `trees` format throw, and `ld_decay()`, `ld_along()` and `pca()` are empty.
+- **Samples.** `sample()` gives `{"g", "n", "values": {column: [for each replicate]}, "expected": {column: value}}`. The page turns the columns into statistics like those of the standard simulation (`flatten()`), so its charts, tables, comparison and export treat both alike.
+- **The page learns about models from gensim.** `/api/models` sends `describe_models()`; `loadModels()` makes a question for each and a chart for each of its charts (`modelCard()`: a statistic with its replicates, or several statistics as lines). The fields of a model's settings are made from its parameters, and changing one starts the simulation again.
+- **Adding a model.** Write a struct like `MeioticDriveRep`: a constructor from the values and a seed, `step()`, `measure(generation)` with the columns in order, and a nested `Theory` with `step()` and `values()` (NaN where nothing is known). Keep the table, the population and the simulation as members, in that order. Then add an entry in `models()` with the texts, the parameters with their ranges, the columns and the charts. It then appears on the page, in `gensim models` and in `gensim run`, and `test_ready_models` runs it.
+- **Repeatable.** Replicate r has the seed `seed × 1000 + r`, as in `Engine`. Draw the random numbers for measuring from `measuring_rng()`, never from the simulation, so that sampling does not change the course: `test_ready_models` compares a run sampled in every generation with one that is not.
 
 **Repeatable runs.** Results depend only on the settings and on the events with their generations, never on timing, sampling or the number of threads. Keep it that way when adding features: draw random numbers for events from `Replicate::event_rng`, and change a running simulation only through `Engine::apply()`, which logs the event. `test_repeatable` checks this.
 
@@ -2352,13 +2361,15 @@ Small populations gain nothing: starting the threads costs more than they save.
 
 **Charts.** Every chart in the page is a `Card` with `shown()`, which says whether it has something to show, and belongs to one of the `TABS`. A tab is there while one of its charts is shown. To add a chart, add a `Card` (or `timeCard` for a statistic over time) and name it in `TABS`.
 
+**Export.** The panel of the page has five kinds, and `exportPlan()` says for each what the file is called, what to tell about it and how to open it elsewhere, so the button can name the file it saves. The results table (`resultsRows()`, `tableText()`) is CSV, tab-separated or JSON, with a row for every replicate or the means; `COLUMNS` holds the name and the meaning of every column of the standard simulation, a model brings its own. A chart is saved as an image or as the numbers of its table. “Everything” is a zip file that the page puts together itself (`zip()`, stored without compression): both tables, the settings, a `README.txt` from `describeRun()` and, from `/api/export`, a VCF file for each replicate. `gensim run --format csv|tsv|jsonl` writes the same columns (`ResultColumns`, `write_rows()` in `cli.hpp`); keep the names in step with `COLUMNS`.
+
 **Genotype files.** `Engine::export_genotypes()` returns the files of one replicate, using the library's exporters; `/api/export` sends them to the page, several as a zip file, and `gensim run --genotypes FILE` writes them to disk. Recording the genealogy slows a run down, so the page's simulations do not: for a `.trees` file, `Engine::replay_with_trees()` repeats the run with recording.
 
 **Comparing settings.** `gensim run --set NAME=VALUE,...` runs all combinations one after the other, each with its replicates in parallel, and adds a column per varied setting. All combinations are checked before the first one runs. They use the same random seed unless `seed` is varied too, so compare replicates *within* a combination for the variation by chance.
 
 **Adding a setting.** Add the member and its row in `Settings::fields()`, or in `Settings::choices()` if it has a fixed set of values, and use it in the engine. Then add a form field with the same `id` and an entry in `DEFAULTS` (and `RANGE`) in the page. A setting that is off by default must leave the results without it exactly as they were: draw no random numbers for it then.
 
-**Questions.** The page starts from `QUESTIONS`: each has the setup of a simulation (`settings`, `events`, `stop`), a sentence on what to watch, and the settings to have at hand (`keys`). `ask()` loads the setup and moves the fields of those settings into the box “Your question”; the groups of all other settings stay closed. To add a question, add an entry.
+**Questions.** The page starts from `QUESTIONS`: each has the setup of a simulation (`settings`, `events`, `stop`), a sentence on what to watch, and the settings to have at hand (`keys`). `ask()` loads the setup and `setQuestion()` puts the question above the charts and moves the fields of those settings into the box “Settings for this question”; the groups of all other settings stay closed. To add a question, add an entry. The questions of the models come from gensim, see “Models”. The dialog finds questions by the words in them and in what they say to watch.
 
 **Speed.** Each replicate runs several generations in a row, because together the replicates rarely fit in the processor's cache. For the same reason larger ones use only two threads.
 
