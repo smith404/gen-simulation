@@ -59,6 +59,7 @@
 // ── Simulation drivers ──────────────────────────────────────────────────────
 #include "events.hpp"
 #include "simulation.hpp"
+#include "coevolution.hpp"
 
 // ── Analysis ────────────────────────────────────────────────────────────────
 #include "statistics.hpp"
