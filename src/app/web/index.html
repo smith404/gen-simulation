@@ -176,9 +176,10 @@ dialog h2 { margin: 0 0 12px; font-size: 18px; }
     <div class="field"><label for="init_sites">Sites variable at start</label><input type="number" id="init_sites"></div>
     <div class="field" data-if="init_sites>0"><label for="init_freq">Starting frequency</label><input type="number" id="init_freq"></div>
     <div class="field"><label for="replicates">Replicates</label><input type="number" id="replicates"></div>
+    <label class="check"><input type="checkbox" id="large"> Large populations: up to 100 million individuals × sites × replicates, on several processor cores</label>
     <div class="field"><label for="seed">Random seed</label><input type="number" id="seed"></div>
     <button id="new-seed">Restart with a new seed</button>
-    <p class="note">Changes here take effect on restart.</p>
+    <p class="note">Changes here take effect on restart. Large populations need up to 1.6 GB of memory, and give other random results than the same settings without.</p>
   </fieldset>
 </aside>
 <main>
@@ -220,7 +221,7 @@ dialog h2 { margin: 0 0 12px; font-size: 18px; }
 const $ = id => document.getElementById(id);
 
 // ── Settings shown in the form ──────────────────────────────────────────────
-const DEFAULTS = { sites: 1000, chromosomes: 1, replicates: 5, demes: 1, seed: 1, init_sites: 0, init_freq: 0.5,
+const DEFAULTS = { sites: 1000, chromosomes: 1, replicates: 5, demes: 1, seed: 1, init_sites: 0, init_freq: 0.5, large: 0,
   N: 200, mu: 1e-5, crossovers: 1, frac_deleterious: 0, mean_deleterious: 0.02, frac_beneficial: 0,
   mean_beneficial: 0.02, dominance: 0.5, selfing_rate: 0.5, migration: 0.01,
   effect_sd: 0.5, optimum: 0, width: 5,
@@ -228,7 +229,7 @@ const DEFAULTS = { sites: 1000, chromosomes: 1, replicates: 5, demes: 1, seed: 1
 const RANGE = { sites: [1, 20000], chromosomes: [1, 50], replicates: [1, 50], demes: [1, 10], seed: [0, 1e9], init_sites: [0, 20000], N: [2, 10000],
   mu: [0, 0.01], crossovers: [0, 50], effect_sd: [0, 10], optimum: [-1000, 1000], width: [0.01, 1000] };                       // others: 0 to 1
 const WHOLE = ['sites', 'chromosomes', 'replicates', 'demes', 'seed', 'init_sites', 'N'];
-const ON_RESTART = ['sites', 'chromosomes', 'replicates', 'demes', 'seed', 'init_sites', 'init_freq'];
+const ON_RESTART = ['sites', 'chromosomes', 'replicates', 'demes', 'seed', 'init_sites', 'init_freq', 'large'];
 
 const PRESETS = [
   { name: 'Mutation and drift', stop: 2000, settings: { mu: 2e-5, replicates: 10 } },
@@ -288,13 +289,15 @@ function readForm() {
   const s = {};
   for (const key in DEFAULTS) {
     const el = $(key);
-    s[key] = el.tagName === 'SELECT' ? el.value : el.value === '' ? null : Number(el.value);
+    s[key] = el.type === 'checkbox' ? Number(el.checked) : el.tagName === 'SELECT' ? el.value : el.value === '' ? null : Number(el.value);
     if (s[key] === null) throw new Error(key + ' must be a number');
   }
   return s;
 }
 function writeForm(s) {
-  for (const key in DEFAULTS) if (document.activeElement !== $(key) || !running) $(key).value = s[key];
+  for (const key in DEFAULTS) if (document.activeElement !== $(key) || !running) {
+    if ($(key).type === 'checkbox') $(key).checked = !!s[key]; else $(key).value = s[key];
+  }
   showFields();
 }
 function showFields() {
@@ -898,7 +901,7 @@ function save(name, type, ...data) {
 
 for (const key in DEFAULTS) {
   const el = $(key);
-  if (el.tagName === 'INPUT') {
+  if (el.type === 'number') {
     const [min, max] = RANGE[key] || [0, 1];
     Object.assign(el, { min, max, step: WHOLE.includes(key) ? 1 : 'any' });
   }

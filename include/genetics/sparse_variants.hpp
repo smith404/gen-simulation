@@ -106,6 +106,7 @@ public:
             v.alleles.assign(2 * back_n_, kRefAllele);
             v.alleles[hap] = allele;
             back_.insert(it, std::move(v));
+            aligned_ = false;
         } else {
             it->alleles[hap] = allele;
         }
@@ -121,6 +122,12 @@ public:
         // Walk front variants in [site_begin, site_end).
         auto lo = std::lower_bound(front_.begin(), front_.end(), site_begin,
                                    [](const Variant& v, SiteIndex p){ return v.pos < p; });
+        if (aligned_) {                    // the same variants, in the same places
+            auto to = back_.begin() + (lo - front_.begin());
+            for (auto it = lo; it != front_.end() && it->pos < site_end; ++it, ++to)
+                to->alleles[dst_hap] = it->alleles[src_hap];
+            return;
+        }
         for (auto it = lo; it != front_.end() && it->pos < site_end; ++it) {
             AlleleID a = it->alleles[src_hap];
             if (a != kRefAllele) {
@@ -131,18 +138,47 @@ public:
 
     // ── Buffer management ───────────────────────────────────────────────────
 
-    void clear_offspring_buffer() { back_.clear(); }
+    void clear_offspring_buffer() {
+        back_.clear();
+        aligned_ = false;
+    }
 
     /// Set the number of offspring individuals.  Discards any already written.
     void resize_offspring(std::size_t new_n) {
-        back_.clear();
+        clear_offspring_buffer();
         back_n_ = new_n;
     }
 
     void swap_buffers() {
         front_.swap(back_);
         n_ = back_n_;
-        back_.clear();           // fresh buffer for next generation
+        clear_offspring_buffer();   // fresh buffer for next generation
+    }
+
+    // ── Offspring written by several threads ────────────────────────────────
+    // Variants are laid out by site, so a haplotype that brings a new variant
+    // moves the others.  Between these two calls the offspring buffer holds
+    // every variant of the parents instead, and copy_segment() and
+    // offspring_set() at those sites only fill them in: haplotypes can then be
+    // written at the same time, each by one thread.  Discards any already
+    // written.
+
+    void begin_parallel_offspring() {
+        back_.resize(front_.size());
+        for (std::size_t v = 0; v < front_.size(); ++v) {
+            back_[v].pos = front_[v].pos;
+            back_[v].alleles.assign(2 * back_n_, kRefAllele);
+        }
+        aligned_ = true;
+    }
+
+    /// Drop the variants that no offspring carries.
+    void end_parallel_offspring() {
+        std::erase_if(back_, [](const Variant& v) {
+            return std::all_of(v.alleles.begin(), v.alleles.end(),
+                               [](AlleleID a) { return a == kRefAllele; });
+        });
+        aligned_ = false;
     }
 
     // ── Resize ──────────────────────────────────────────────────────────────
@@ -199,6 +235,7 @@ private:
     std::size_t l_ = 0;
     std::vector<Variant> front_;   // current-generation variants
     std::vector<Variant> back_;    // offspring-generation variants
+    bool aligned_ = false;         // back_ has the variants of front_, one for one
 
     // ── Binary-search helpers (front) ───────────────────────────────────────
     [[nodiscard]] std::vector<Variant>::const_iterator

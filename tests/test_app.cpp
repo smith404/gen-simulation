@@ -347,6 +347,31 @@ static void test_repeatable() {
     }
 }
 
+// ── Large populations, on several threads ───────────────────────────────────
+static void test_large() {
+    check(rejects(R"({"settings":{"N":10000,"sites":2000,"replicates":1}})") &&
+          rejects(R"({"settings":{"N":10000,"sites":20000,"replicates":1,"large":1}})") &&
+          rejects(R"({"settings":{"N":100,"sites":100,"large":2}})"), "size limits");
+    Engine big(Json::parse(R"({"settings":{"N":10000,"sites":2000,"replicates":1,"large":1,"mu":1e-6}})"));
+    big.advance(2, 0);
+    check(big.generation() == 2 && big.genotypes(0).num_individuals() == 10000, "a large population runs");
+    check(rejects(R"({"settings":{"N":100,"sites":100},"events":[{"gen":1,"type":"set","values":{"large":1}}]})"),
+          "large cannot change while running");
+
+    // The same settings and events give the same results, and other ones than without.
+    auto run = [](const char* large) {
+        Engine e(Json::parse(std::string(R"({"settings":{"N":300,"sites":200,"replicates":3,"demes":2,"mu":0.0005,
+            "frac_deleterious":0.5,"mating":"sexual","large":)") + large + R"(},
+            "events":[{"gen":10,"type":"sweep","s":0.2,"copies":5,"reintroduce":true},
+                      {"gen":20,"type":"bottleneck","size":40,"duration":5},{"gen":30,"type":"split","demes":4}]})"));
+        std::string samples;
+        for (const Json& s : e.advance(40, 5)) samples += Json(s["pi"]).dump() + Json(s["w"]).dump();
+        return samples + Json(e.state()["sfs"]).dump();
+    };
+    const std::string large = run("1");
+    check(large == run("1") && large != run("0") && run("0") == run("0"), "large runs are repeatable");
+}
+
 // ── Population size ─────────────────────────────────────────────────────────
 static void test_sizes() {
     Engine e(Json::parse(R"({"settings":{"N":100,"sites":10,"replicates":1,"demes":2},
@@ -621,6 +646,7 @@ int main() {
     test_chromosomes();
     test_census();
     test_repeatable();
+    test_large();
     test_sizes();
     test_plan();
     test_diversity_theory();

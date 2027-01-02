@@ -25,6 +25,7 @@
 
 #include "allele_table.hpp"
 #include "concepts.hpp"
+#include "parallel.hpp"
 #include "recombination_model.hpp"
 #include "selection.hpp"
 #include "types.hpp"
@@ -145,14 +146,22 @@ public:
     // ── Core lifecycle (called by Simulation) ───────────────────────────────
 
     /// Recompute fitness for every individual.  This fills fitness_cache_.
-    void compute_fitness() {
+    ///
+    /// With `threads` > 1 the individuals are shared among that many threads.
+    /// The values are the same; the fitness policy must then be safe to call
+    /// for different individuals at the same time, as the built-in ones are.
+    void compute_fitness(std::size_t threads = 1) {
+        auto evaluate = [&](std::size_t, std::size_t begin, std::size_t end) {
+            for (std::size_t i = begin; i < end; ++i) {
+                if constexpr (requires { fit_policy_(storage_, i, allele_table_, individuals_[i]); })
+                    fitness_cache_[i] = fit_policy_(storage_, i, allele_table_, individuals_[i]);
+                else
+                    fitness_cache_[i] = fit_policy_(storage_, i, allele_table_);
+            }
+        };
         const std::size_t N = individuals_.size();
-        for (std::size_t i = 0; i < N; ++i) {
-            if constexpr (requires { fit_policy_(storage_, i, allele_table_, individuals_[i]); })
-                fitness_cache_[i] = fit_policy_(storage_, i, allele_table_, individuals_[i]);
-            else
-                fitness_cache_[i] = fit_policy_(storage_, i, allele_table_);
-        }
+        if (threads > 1) detail::for_each_block(N, 64, threads, evaluate);
+        else             evaluate(0, 0, N);
     }
 
     /// Replace the values from compute_fitness(), e.g. by trait-based ones.
@@ -323,6 +332,20 @@ public:
         if constexpr (requires { storage_.clear_offspring_buffer(); }) {
             storage_.clear_offspring_buffer();
         }
+    }
+
+    /// Between these two calls, recombine() and clone() may be called from
+    /// several threads at once, for different offspring.  Call the first
+    /// after prepare_offspring_buffer(), and the second before inherit() and
+    /// mutate().  The recombination policy must be safe to use like that, as
+    /// the built-in ones are.
+    void begin_parallel_offspring() {
+        if constexpr (requires { storage_.begin_parallel_offspring(); })
+            storage_.begin_parallel_offspring();
+    }
+    void end_parallel_offspring() {
+        if constexpr (requires { storage_.end_parallel_offspring(); })
+            storage_.end_parallel_offspring();
     }
 
     // ── Statistics helpers ──────────────────────────────────────────────────
