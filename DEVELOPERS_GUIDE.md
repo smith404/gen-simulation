@@ -2052,16 +2052,31 @@ Small populations gain nothing: starting the threads costs more than they save.
 | File | Role |
 |------|------|
 | `engine.hpp` | `Settings`, `Course` (what events do to the settings and the size), `Engine` (replicates, demes, events, sampling), `Census` (statistics), theory |
-| `api.hpp` | Turns JSON requests into `Engine` calls; keeps up to 4 simulations, one per open page. Its header comment lists the requests |
-| `server.hpp` | Single-threaded HTTP server using `poll()`, POSIX only |
+| `api.hpp` | Turns JSON requests into `Engine` calls; keeps the runs, advances them in the background and saves their results. Its header comment lists the requests |
+| `server.hpp` | HTTP server using `poll()`, POSIX only. It handles one request at a time |
 | `cli.hpp` | `gensim serve`, `gensim run`, `gensim help` |
 | `json.hpp` | JSON values, parser and writer |
 | `zip.hpp` | Several files as one zip file |
 | `web/index.html` | The page: plain HTML, CSS and JavaScript, no build step. Read from disk for every request, so reloading the browser shows an edit |
 
-**How it works.** The library fixes its models at compile time. `Engine` uses one `Population` type whose policies can be adjusted at run time: `DFEMutation` with a `MixtureDFE`, `LiveRecombination`, `LiveFitness`, `LiveSelection` and `LiveMating`. The page drives the simulation: each `/api/advance` request runs some generations within a time budget and returns samples. Nothing runs between requests.
+**How it works.** The library fixes its models at compile time. `Engine` uses one `Population` type whose policies can be adjusted at run time: `DFEMutation` with a `MixtureDFE`, `LiveRecombination`, `LiveFitness`, `LiveSelection` and `LiveMating`. The page asks gensim to advance a simulation to a generation (`/api/run`) and then asks every tenth of a second what is new (`/api/poll`). See “Runs” below.
 
 **Repeatable runs.** Results depend only on the settings and on the events with their generations, never on timing, sampling or the number of threads. Keep it that way when adding features: draw random numbers for events from `Replicate::event_rng`, and change a running simulation only through `Engine::apply()`, which logs the event. `test_repeatable` checks this.
+
+**Runs.** A run (`Api::Run`) is a simulation with its results: the samples, the last state and the last analysis. They are separate, with a lock each, because they live differently:
+
+| | Simulation (`Run::engine`) | Results |
+|---|---|---|
+| Lock | `Run::working` | `Run::results`; take it after `working`, never before |
+| Changed by | The thread of the run while it advances; requests otherwise | `Api::publish()` |
+| In memory | For the 4 runs used last (`kMaxLive`) | For 50 runs (`kMaxRuns`) |
+| On disk | Never | One file a run, in the folder given to `Api`: a line with the summary for the list, a line with the rest, read when the run is opened |
+
+- Each run that advances has a thread (`Api::work()`). Requests are still handled one at a time, by the thread of the server; they wait for `working` only when they need the simulation itself.
+- A run never has more than 600 samples (`kMaxSamples`): `Api::thin()` drops every other one when needed. So that the lines of allele frequencies survive this and can be drawn from any part of the samples, `Api::annotate()` gives every point its site, and marks the points where a line starts or ends to be kept.
+- A run whose simulation has left the memory continues by being repeated: `Api::repeat()` makes an `Engine` from the settings at the start and the events, and advances it to where the run was. This is why runs must be repeatable, see above. `test_runs` checks that a run gives the same samples in one go, in pieces, after leaving the memory and after a restart of gensim.
+- Results are saved when a run pauses or ends, every 10 seconds while it advances, and when gensim ends: `Server::run()` returns on Ctrl+C so that `~Api` runs.
+- In the page, `watch()` follows a run and `show()` takes over any reply about it. Closing the page changes nothing for gensim; `openRun()` shows a kept run and follows it if it is still advancing.
 
 **Events.** `Course` holds the settings and the population size as the events so far leave them, and knows what each event needs (`check`) and does (`carry_out`): `set`, `bottleneck`, `growth`, `split` and `sweep`. The engine follows one `Course`; to look ahead it runs a copy through the planned events. That gives `state()["outlook"]`, the sizes to come, next to `state()["history"]`, those so far. An event is carried out now with `Engine::apply()`, or planned with `Engine::schedule()` and dropped again with `Engine::cancel()`. All three refuse a change after which a planned event could not happen, so a planned event never fails when its generation comes. To add an event, handle it in both functions of `Course` and, if it does more than change settings or size, in `Engine::apply()`; then add it to the event menu and to `describe()` in the page.
 

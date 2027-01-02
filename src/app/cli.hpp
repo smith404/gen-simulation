@@ -23,8 +23,12 @@ namespace gensim::app {
 
 inline constexpr const char* kUsage =
     "Usage:\n"
-    "  gensim serve [--port 8080] [--web FILE]\n"
-    "      Start the interactive web page on this computer.\n"
+    "  gensim serve [--port 8080] [--web FILE] [--runs FOLDER | --no-history]\n"
+    "      Start the interactive web page on this computer.  Simulations go on\n"
+    "      when the page is closed, and their results are kept in FOLDER, by\n"
+    "      default gensim/runs in your data folder (~/.local/share), to be\n"
+    "      opened again later.  With --no-history they are kept only until\n"
+    "      gensim ends.\n"
     "  gensim run SETTINGS.json [--generations G] [--every K] [--genotypes FILE]\n"
     "             [--sample N] [--set NAME=VALUE,VALUE,...]...\n"
     "      Run settings saved from the web page and print the results as CSV.\n"
@@ -171,14 +175,28 @@ inline int run_settings(const std::string& file, double generations, double ever
     return 0;
 }
 
-inline int serve(std::uint16_t port, const std::filesystem::path& page) {
+/// Where the results of runs are kept unless the user says otherwise:
+/// gensim/runs in the data folder of the XDG convention.  Empty if unknown.
+inline std::filesystem::path default_runs_folder() {
+    const char* data = std::getenv("XDG_DATA_HOME");
+    const char* home = std::getenv("HOME");
+    if (data && *data) return std::filesystem::path(data) / "gensim" / "runs";
+    if (home && *home) return std::filesystem::path(home) / ".local" / "share" / "gensim" / "runs";
+    return {};
+}
+
+/// `runs`: see Server.
+inline int serve(std::uint16_t port, const std::filesystem::path& page, const std::filesystem::path& runs = {}) {
 #ifdef GENSIM_HAS_SERVER
-    Server server(port, page);
+    Server server(port, page, runs);
     std::cout << "gensim is running at  http://localhost:" << server.port() << "\n"
-              << "Open this address in a browser on this computer.  Press Ctrl+C to stop." << std::endl;
+              << "Open this address in a browser on this computer.  Press Ctrl+C to stop.\n"
+              << (runs.empty() ? std::string("Runs are kept until gensim ends.")
+                               : "Runs are kept in " + runs.string()) << std::endl;
     server.run();
+    return 0;
 #else
-    (void)port; (void)page;
+    (void)port; (void)page; (void)runs;
     throw std::runtime_error("`gensim serve` is not supported on this system");
 #endif
 }
@@ -188,6 +206,7 @@ inline int command_line(int argc, char* argv[]) {
         const std::vector<std::string> args(argv + 1, argv + argc);
         const std::string& command = args[0];
         std::string file, web, genotypes;
+        std::filesystem::path runs = default_runs_folder();
         std::vector<Variation> variations;
         double port = 8080, generations = 0, every = 0, sample = 0;
         auto bad = [](const std::string& why) { throw std::invalid_argument(why + "\n\n" + kUsage); };
@@ -212,6 +231,8 @@ inline int command_line(int argc, char* argv[]) {
             };
             if      (command == "serve" && a == "--port")      port = number(0, 65535);
             else if (command == "serve" && a == "--web")       web = value();
+            else if (command == "serve" && a == "--runs")      runs = value();
+            else if (command == "serve" && a == "--no-history") runs.clear();
             else if (command == "run" && a == "--generations") generations = number(1, 1e9);
             else if (command == "run" && a == "--every")       every = number(1, 1e9);
             else if (command == "run" && a == "--sample")      sample = number(1, 1e9);
@@ -221,7 +242,7 @@ inline int command_line(int argc, char* argv[]) {
             else bad("Unexpected argument: " + a);
         }
         if (command == "serve")
-            return serve(static_cast<std::uint16_t>(port), web.empty() ? find_page(argv[0]) : std::filesystem::path(web));
+            return serve(static_cast<std::uint16_t>(port), web.empty() ? find_page(argv[0]) : std::filesystem::path(web), runs);
         if (file.empty()) bad("Which settings file?");
         if (sample > 0 && genotypes.empty()) bad("--sample needs --genotypes");
         return run_settings(file, generations, every, genotypes, variations, std::size_t(sample));

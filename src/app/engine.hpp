@@ -799,6 +799,8 @@ public:
 
     [[nodiscard]] Generation generation() const { return gen_; }
     [[nodiscard]] const Settings& settings() const { return settings_; }
+    /// The settings at the start.  With the events of state(), they repeat the run.
+    [[nodiscard]] const Json& initial() const { return initial_; }
     [[nodiscard]] std::size_t size() const { return size_at(gen_); }
     [[nodiscard]] bool extinct() const {
         return std::all_of(reps_.begin(), reps_.end(), [](auto& r) { return r->extinct; });
@@ -982,6 +984,15 @@ public:
         return static_cast<Generation>(g);
     }
 
+    /// Carry out the planned events that are due, as advance() does first.
+    void carry_out_due() {
+        while (!pending_.empty() && pending_.front().first <= gen_) {
+            const Json event = pending_.front().second;
+            pending_.erase(pending_.begin());
+            apply(event);
+        }
+    }
+
     /// Run up to `generations`, for at most `budget_ms` (0 = no limit) but at
     /// least one.  Returns a sample for every generation divisible by `every`.
     Json::Array advance(std::size_t generations, std::size_t every, double budget_ms = 0) {
@@ -993,11 +1004,7 @@ public:
         const Generation end = gen_ + generations;
         Json::Array samples;
         while (gen_ < end && !extinct()) {
-            while (!pending_.empty() && pending_.front().first <= gen_) {
-                const Json event = pending_.front().second;
-                pending_.erase(pending_.begin());
-                apply(event);
-            }
+            carry_out_due();
             // As many generations as possible in one go: see step().
             Generation n = std::min<Generation>(end - gen_, 50);
             if (every > 0) n = std::min<Generation>(n, every - gen_ % every);
