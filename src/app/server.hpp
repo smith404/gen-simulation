@@ -43,7 +43,10 @@ namespace gensim::app {
 class Server {
 public:
     /// port 0 picks a free one.  Throws std::runtime_error if it is in use.
-    Server(std::uint16_t port, std::filesystem::path page) : page_{std::move(page)} {
+    /// `runs`: the folder where the results of runs are kept, or empty for in
+    /// memory only.
+    Server(std::uint16_t port, std::filesystem::path page, std::filesystem::path runs = {})
+        : page_{std::move(page)}, api_{std::move(runs)} {
         std::signal(SIGPIPE, SIG_IGN);
         listener_ = ::socket(AF_INET, SOCK_STREAM, 0);
         if (listener_ < 0) fail("Cannot create a socket");
@@ -97,7 +100,15 @@ public:
         }
     }
 
-    [[noreturn]] void run() { while (true) poll_once(-1); }
+    /// Serve until the program is asked to end (Ctrl+C), so that the runs can
+    /// be saved as they are.
+    void run() {
+        static volatile std::sig_atomic_t asked_to_end;
+        asked_to_end = 0;
+        for (const int signal : {SIGINT, SIGTERM}) std::signal(signal, [](int) { asked_to_end = 1; });
+        while (!asked_to_end) poll_once(500);
+        for (const int signal : {SIGINT, SIGTERM}) std::signal(signal, SIG_DFL);
+    }
 
 private:
     static constexpr std::size_t kMaxClients = 64;

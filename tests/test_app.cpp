@@ -13,7 +13,11 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <chrono>
 #include <functional>
+#include <map>
+#include <random>
+#include <thread>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -867,6 +871,232 @@ static void test_extinction() {
 }
 
 // ── Web server ──────────────────────────────────────────────────────────────
+// ── Runs in the background ──────────────────────────────────────────────────
+static Json ask(Api& api, const std::string& path, const std::string& body, int expect = 200) {
+    const Response r = api.handle("/api/" + path, body);
+    check(r.status == expect, path + " " + body.substr(0, 60) + ": status " + std::to_string(r.status) + " " + r.body.substr(0, 120));
+    return Json::parse(r.body);
+}
+static std::string quoted(const Json& id) { return id.dump(); }
+/// Wait until a run has stopped advancing; returns its last reply to /api/poll.
+static Json finished(Api& api, const std::string& id, double after = 1e18) {
+    for (int k = 0; k < 3000; ++k) {
+        Json r = ask(api, "poll", "{\"id\":" + id + ",\"after\":" + Json(after).dump() + "}");
+        if (!r["running"].boolean("running")) return r;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    check(false, "the run did not end");
+    return {};
+}
+/// The statistics of the samples, without the lines of allele frequencies.
+static std::string figures(const Json::Array& samples) {
+    std::string out;
+    for (const Json& s : samples) {
+        Json::Object o = s.object("sample");
+        o.erase("alleles");
+        out += Json(o).dump() + "\n";
+    }
+    return out;
+}
+
+static void test_runs() {
+    const std::string setup = R"({"settings":{"N":60,"sites":200,"init_sites":40,"mu":2e-5,"replicates":3,"seed":11},
+        "events":[{"gen":40,"type":"sweep","s":0.3,"h":0.5,"copies":5,"reintroduce":true},{"gen":90,"type":"bottleneck","size":20,"duration":10}],
+        "title":"First"})";
+
+    // What one gets without the server
+    Engine direct(Json::parse(setup));
+    Json::Array expected{direct.sample()};
+    for (const Json& s : direct.advance(150, 1)) expected.push_back(s);
+
+    {   // In the background, in one go
+        Api api;
+        const std::string id = quoted(ask(api, "create", setup)["id"]);
+        check(ask(api, "runs", "{}")["runs"].array("runs").empty(), "a run that has not advanced is not listed");
+        check(ask(api, "run", "{\"id\":" + id + ",\"until\":150}")["running"].boolean("running"), "running");
+        const Json end = finished(api, id, -1);
+        check(end["generation"].number("g") == 150 && end["error"].string("error").empty(), "reaches the generation asked for");
+        check(figures(end["samples"].array("samples")) == figures(expected), "same results as without the server");
+        check(!end["analysis"]["pca"].is_null() && !end["analysis"]["ld"].is_null(), "with the analysis of the end");
+        const Json later = ask(api, "poll", "{\"id\":" + id + ",\"after\":140,\"analysis\":" + end["analysis_version"].dump() + "}");
+        check(later["samples"].array("samples").size() == 10 && later["analysis"].is_null(), "poll gives what is new only");
+        const Json all = ask(api, "runs", "{}");
+            const auto& listed = all["runs"].array("runs");
+        check(listed.size() == 1 && listed[0]["title"].string("title") == "First" && listed[0]["generation"].number("g") == 150 &&
+              listed[0]["settings"]["N"].number("N") == 60, "listed");
+
+        // Every point of a line says which site it is, so that a part of the samples is enough.
+        bool complete = true;
+        std::size_t points = 0;
+        for (const Json& s : end["samples"].array("samples"))
+            for (const Json& a : s["alleles"].array("alleles")) {
+                ++points;
+                complete = complete && a["site"].is_number() && a["s"].is_number();
+            }
+        check(points > 100 && complete, "lines of allele frequencies are complete");
+    }
+
+    {   // In pieces: paused, slowed down, stepped, with the target moved
+        Api api;
+        const std::string id = quoted(ask(api, "create", setup)["id"]);
+        ask(api, "run", "{\"id\":" + id + ",\"until\":150,\"speed\":200}");
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        const Json paused = ask(api, "pause", "{\"id\":" + id + "}");
+        const double at = paused["generation"].number("g");
+        check(!paused["running"].boolean("running") && at >= 10 && at <= 80, "at the speed asked for: " + std::to_string(at));
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        check(ask(api, "poll", "{\"id\":" + id + "}")["generation"].number("g") == at, "paused");
+        ask(api, "advance", "{\"id\":" + id + ",\"generations\":3,\"every\":1,\"budget_ms\":1000}");
+        ask(api, "run", "{\"id\":" + id + ",\"until\":100}");
+        ask(api, "run", "{\"id\":" + id + ",\"until\":150}");           // while it is advancing, or just after
+        const Json end = finished(api, id, -1);
+        check(end["generation"].number("g") == 150, "reaches the new target");
+        check(figures(end["samples"].array("samples")) == figures(expected), "same results in pieces");
+        ask(api, "run", "{\"id\":" + id + ",\"until\":-1}", 400);
+        ask(api, "run", "{\"id\":" + id + ",\"until\":200,\"speed\":-1}", 400);
+        ask(api, "poll", R"({"id":"nobody"})", 410);
+    }
+
+    {   // An event while it is advancing
+        Api api;
+        const std::string id = quoted(ask(api, "create", setup)["id"]);
+        ask(api, "run", "{\"id\":" + id + ",\"until\":100000,\"speed\":500}");
+        const Json changed = ask(api, "event", "{\"id\":" + id + R"(,"event":{"type":"set","values":{"mu":1e-4}}})");
+        check(changed["state"]["settings"]["mu"].number("mu") == 1e-4, "event while advancing");
+        check(ask(api, "poll", "{\"id\":" + id + "}")["running"].boolean("running"), "and it goes on");
+        const double at = ask(api, "pause", "{\"id\":" + id + "}")["generation"].number("g");
+        // The same events without the server
+        const Json state = ask(api, "state", "{\"id\":" + id + "}")["state"];
+        Json::Array events = state["log"].array("log");
+        for (const Json& e : state["pending"].array("pending")) events.push_back(e);
+        Json::Object again = Json::parse(setup).object("setup");
+        again["events"] = events;
+        Engine same{Json(again)};
+        (void)same.advance(std::size_t(at), 0);
+        const Json last = ask(api, "poll", "{\"id\":" + id + "}");
+        check(last["samples"].array("samples").back()["g"].number("g") == at &&
+              same.sample()["pi"].dump() == last["samples"].array("samples").back()["pi"].dump(), "repeatable from its events");
+    }
+
+    {   // Not more samples than kMaxSamples
+        Api api;
+        const std::string id = quoted(ask(api, "create", R"({"settings":{"N":30,"sites":100,"init_sites":30,"mu":1e-4,"replicates":1,"seed":3},
+            "events":[{"gen":10,"type":"sweep","s":0.5,"h":0.5,"copies":3,"reintroduce":true}]})")["id"]);
+        ask(api, "run", "{\"id\":" + id + ",\"until\":3000,\"speed\":100000}");    // not "as fast as possible": starts with every sample
+        const Json end = finished(api, id, -1);
+        const auto& samples = end["samples"].array("samples");
+        const double every = end["every"].number("every");
+        bool regular = true, ordered = true;
+        std::map<double, std::vector<std::pair<double, double>>> lines;      // k → (generation, frequency)
+        for (std::size_t k = 0; k < samples.size(); ++k) {
+            const double g = samples[k]["g"].number("g");
+            regular = regular && std::fmod(g, every) == 0;
+            ordered = ordered && (k == 0 || g > samples[k - 1]["g"].number("g"));
+            for (const Json& a : samples[k]["alleles"].array("alleles"))
+                lines[a["k"].number("k")].emplace_back(a["g"].is_null() ? g : a["g"].number("g"), a["f"].number("f"));
+        }
+        check(samples.size() <= Api::kMaxSamples && samples.size() > Api::kMaxSamples / 2 && every == 8,
+              "samples are thinned: " + std::to_string(samples.size()) + " every " + std::to_string(int(every)));
+        check(regular && ordered, "to regular generations, in order");
+        // Where lines start and end survives the thinning: some start or end between the samples kept.
+        std::size_t between = 0, ended = 0;
+        bool forward = true;
+        for (const auto& [k, points] : lines) {
+            between += std::fmod(points.front().first, every) != 0 || std::fmod(points.back().first, every) != 0;
+            ended   += points.back().second == 0 || points.back().second == 1;
+            for (std::size_t i = 1; i < points.size(); ++i) forward = forward && points[i].first >= points[i - 1].first;
+        }
+        check(lines.size() > 20 && between > 5 && ended + 45 > lines.size() && forward,
+              "starts and ends of lines are kept: " + std::to_string(between) + " of " + std::to_string(lines.size()));
+    }
+
+    {   // Only kMaxLive simulations in memory: the results of the others stay, and they can go on
+        Api api;
+        std::vector<std::string> ids;
+        for (std::size_t k = 0; k < Api::kMaxLive + 1; ++k) {
+            ids.push_back(quoted(ask(api, "create", setup)["id"]));
+            ask(api, "run", "{\"id\":" + ids.back() + ",\"until\":60}");
+            finished(api, ids.back());
+        }
+        const Json first = ask(api, "open", "{\"id\":" + ids[0] + "}");
+        check(!first["live"].boolean("live") && first["samples"].array("samples").size() == 61, "results stay without the simulation");
+        ask(api, "advance", "{\"id\":" + ids[0] + ",\"generations\":1,\"every\":1,\"budget_ms\":100}", 409);
+        ask(api, "state", "{\"id\":" + ids[0] + "}");
+        ask(api, "run", "{\"id\":" + ids[0] + ",\"until\":150}");
+        const Json end = finished(api, ids[0], -1);
+        check(end["live"].boolean("live") && end["generation"].number("g") == 150, "goes on after being repeated");
+        check(figures(end["samples"].array("samples")) == figures(expected), "with the same results");
+        check(!ask(api, "open", "{\"id\":" + ids[1] + "}")["live"].boolean("live"), "another one made way");
+
+        // All of them advancing: no further one
+        for (std::size_t k = 1; k < ids.size(); ++k) ask(api, "run", "{\"id\":" + ids[k] + ",\"until\":1000000,\"speed\":1}");
+        check(ask(api, "create", setup, 400)["error"].string("error").find("Pause one") != std::string::npos, "too many at once");
+        ask(api, "pause", "{\"id\":" + ids[1] + "}");
+        const std::string fresh = quoted(ask(api, "create", setup)["id"]);
+        ask(api, "create", "{\"replaces\":" + fresh + "}");
+        ask(api, "poll", "{\"id\":" + fresh + "}", 410);              // had not advanced
+    }
+
+    {   // On disk
+        const auto folder = std::filesystem::temp_directory_path() / ("gensim-test-runs-" + std::to_string(std::random_device{}()));
+        std::string id, other;
+        Json before;
+        {
+            Api api(folder);
+            id = quoted(ask(api, "create", setup)["id"]);
+            ask(api, "run", "{\"id\":" + id + ",\"until\":70}");
+            finished(api, id);
+            before = ask(api, "open", "{\"id\":" + id + "}");
+            other = quoted(ask(api, "create", setup)["id"]);
+            ask(api, "run", "{\"id\":" + other + ",\"until\":1000000,\"speed\":100}");     // still advancing when gensim ends
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            (void)ask(api, "create", setup);                                                  // never advanced: not kept
+        }
+        std::size_t files = 0;
+        for (const auto& entry : std::filesystem::directory_iterator(folder)) files += entry.path().extension() == ".json";
+        check(files == 2, "a file for each run that advanced: " + std::to_string(files));
+        std::ofstream(folder / "other.json") << "not a run\n";
+        {
+            Api api(folder);
+            const Json all = ask(api, "runs", "{}");
+            const auto& listed = all["runs"].array("runs");
+            check(listed.size() == 2 && !listed[0]["running"].boolean("running"), "found again, at rest");
+            const Json after = ask(api, "open", "{\"id\":" + id + "}");
+            check(after["samples"].dump() == before["samples"].dump() && after["state"].dump() == before["state"].dump() &&
+                  after["analysis"].dump() == before["analysis"].dump() && after["initial"].dump() == before["initial"].dump() &&
+                  after["title"].string("title") == "First" && !after["live"].boolean("live"), "with the same results");
+            ask(api, "export", "{\"id\":" + id + ",\"format\":\"vcf\"}", 409);
+            ask(api, "run", "{\"id\":" + id + ",\"until\":150}");
+            const Json end = finished(api, id, -1);
+            check(end["generation"].number("g") == 150, "continued after a restart");
+            check(figures(end["samples"].array("samples")) == figures(expected), "with the same results as in one go");
+            const double reached = ask(api, "open", "{\"id\":" + other + "}")["generation"].number("g");
+            check(reached >= 5 && reached < 1000, "the one that was advancing was saved as it was");
+            ask(api, "delete", "{\"id\":" + other + "}");
+        }
+        {
+            Api api(folder);
+            const Json all = ask(api, "runs", "{}");
+            const auto& listed = all["runs"].array("runs");
+            check(listed.size() == 1 && listed[0]["generation"].number("g") == 150, "deleted for good, and the other saved again");
+            std::ofstream(folder / (id.substr(1, id.size() - 2) + ".json")) << listed[0].dump() << "\nbroken\n";
+        }
+        {
+            Api api(folder);
+            check(ask(api, "open", "{\"id\":" + id + "}", 400)["error"].string("error").find("cannot be read") != std::string::npos,
+                  "a damaged file is reported");
+        }
+        std::filesystem::remove_all(folder);
+        Api nowhere(folder / "a" / "b");                                   // made when needed
+        const std::string made = quoted(ask(nowhere, "create", setup)["id"]);
+        ask(nowhere, "run", "{\"id\":" + made + ",\"until\":5}");
+        finished(nowhere, made);
+        ask(nowhere, "pause", "{\"id\":" + made + "}");
+        check(std::filesystem::exists(folder / "a" / "b" / (made.substr(1, made.size() - 2) + ".json")), "the folder is made");
+        std::filesystem::remove_all(folder);
+    }
+}
+
 #ifdef GENSIM_HAS_SERVER
 static void test_server() {
     Server server(0, find_page("test_app"));
@@ -967,8 +1197,13 @@ static void test_server() {
     // Old simulations make way; an invalid replacement does not remove the old one.
     check(status(post("/api/create", R"({"settings":{"N":1},"replaces":)" + id + "}")) == 400, "invalid replacement");
     check(status(post("/api/advance", advance)) == 200, "still there");
+    // A run that has advanced is kept when the page moves on to another.
     check(status(post("/api/create", R"({"replaces":)" + id + "}")) == 200, "replacement");
-    check(status(post("/api/advance", advance)) == 410, "replaced");
+    check(status(post("/api/advance", advance)) == 200, "the replaced run is kept");
+    const Json kept = body(post("/api/runs", "{}"));
+    check(kept["runs"].array("runs").size() == 1 && kept["runs"].array("runs")[0]["id"].dump() == id, "and listed");
+    check(status(post("/api/delete", "{\"id\":" + id + "}")) == 200, "delete");
+    check(status(post("/api/advance", advance)) == 410, "deleted");
     ::close(idle);
 }
 #else
@@ -987,6 +1222,7 @@ int main() {
     test_large();
     test_models();
     test_analysis();
+    test_runs();
     test_sizes();
     test_plan();
     test_diversity_theory();
