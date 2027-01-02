@@ -18,13 +18,13 @@ gensim = pathlib.Path(sys.argv[1]).resolve()
 folder = pathlib.Path(tempfile.mkdtemp())
 
 
-def run(settings, generations, name, events=()):
+def run(settings, generations, name, events=(), options=()):
     """Run the same settings twice, for a .trees and a .vcf file, and give the last CSV rows."""
     file = folder / f"{name}.json"
     file.write_text(json.dumps({"settings": settings, "events": list(events)}))
     for kind in ("vcf", "trees"):
         out = subprocess.run([gensim, "run", file, "--generations", str(generations), "--every", str(generations),
-                              "--genotypes", folder / f"{name}.{kind}"],
+                              "--genotypes", folder / f"{name}.{kind}", *options],
                              check=True, capture_output=True, text=True).stdout
     return out.splitlines()
 
@@ -51,6 +51,15 @@ def check_genotypes(ts, vcf):
         assert all(e == "0" for f, e in wrong) and len(wrong) <= 1, (v.site, wrong)
     assert not vcf
 
+
+# A sample of the individuals: the same ones, with the same genotypes, in both formats.
+run({"N": 100, "sites": 400, "mu": 2e-4, "demes": 2, "init_sites": 50, "replicates": 1}, 300, "sample",
+    options=["--sample", "10"])
+ts = tskit.load(folder / "sample.trees")
+assert ts.num_samples == 20
+assert sorted(ts.node(u).population for u in ts.samples()) == [ts.node(ts.samples()[0]).population] * 10 + [
+    ts.node(ts.samples()[-1]).population] * 10
+check_genotypes(ts, read_vcf(folder / "sample.vcf"))
 
 # One population that changes in size, with selection.
 rows = run({"N": 100, "sites": 400, "mu": 2e-4, "crossovers": 2, "frac_deleterious": 0.3, "init_sites": 50,

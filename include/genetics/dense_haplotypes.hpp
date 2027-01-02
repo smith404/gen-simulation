@@ -73,6 +73,15 @@ public:
         return back_.data() + hap * l_;
     }
 
+    /// The genotypes of these individuals only, e.g. a sample.
+    [[nodiscard]] DenseHaplotypes select(const std::vector<std::size_t>& individuals) const {
+        DenseHaplotypes out(individuals.size(), l_);
+        for (std::size_t i = 0; i < individuals.size(); ++i)
+            for (std::size_t k = 0; k < 2; ++k)
+                std::copy_n(hap_ptr(2 * individuals.at(i) + k), l_, out.hap_ptr(2 * i + k));
+        return out;
+    }
+
     // ── Element-access API (satisfies ElementAccessStorage concept) ────────
     // These wrappers provide uniform per-element access so that generic
     // algorithms written against ElementAccessStorage compile for Dense

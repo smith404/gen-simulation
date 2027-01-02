@@ -83,6 +83,31 @@ struct TreeSequence {
     [[nodiscard]] std::size_t num_samples() const noexcept { return 2 * sexes.size(); }
     [[nodiscard]] std::size_t first_sample() const noexcept { return nodes.size() - num_samples(); }
 
+    /// Keep only these individuals, e.g. a sample, and their ancestry.
+    void select(const std::vector<std::size_t>& individuals) {
+        constexpr NodeID kGone = std::numeric_limits<NodeID>::max();
+        const std::size_t first = first_sample();
+        std::vector<NodeID> id(nodes.size(), kGone);
+        std::iota(id.begin(), id.begin() + static_cast<std::ptrdiff_t>(first), NodeID{0});
+        std::vector<Node> kept(nodes.begin(), nodes.begin() + static_cast<std::ptrdiff_t>(first));
+        std::vector<Sex> sex;
+        for (const std::size_t i : individuals) {
+            sex.push_back(sexes.at(i));
+            for (std::size_t x = first + 2 * i; x < first + 2 * i + 2; ++x) {
+                if (id[x] != kGone) throw std::invalid_argument("An individual was selected twice");
+                id[x] = static_cast<NodeID>(kept.size());
+                kept.push_back(nodes[x]);
+            }
+        }
+        std::erase_if(edges, [&](const Edge& e) { return id[e.child] == kGone; });
+        std::erase_if(mutations, [&](const Mutation& m) { return id[m.node] == kGone; });
+        for (Edge& e : edges) e.child = id[e.child];
+        for (Mutation& m : mutations) m.node = id[m.node];
+        nodes = std::move(kept);
+        sexes = std::move(sex);
+        simplify();
+    }
+
     /// Remove everything that is not part of the ancestry of the samples.
     void simplify() {
         const std::size_t n = nodes.size();

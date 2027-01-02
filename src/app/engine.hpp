@@ -11,6 +11,7 @@
 #pragma once
 
 #include "json.hpp"
+#include "zip.hpp"
 
 #include "genetics/gensim.hpp"
 
@@ -28,6 +29,7 @@
 #include <numeric>
 #include <optional>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -411,6 +413,8 @@ public:
     explicit Engine(const Json& setup, bool record_trees = false) {
         if (!setup["settings"].is_null()) settings_.assign(setup["settings"], false);
         settings_.check();
+        initial_ = settings_.json();
+        record_trees_ = record_trees;
         if (!setup["events"].is_null())
             for (const auto& e : setup["events"].array("events")) {
                 check_event(e);
@@ -467,50 +471,91 @@ public:
         return g;
     }
 
-    /// Write a replicate's genotypes as "vcf" or "ms".  Samples are called
-    /// ind0, ind1, … or, with several demes, pop1_ind0, ….
-    void write_genotypes(std::ostream& os, const std::string& format, std::size_t replicate) const {
+    /// Genotypes in one of the formats vcf, ms, plink, eigenstrat and trees, as
+    /// the files to save: `name` with the extensions of the format.
+    ///
+    /// `sample` takes that many random individuals, in equal numbers from every
+    /// deme, or all if 0 or more than there are.  Samples are called ind0, ind1, …
+    /// or, in VCF files with several demes, pop1_ind0, ….
+    [[nodiscard]] std::vector<File> export_genotypes(const std::string& format, const std::string& name,
+                                                     std::size_t replicate, std::size_t sample = 0) {
         check_alive(replicate);
-        if (format == "ms") return write_ms(os, genotypes(replicate));
-        if (format != "vcf") throw std::invalid_argument("Unknown genotype format: " + format);
-        std::vector<std::string> names;
-        for (const auto& ind : individuals(replicate))
-            names.push_back((ind.deme == kNoDeme ? "" : "pop" + std::to_string(ind.deme + 1) + "_") +
-                            "ind" + std::to_string(ind.index));
-        VCFOptions options;
-        options.genome = genome();
-        write_vcf(os, genotypes(replicate), reps_[replicate]->table, options, names);
+        const std::vector<std::size_t> chosen = draw_sample(replicate, sample);
+        std::vector<Individual> who;
+        for (const auto all = individuals(replicate); const std::size_t i : chosen) {
+            who.push_back(all[i]);
+            who.back().index = who.size() - 1;
+        }
+        std::vector<File> files;
+        auto add = [&](const char* extension, auto&& write) {
+            std::ostringstream os;
+            write(os);
+            files.push_back({name + extension, std::move(os).str()});
+        };
+        if (format == "trees") {
+            TreeSequence trees = reps_[replicate]->sim.tree_sequence();
+            if (chosen.size() < trees.sexes.size()) trees.select(chosen);
+            for (std::size_t i = 0; i < who.size(); ++i) trees.sexes[i] = who[i].sex;
+            add(".trees", [&](auto& os) { write_trees(os, trees); });
+            return files;
+        }
+        const DenseHaplotypes g = genotypes(replicate).select(chosen);
+        if (format == "vcf") {
+            std::vector<std::string> names;
+            for (const auto& ind : who)
+                names.push_back((ind.deme == kNoDeme ? "" : "pop" + std::to_string(ind.deme + 1) + "_") +
+                                "ind" + std::to_string(ind.index));
+            VCFOptions options;
+            options.genome = genome();
+            options.individuals = who;
+            add(".vcf", [&](auto& os) { write_vcf(os, g, reps_[replicate]->table, options, names); });
+        } else if (format == "ms") {
+            add(".ms", [&](auto& os) { write_ms(os, g); });
+        } else if (format == "plink") {
+            add(".ped", [&](auto& os) { write_ped(os, g, who, "FAM1", genome()); });
+            add(".map", [&](auto& os) { write_map(os, genome()); });
+        } else if (format == "eigenstrat") {
+            add(".geno", [&](auto& os) { write_eigenstrat_geno(os, g, who, genome()); });
+            add(".snp",  [&](auto& os) { write_eigenstrat_snp(os, g.num_sites(), genome()); });
+            add(".ind",  [&](auto& os) { write_eigenstrat_ind(os, g.num_individuals(), who); });
+        } else {
+            throw std::invalid_argument("Unknown genotype format: " + format);
+        }
+        return files;
     }
 
     /// Write genotypes to a file in the format of its extension: .vcf, .ms,
     /// .ped (PLINK, with .map), .geno (EIGENSTRAT, with .snp and .ind) or .trees
     /// (tskit, with the genealogy).
-    void save_genotypes(const std::filesystem::path& file, std::size_t replicate) {
-        check_alive(replicate);
-        const std::string type = file.extension().string();
-        const std::string base = std::filesystem::path(file).replace_extension().string();
-        bool ok = true;
-        if (type == ".ped") {
-            ok = write_plink(base, genotypes(replicate), individuals(replicate), genome());
-        } else if (type == ".geno") {
-            ok = write_eigenstrat(base, genotypes(replicate), individuals(replicate), genome());
-        } else if (type == ".trees") {
-            TreeSequence trees = reps_[replicate]->sim.tree_sequence();
-            trees.sexes.clear();
-            for (const auto& ind : individuals(replicate)) trees.sexes.push_back(ind.sex);
-            ok = write_trees(file.string(), trees);
-        } else {
-            check_genotype_file(file);
-            std::ofstream os(file);
-            if (os) write_genotypes(os, type.substr(1), replicate);
-            ok = static_cast<bool>(os.flush());
+    void save_genotypes(const std::filesystem::path& file, std::size_t replicate, std::size_t sample = 0) {
+        for (const File& f : export_genotypes(genotype_format(file), file.stem().string(), replicate, sample)) {
+            const auto path = file.parent_path() / f.name;
+            std::ofstream os(path, std::ios::binary);
+            os.write(f.bytes.data(), static_cast<std::streamsize>(f.bytes.size()));
+            if (!os.flush()) throw std::runtime_error("Cannot write " + path.string());
         }
-        if (!ok) throw std::runtime_error("Cannot write " + file.string());
     }
-    static void check_genotype_file(const std::filesystem::path& file) {
-        const auto type = file.extension();
-        if (type != ".vcf" && type != ".ms" && type != ".ped" && type != ".geno" && type != ".trees")
+    static std::string genotype_format(const std::filesystem::path& file) {
+        static const std::map<std::string, std::string> formats = {
+            {".vcf", "vcf"}, {".ms", "ms"}, {".ped", "plink"}, {".geno", "eigenstrat"}, {".trees", "trees"}};
+        const auto it = formats.find(file.extension().string());
+        if (it == formats.end())
             throw std::invalid_argument("The name of a genotype file must end in .vcf, .ms, .ped, .geno or .trees");
+        return it->second;
+    }
+
+    /// Does it record the genealogy, for the format "trees"?
+    [[nodiscard]] bool records_trees() const { return record_trees_; }
+
+    /// The same run up to now, but with the genealogy recorded.  This takes as
+    /// long as the run itself.
+    [[nodiscard]] std::unique_ptr<Engine> replay_with_trees() const {
+        Json::Array events = log_;
+        for (const auto& [gen, e] : pending_) events.push_back(e);
+        auto copy = std::make_unique<Engine>(
+            Json(Json::Object{{"settings", initial_}, {"events", std::move(events)}}), true);
+        (void)copy->advance(std::size_t(gen_), 0);
+        return copy;
     }
 
     /// Carry out an event now, before the next generation.  Types:
@@ -1007,7 +1052,22 @@ private:
         }
     }
 
+    /// Random individuals in order, in equal numbers from every deme.
+    [[nodiscard]] std::vector<std::size_t> draw_sample(std::size_t replicate, std::size_t n) const {
+        const std::size_t N = genotypes(replicate).num_individuals(), D = std::size_t(settings_.demes);
+        std::vector<std::size_t> all(N), out;
+        std::iota(all.begin(), all.end(), std::size_t{0});
+        if (n == 0 || n >= N) return all;
+        std::mt19937_64 rng(std::uint64_t(settings_.seed) * 1000 + replicate + (std::uint64_t{1} << 41));
+        for (std::size_t d = 0; d < D; ++d)
+            std::sample(all.begin() + std::ptrdiff_t(deme_begin(d, N, D)), all.begin() + std::ptrdiff_t(deme_begin(d + 1, N, D)),
+                        std::back_inserter(out), (d + 1) * n / D - d * n / D, rng);
+        return out;
+    }
+
     Settings settings_;
+    Json initial_;                         // settings at the start
+    bool record_trees_ = false;
     std::vector<std::unique_ptr<Replicate>> reps_;
     std::vector<std::pair<Generation, Json>> pending_;
     Json::Array log_;

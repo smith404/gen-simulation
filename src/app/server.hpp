@@ -139,6 +139,7 @@ private:
         return "HTTP/1.1 " + std::to_string(r.status) + " " + text +
                "\r\nContent-Type: " + r.type +
                "\r\nContent-Length: " + std::to_string(r.body.size()) +
+               (r.filename.empty() ? "" : "\r\nContent-Disposition: attachment; filename=\"" + r.filename + "\"") +
                "\r\nCache-Control: no-store"
                "\r\nX-Content-Type-Options: nosniff"
                "\r\nX-Frame-Options: DENY"

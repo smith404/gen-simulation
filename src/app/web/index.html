@@ -82,6 +82,16 @@ th { position: sticky; top: 0; background: var(--surface); color: var(--ink-2); 
        border-radius: 8px; padding: 6px 10px; font-size: 12px; box-shadow: 0 2px 10px rgba(0,0,0,.15); max-width: 260px; }
 #tip .head { color: var(--ink-2); }
 #tip b { margin-right: 6px; }
+dialog { width: min(560px, calc(100vw - 24px)); padding: 20px; background: var(--surface); color: var(--ink); border: 1px solid var(--axis); border-radius: 10px; }
+dialog::backdrop { background: rgba(0,0,0,.35); }
+dialog h2 { margin: 0 0 12px; font-size: 18px; }
+.choices { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-bottom: 12px; }
+.choices label { display: inline-flex; gap: 6px; align-items: center; }
+#x-note { margin: 14px 0 6px; }
+#x-code { margin: 0; padding: 10px 12px; overflow-x: auto; background: var(--plane); border: 1px solid var(--grid); border-radius: 6px; font-size: 12.5px; }
+#x-error { color: var(--critical); margin: 10px 0 0; }
+#x-error:empty, #x-code:empty { display: none; }
+.actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 </style>
 </head>
 <body>
@@ -100,8 +110,7 @@ th { position: sticky; top: 0; background: var(--surface); color: var(--ink-2); 
   <label>Stop at <input type="number" id="stop" min="1" max="1000000" value="2000"></label>
   <span class="spacer"></span>
   <label>Example <select id="preset"></select></label>
-  <button id="save-csv">Save results</button>
-  <button id="save-vcf" title="All individuals of the first replicate, as a VCF file">Save genotypes</button>
+  <button id="export">Export</button>
   <button id="save-settings">Save settings</button>
   <button id="load-settings">Load settings</button>
   <input type="file" id="file" accept=".json,application/json" hidden>
@@ -171,6 +180,33 @@ th { position: sticky; top: 0; background: var(--surface); color: var(--ink-2); 
 </div>
 <div id="tip" hidden></div>
 
+<dialog id="export-panel" aria-labelledby="export-title">
+  <form method="dialog">
+    <h2 id="export-title">Export</h2>
+    <div class="choices" role="radiogroup" aria-labelledby="export-title">
+      <label><input type="radio" name="what" value="results" checked> Results over time</label>
+      <label><input type="radio" name="what" value="genotypes"> Genotypes</label>
+      <label><input type="radio" name="what" value="charts"> Charts</label>
+    </div>
+    <div data-what="genotypes">
+      <div class="field wide"><label for="x-format">Format</label><select id="x-format">
+        <option value="vcf">VCF</option><option value="plink">PLINK</option><option value="eigenstrat">EIGENSTRAT</option>
+        <option value="ms">ms</option><option value="trees">tskit, with family trees</option></select></div>
+      <div class="field wide"><label for="x-replicates">Replicates</label><select id="x-replicates"></select></div>
+      <div class="field wide"><label for="x-sample">Individuals per replicate</label><input type="number" id="x-sample" min="1" step="1" placeholder="All"></div>
+    </div>
+    <div data-what="charts">
+      <div class="field wide"><label for="x-chart">Chart</label><select id="x-chart"></select></div>
+      <div class="field wide"><label for="x-image">Image</label><select id="x-image">
+        <option value="svg">SVG, for papers</option><option value="png">PNG, for slides</option></select></div>
+    </div>
+    <p id="x-note"></p>
+    <pre id="x-code" tabindex="0"></pre>
+    <p id="x-error" role="alert"></p>
+    <div class="actions"><button value="close">Close</button><button type="button" class="primary" id="x-save">Export</button></div>
+  </form>
+</dialog>
+
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
@@ -208,7 +244,7 @@ let runs = 0;
 
 // ── Server ──────────────────────────────────────────────────────────────────
 let queue = Promise.resolve();
-function call(path, body) {                        // one request at a time
+function call(path, body, file) {                  // one request at a time; file: expect one to save
   const result = queue.then(async () => {
     let reply;
     try {
@@ -216,6 +252,7 @@ function call(path, body) {                        // one request at a time
     } catch (e) {
       throw new Error('Cannot reach gensim. Is it still running in the terminal?');
     }
+    if (file && reply.ok) return { blob: await reply.blob(), name: reply.headers.get('Content-Disposition').match(/"(.*)"/)[1] };
     const json = await reply.json().catch(() => ({ error: 'Unexpected reply from gensim' }));
     if (!reply.ok) throw new Error(json.error);
     return json;
@@ -734,9 +771,9 @@ function load(settings, events, stop) {
   if (stop) $('stop').value = stop;
   return create();
 }
-function save(name, type, text) {
+function save(name, type, ...data) {
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.href = URL.createObjectURL(new Blob(data, { type }));
   a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
@@ -776,19 +813,105 @@ $('save-settings').onclick = () => {
   const events = [...sim.state.log, ...sim.state.pending];
   save('gensim-settings.json', 'application/json', JSON.stringify({ settings: sim.initial, events, generations: sim.gen || stopAt(), every: sim.every }, null, 2) + '\n');
 };
-$('save-csv').onclick = () => {
-  if (!sim) return;
+// ── Export ──────────────────────────────────────────────────────────────────
+function resultsTable() {
   const rows = ['generation,replicate,individuals,pi,segregating_sites,mean_fitness,fis,fst,tracked_frequency,trait_mean,trait_variance'];
   for (const s of sim.samples) s.pi.forEach((_, r) => rows.push([s.g, r + 1, s.n, ...['pi', 'seg', 'w', 'fis', 'fst', 'track', 'trait_mean', 'trait_var'].map(f => s[f]?.[r] ?? '')].join(',')));
-  save('gensim-results.csv', 'text/csv', rows.join('\n') + '\n');
+  return rows.join('\n') + '\n';
+}
+/// A chart as an SVG file: title and legend included, always in light colours.
+function chartImage(card) {
+  const light = [...document.styleSheets[0].cssRules].find(r => r.selectorText === ':root').style;
+  const top = 46, width = card.width, svg = document.createElementNS(SVG, 'svg');
+  const set = (e, attrs) => { for (const k in attrs) e.setAttribute(k, attrs[k]); return e; };
+  set(svg, { xmlns: SVG, width, height: H + top, viewBox: `0 0 ${width} ${H + top}`, 'font-family': 'sans-serif', 'font-size': 11 });
+  add(svg, 'rect', { width, height: H + top, fill: 'var(--surface)' });
+  add(svg, 'text', { x: 12, y: 18, 'font-size': 14, 'font-weight': 600, fill: 'var(--ink)' }, card.title);
+  let x = 12;
+  for (const k of card.keys_.children) {
+    const mark = k.querySelector('svg').cloneNode(true);
+    svg.append(set(mark, { x, y: 27 }));
+    add(svg, 'text', { x: x + 24, y: 36 }, k.textContent);
+    x += 44 + 6.2 * k.textContent.length;
+  }
+  const plot = add(svg, 'g', { transform: `translate(0 ${top})` });
+  for (const e of card.svg.children) if (e !== card.overlay) plot.append(e.cloneNode(true));
+  for (const t of svg.querySelectorAll('text')) if (!t.hasAttribute('fill')) t.setAttribute('fill', 'var(--ink-2)');
+  return new XMLSerializer().serializeToString(svg).replace(/var\((--[\w-]+)\)/g, (_, name) => light.getPropertyValue(name).trim());
+}
+async function toPng(svg) {
+  const image = new Image();
+  image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+  await image.decode();
+  const canvas = document.createElement('canvas');
+  [canvas.width, canvas.height] = [image.width * 3, image.height * 3];
+  canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+  return new Promise(done => canvas.toBlob(done, 'image/png'));
+}
+
+const OPEN_WITH = {
+  results: ['One row per replicate and generation shown. Opens in any spreadsheet, R or Python.', () =>
+    'results <- read.csv("gensim-results.csv")                # R\nresults = pandas.read_csv("gensim-results.csv")          # Python'],
+  vcf: ['Read by bcftools, PLINK, scikit-allel and most other genetics programs.', n =>
+    `bcftools stats ${n}.vcf                                  # Shell\ncalls = allel.read_vcf("${n}.vcf")                       # Python, scikit-allel`],
+  plink: ['A .ped and a .map file for each replicate.', n => `plink --file ${n} --pca --out ${n}`],
+  eigenstrat: ['A .geno, .snp and .ind file for each replicate, for smartpca and ADMIXTOOLS.', n =>
+    `geno = numpy.genfromtxt("${n}.geno", delimiter=1)        # Python: sites × individuals, 9 is missing`],
+  ms: ['The format of Hudson’s ms, for programs that read its output.', n => `sample_stats < ${n}.ms`],
+  trees: ['Genotypes with the family tree at every site. Exporting takes longer: gensim repeats the run to record the trees.', n =>
+    `trees = tskit.load("${n}.trees")                         # Python\nprint(trees.diversity(), trees.first().draw_text())`],
 };
-$('save-vcf').onclick = async () => {
+const exporting = () => document.querySelector('input[name=what]:checked').value;
+function showExport() {
+  const what = exporting();
+  document.querySelectorAll('[data-what]').forEach(e => e.hidden = e.dataset.what !== what);
+  const replicate = $('x-replicates').value || '1';
+  const name = $('x-replicates').options.length > 1 ? 'gensim-' + replicate : 'gensim';
+  const [note, code] = what === 'charts' ? ['The image always has a white background, also when the page is dark.', () => '']
+    : OPEN_WITH[what === 'results' ? what : $('x-format').value];
+  $('x-note').textContent = note;
+  $('x-code').textContent = code(name).replace(/ {2,}#/g, '  #');
+  $('x-error').textContent = '';
+}
+$('export').onclick = async () => {
   await creating;
-  if (!sim) return;
+  if (!sim?.state) return;
+  const dead = sim.state.extinct, select = $('x-replicates'), chart = $('x-chart'), before = [select.value, chart.value];
+  select.replaceChildren(...dead.map((gone, r) => Object.assign(new Option(`Replicate ${r + 1}${gone ? ' (died out)' : ''}`, r + 1), { disabled: gone })));
+  if (dead.length > 1) select.add(new Option('All, as a zip file', ''));
+  chart.replaceChildren(...cards.filter(c => c.shown()).map(c => new Option(c.title)));
+  [select, chart].forEach((el, k) => {
+    const options = [...el.options].filter(o => !o.disabled);
+    el.value = (options.find(o => before[k] && o.value === before[k]) || options[0])?.value;
+  });
+  showExport();
+  $('export-panel').showModal();
+};
+$('export-panel').addEventListener('change', showExport);
+$('x-save').onclick = async () => {
+  const what = exporting(), button = $('x-save');
+  $('x-error').textContent = '';
+  button.disabled = true;
+  button.textContent = 'Exporting…';
   try {
-    const s = sim, r = await call('genotypes', () => ({ id: s.id, format: 'vcf' }));
-    save('gensim-genotypes.vcf', 'text/plain', r.text);
-  } catch (e) { fail(e); }
+    if (what === 'results') {
+      save('gensim-results.csv', 'text/csv', resultsTable());
+    } else if (what === 'charts') {
+      const card = cards.find(c => c.title === $('x-chart').value), table = card.tabular;
+      if (table) card.button.click();
+      const svg = chartImage(card), name = 'gensim-' + card.title.toLowerCase().replace(/[^a-z]+/g, '-').replace(/-$/, '');
+      if (table) card.button.click();
+      if ($('x-image').value === 'svg') save(name + '.svg', 'image/svg+xml', svg);
+      else save(name + '.png', 'image/png', await toPng(svg));
+    } else {
+      const s = sim, one = $('x-replicates').value, sample = $('x-sample').value;
+      const file = await call('export', () => ({ id: s.id, format: $('x-format').value,
+        replicates: one ? [Number(one)] : null, sample: sample === '' ? null : Number(sample) }), true);
+      save(file.name, file.blob.type, file.blob);
+    }
+  } catch (e) { $('x-error').textContent = e.message; }
+  button.disabled = false;
+  button.textContent = 'Export';
 };
 $('load-settings').onclick = () => $('file').click();
 $('file').onchange = async () => {

@@ -6,6 +6,9 @@
 //   /api/advance  {id, generations, every, budget_ms}    → {samples, state}
 //   /api/event    {id, event}                            → {state}
 //   /api/ld       {id}                                   → {ld}
+//   /api/export   {id, format, replicates, sample}       → a file, or several as .zip
+//       format: see Engine::export_genotypes(); replicates: [1, 2, …] or null for
+//       all that have not died out; sample: number of individuals, or null for all
 //
 // The page drives the simulation: nothing runs between its requests.
 // =============================================================================
@@ -14,11 +17,12 @@
 #include "engine.hpp"
 #include "json.hpp"
 
+#include <cmath>
 #include <cstdint>
 #include <list>
 #include <memory>
 #include <random>
-#include <sstream>
+#include <set>
 #include <string>
 #include <utility>
 
@@ -28,6 +32,7 @@ struct Response {
     int         status = 200;
     std::string type   = "application/json";
     std::string body;
+    std::string filename = {};       // if it should be saved as a file
 };
 
 class Api {
@@ -39,7 +44,7 @@ public:
             const Json request = Json::parse(body);
             if (path == "/api/create") return ok(create(request));
             if (path != "/api/advance" && path != "/api/event" && path != "/api/ld" &&
-                path != "/api/genotypes")
+                path != "/api/export")
                 return error(404, "No such address");
 
             Engine* engine = find(request["id"].string("id"));
@@ -49,12 +54,7 @@ public:
                 reply["ld"] = engine->ld_decay();
                 return ok(std::move(reply));
             }
-            if (path == "/api/genotypes") {        // of the first replicate
-                std::ostringstream text;
-                engine->write_genotypes(text, request["format"].string("format"), 0);
-                reply["text"] = text.str();
-                return ok(std::move(reply));
-            }
+            if (path == "/api/export") return export_files(*engine, request);
             if (path == "/api/event") {
                 engine->apply(request["event"]);
             } else {
@@ -77,6 +77,34 @@ public:
 
 private:
     struct Session { std::string id; std::unique_ptr<Engine> engine; };
+
+    static Response export_files(Engine& engine, const Json& request) {
+        const std::string& format = request["format"].string("format");
+        const auto R = std::size_t(engine.settings().replicates);
+        auto whole = [](const Json& x, const char* what, double max) {
+            const double v = x.number(what);
+            if (!(v >= 1 && v <= max && v == std::floor(v))) throw std::invalid_argument(std::string("Invalid ") + what);
+            return std::size_t(v);
+        };
+        std::set<std::size_t> replicates;
+        if (request["replicates"].is_null()) {
+            for (std::size_t r = 0; r < R; ++r) if (!engine.extinct(r)) replicates.insert(r);
+        } else {
+            for (const Json& r : request["replicates"].array("replicates")) replicates.insert(whole(r, "replicate", double(R)) - 1);
+        }
+        if (replicates.empty()) throw std::invalid_argument("There is no replicate to export");
+        const std::size_t sample = request["sample"].is_null() ? 0 : whole(request["sample"], "number of individuals", 1e9);
+
+        std::unique_ptr<Engine> recorded;
+        if (format == "trees" && !engine.records_trees()) recorded = engine.replay_with_trees();
+        std::vector<File> files;
+        for (const std::size_t r : replicates) {
+            const std::string name = R > 1 ? "gensim-" + std::to_string(r + 1) : "gensim";
+            for (File& f : (recorded ? *recorded : engine).export_genotypes(format, name, r, sample)) files.push_back(std::move(f));
+        }
+        if (files.size() == 1) return {200, "application/octet-stream", std::move(files[0].bytes), files[0].name};
+        return {200, "application/zip", zip(files), "gensim-" + format + ".zip"};
+    }
 
     Json create(const Json& request) {
         auto engine = std::make_unique<Engine>(request);     // throws if invalid
