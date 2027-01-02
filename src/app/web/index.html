@@ -11,13 +11,15 @@
   color-scheme: light dark;
   --surface: #ffffff; --plane: #f9f9f9; --ink: #191919; --ink-2: #666666;
   --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,.10); --hover: rgba(11,11,11,.05);
-  --s1: #257de0; --s2: #f47230; --s3: #00b894; --button: #2370cd; --critical: #dc3c3d;
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2; --s8: #ec4647;
+  --button: #2370cd; --critical: #dc3c3d;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --surface: #191919; --plane: #0b0b0b; --ink: #efefef; --ink-2: #9c9c9c;
     --grid: #303030; --axis: #474747; --border: rgba(255,255,255,.10); --hover: rgba(255,255,255,.07);
-    --s1: #338ced; --s2: #e76624; --s3: #00a888; --button: #2370cd;
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #eb6263;
+    --button: #2370cd;
   }
 }
 * { box-sizing: border-box; }
@@ -82,6 +84,13 @@ fieldset > button, .group > button { margin-top: 10px; width: 100%; }
 .controls { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin: 4px 0 6px; font-size: 12px; color: var(--ink-2); }
 .controls input { width: 84px; padding: 3px 6px; }
 .controls button { padding: 3px 10px; }
+.controls .break { flex-basis: 100%; height: 0; }
+.controls select { padding: 3px 6px; max-width: 220px; }
+#cmp-values { width: 160px; }
+#cmp-list { flex-basis: 100%; list-style: none; margin: 2px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 18px; color: var(--ink); }
+#cmp-list:empty { display: none; }
+#cmp-list li { display: inline-flex; align-items: center; gap: 6px; }
+#cmp-list i { width: 14px; height: 3px; border-radius: 2px; }
 .card.stale .plot { opacity: .5; }
 .card header { all: unset; display: flex; align-items: baseline; gap: 8px; }
 .card h2 { font-size: 14px; margin: 0; flex: 1; }
@@ -250,7 +259,7 @@ dialog h2 { margin: 0 0 12px; font-size: 18px; }
 <dialog id="runs-panel" aria-labelledby="runs-title">
   <form method="dialog">
     <h2 id="runs-title">Runs</h2>
-    <p>A simulation goes on when this page is closed, up to the generation under “Stop at”. Open one to see how far it is, or to continue it.</p>
+    <p>A simulation goes on when this page is closed, up to the generation under “Stop at”. Open one to see how far it is or to continue it, or compare it with the one shown.</p>
     <ul id="runs-list"></ul>
     <p id="runs-none" hidden>There is none yet. A run is kept from its first generation on.</p>
     <div class="actions"><button value="close">Close</button></div>
@@ -580,9 +589,11 @@ async function listRuns() {
       (r.running ? `running: generation ${r.generation.toLocaleString('en')} of ${r.target.toLocaleString('en')}` : `generation ${r.generation.toLocaleString('en')}`);
     text.append(title, about);
     li.toggleAttribute('aria-current', r.id === sim?.id);
-    li.append(text, button('Open', () => { $('runs-panel').close(); openRun(r.id); }),
+    li.append(text, button(compared.some(c => c.id === r.id) ? 'Stop comparing' : 'Compare', async () => { await compareKept(r); $('runs-panel').close(); }),
+      button('Open', () => { $('runs-panel').close(); openRun(r.id); }),
       button('Delete', async () => {
         if (r.id === sim?.id) return message('This run is shown. Restart or open another one first.', true), $('runs-panel').close();
+        compared = compared.filter(c => c.id !== r.id);
         try { await call('delete', () => ({ id: r.id })); } catch (e) { /* gone already */ }
         listRuns();
       }));
@@ -951,6 +962,13 @@ const onTrait = () => sim.state.settings.fitness.startsWith('trait');
 const kindName = k => onTrait() ? ['No effect', 'Lowers the trait', 'Raises the trait'][k] : KINDS[k][0];
 const kindOf = s => s < 0 ? 1 : s > 0 ? 2 : 0;
 
+// For the comparison: see “Comparison” below.
+const COMPARABLE = [['pi', 'Genetic diversity (π)'], ['seg', 'Variable sites'], ['tajd', 'Tajima’s D'], ['w', 'Mean fitness'], ['track', 'Introduced mutation'],
+  ['trait_mean', 'Trait mean'], ['trait_var', 'Genetic variance of the trait'], ['h2', 'Heritability'], ['fst', 'Differentiation (Fst)'], ['fis', 'Inbreeding (Fis)'], ['n', 'Individuals']];
+const MAX_COMPARED = 7;      // with this run: as many as there are colours
+let compared = [];           // {id, label, slot, samples, last, running, generation, target}
+let waiting = [];            // {settings, events, label, until}: to start when gensim has room
+let comparing = false;
 const cards = [
   new Card({
     title: 'Population history', text: 'Individuals and subpopulations over the whole run, with the events that are planned. Click a generation to plan an event for it.', shown: () => true,
@@ -1251,7 +1269,139 @@ const cards = [
     table: () => ({ head: ['Node', 'Parent', 'Generations ago', 'Individual', 'Subpopulation', 'Mutation at the site'],
       rows: (sim.tree?.nodes || []).map((n, k) => [String(k), n[0] === null ? '' : String(n[0]), n[1], n.length === 5 ? String(Math.floor(n[2] / 2)) : '', n[3] ? String(n[3]) : '', n.length === 5 ? (n[4] ? 'yes' : 'no') : '']) }),
   }),
+  new Card({
+    title: 'Compare runs', text: 'The mean of the replicates of each run, over time.', shown: () => true,
+    controls(box) {
+      box.innerHTML = '<label>Show <select id="cmp-stat"></select></label><span class="break"></span>' +
+        '<label>Vary <select id="cmp-key"></select></label><label>Values <input type="text" id="cmp-values" placeholder="100, 200, 500"></label>' +
+        '<button id="cmp-run">Run them</button><span id="cmp-note"></span><ul id="cmp-list"></ul>';
+      box.querySelector('#cmp-stat').append(...COMPARABLE.map(([field, label]) => new Option(label, field)));
+      box.querySelector('#cmp-key').append(...Object.keys(DEFAULTS).filter(k => k !== 'seed').map(k => new Option(LABELS[k], k)));
+      box.querySelector('#cmp-key').value = 'N';
+      box.querySelector('#cmp-stat').onchange = render;
+      box.querySelector('#cmp-run').onclick = vary;
+    },
+    runs() {                                           // this one first, then those it is compared with
+      const field = $('cmp-stat').value, value = s => Array.isArray(s[field]) ? stats(s[field])?.mean : s[field];
+      return [{ label: 'This run', slot: 1, samples: sim.samples }, ...compared.filter(c => c.id !== sim.id)]
+        .map(r => ({ ...r, color: `var(--s${r.slot})`, points: r.samples.map(s => [s.g, value(s)]).filter(p => p[1] !== null && p[1] !== undefined) }));
+    },
+    draw(c) {
+      showCompared();
+      const runs = this.runs(), all = runs.flatMap(r => r.points), name = $('cmp-stat').selectedOptions[0].text;
+      if (!all.length) { add(c.svg, 'text', { x: c.width / 2, y: H / 2, 'text-anchor': 'middle' }, `No run has “${name}”`); return {}; }
+      let lo = Math.min(...all.map(p => p[1])), hi = Math.max(...all.map(p => p[1]));
+      if (!(hi > lo)) hi = lo + 1e-3;
+      const pad = (hi - lo) * 0.06;
+      const { x, y } = c.axes(0, Math.max(10, ...all.map(p => p[0])), lo >= 0 && lo - pad < 0 ? 0 : lo - pad, hi + pad, 'Generation');
+      for (const r of runs) c.path(r.points.map(p => [x(p[0]), y(p[1])]), { stroke: r.color });
+      const gens = [...new Set(all.map(p => p[0]))].sort((a, b) => a - b), stops = gens.map(x);
+      const at = (r, g) => r.points.length && r.points[r.points.length - 1][0] >= g ? r.points[nearest(r.points.map(p => p[0]), g)] : null;
+      return {
+        keys: runs.map(r => [r.label, 'mean', r.color]), stops,
+        summary: `${name}: ` + runs.filter(r => r.points.length).map(r => `${r.label} ${fmt(r.points[r.points.length - 1][1])} at generation ${r.points[r.points.length - 1][0]}`).join(', ') + '.',
+        hover(p, layer) {
+          const i = nearest(stops, p.x), rows = ['Generation ' + gens[i].toLocaleString('en')];
+          add(layer, 'line', { x1: stops[i], x2: stops[i], y1: M.t, y2: H - M.b, stroke: 'var(--ink-2)' });
+          for (const r of runs) {
+            const point = at(r, gens[i]);
+            if (!point) continue;
+            add(layer, 'circle', { cx: x(point[0]), cy: y(point[1]), r: 4, fill: r.color, stroke: 'var(--surface)', 'stroke-width': 2 });
+            rows.push([fmt(point[1]), r.label]);
+          }
+          rows.x = stops[i];
+          return rows;
+        },
+      };
+    },
+    table() {
+      const runs = this.runs(), gens = [...new Set(runs.flatMap(r => r.points.map(p => p[0])))].sort((a, b) => b - a);
+      const values = runs.map(r => new Map(r.points));
+      return { head: ['Generation', ...runs.map(r => r.label)], rows: gens.map(g => [g, ...values.map(v => v.get(g) ?? '')]) };
+    },
+  }),
 ];
+
+// ── Comparison ──────────────────────────────────────────────────────────────
+// Other runs shown next to this one.  They advance in gensim like any run; the
+// page asks for their samples.
+function compare(id, label, first) {
+  const slot = [2, 3, 4, 5, 6, 7, 8].find(k => !compared.some(c => c.slot === k));
+  const c = { id, label, slot, samples: [], last: -1, running: true, generation: 0, target: 0 };
+  compared.push(c);
+  if (first) takeOver(c, first);
+  followCompared();
+  return c;
+}
+function takeOver(c, r) {
+  for (const s of r.samples || []) if (s.g > c.last) { delete s.alleles; c.samples.push(s); c.last = s.g; }
+  if (c.samples.length > 1200) c.samples = c.samples.filter((s, i, a) => i % 2 === 0 || i === a.length - 1);
+  Object.assign(c, { running: r.running, generation: r.generation, target: r.target, error: r.error });
+}
+/// Start the waiting runs, two at a time, and fetch what is new of those that advance.
+async function followCompared() {
+  if (comparing) return;
+  comparing = true;
+  try {
+    while (waiting.length || compared.some(c => c.running)) {
+      while (waiting.length && compared.filter(c => c.running).length < 2) {
+        const w = waiting.shift();
+        try {
+          const made = await call('create', () => ({ settings: w.settings, events: w.events, title: w.label, until: w.until }));
+          const c = compare(made.id, w.label, { samples: [made.sample], running: true, generation: 0, target: w.until });
+          takeOver(c, await call('run', () => ({ id: made.id, until: w.until, speed: 0, release: true })));
+        } catch (e) { waiting = []; fail(e); }
+      }
+      for (const c of compared.filter(c => c.running)) {
+        try { takeOver(c, await call('poll', () => ({ id: c.id, after: c.last, analysis: -1 }))); }
+        catch (e) { c.running = false; c.error = e.message; }
+      }
+      render();
+      await new Promise(done => setTimeout(done, 300));
+    }
+  } finally { comparing = false; }
+  render();
+}
+function showCompared() {
+  const busy = waiting.length + compared.filter(c => c.running).length;
+  $('cmp-note').textContent = busy ? `${busy} still to finish` : compared.length ? '' : 'Runs with other values of one setting, otherwise like this one. Or add kept runs under “Runs”.';
+  $('cmp-list').replaceChildren(...compared.map(c => {
+    const li = document.createElement('li'), mark = document.createElement('i'), remove = document.createElement('button');
+    mark.style.background = `var(--s${c.slot})`;
+    remove.className = 'plain';
+    remove.textContent = 'Remove';
+    remove.setAttribute('aria-label', `Remove ${c.label} from the comparison`);
+    remove.onclick = () => { compared = compared.filter(x => x !== c); render(); };
+    li.append(mark, c.label + (c.id === sim.id ? ' (this run)' : c.error ? `: ${c.error}` : c.running ? `: generation ${c.generation.toLocaleString('en')} of ${c.target.toLocaleString('en')}` : ''), remove);
+    return li;
+  }));
+}
+/// Runs like this one but for one setting, which takes each of the values given.
+async function vary() {
+  clearErrors();
+  await creating;
+  if (!sim) return;
+  const key = $('cmp-key').value, text = $('cmp-values').value.split(/[\s,;]+/).filter(v => v !== '');
+  const select = $(key).tagName === 'SELECT', options = select ? [...$(key).options] : [];
+  const values = text.map(v => select ? (options.find(o => o.value === v || o.text.toLowerCase() === v.toLowerCase())?.value ?? null) : Number(v));
+  if (!values.length) return message(select ? `Give the values for “${LABELS[key]}”, separated by commas: ${options.map(o => o.value).join(', ')}.` : `Give the values for “${LABELS[key]}”, separated by commas.`, true);
+  if (values.some(v => v === null || Number.isNaN(v))) return message(select ? `“${LABELS[key]}” can be: ${options.map(o => o.value).join(', ')}.` : 'The values must be numbers, separated by commas.', true);
+  if (values.length + compared.length + waiting.length > MAX_COMPARED) return message(`Not more than ${MAX_COMPARED} runs can be compared with this one. Remove some first.`, true);
+  // As “Save settings”: the settings at the start and all events, so that only the one setting differs.
+  const events = [...sim.state.log, ...sim.state.pending], until = Math.max(stopAt(), sim.gen);
+  for (const v of values) {
+    const label = `${LABELS[key]} = ${select ? options.find(o => o.value === v).text : fmt(v)}`;
+    if (![...compared, ...waiting].some(c => c.label === label)) waiting.push({ settings: { ...sim.initial, [key]: v }, events, until, label });
+  }
+  followCompared();
+  render();
+}
+async function compareKept(r) {
+  if (compared.some(c => c.id === r.id)) { compared = compared.filter(c => c.id !== r.id); return render(); }
+  if (compared.length + waiting.length >= MAX_COMPARED) return message(`Not more than ${MAX_COMPARED} runs can be compared with this one. Remove some first.`, true);
+  try { compare(r.id, `${r.title || 'Run'}, ${when(r.created)}`, await call('open', () => ({ id: r.id }))); showTab('Compare'); } catch (e) { fail(e); }
+  render();
+}
 
 // ── Tabs ────────────────────────────────────────────────────────────────────
 // Charts by what they are about.  A tab is there while one of its charts has
@@ -1263,6 +1413,7 @@ const TABS = [
   ['Structure', ['Differentiation (Fst)', 'Fst between pairs', 'Principal components']],
   ['Linkage', ['Linkage disequilibrium', 'Linkage along the genome']],
   ['Family tree', ['Family tree']],
+  ['Compare', ['Compare runs']],
 ];
 let tab = TABS[0][0], wanted = tab;      // the one shown, and the one asked for: it may not be there yet
 for (const [name, titles] of TABS) {
@@ -1363,6 +1514,7 @@ function ask(q, keep) {                             // keep: the simulation show
   for (const b of $('themes').querySelectorAll('button')) b.toggleAttribute('aria-current', b.textContent === q?.q);
   if (!keep) wanted = q?.tab || TABS[0][0];
   if (!q) return;
+  if (q.keys[0] !== 'seed') $('cmp-key').value = q.keys[0];
   $('q-title').textContent = q.q;
   $('q-watch').textContent = q.watch;
   for (const key of q.keys) {
