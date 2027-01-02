@@ -29,7 +29,8 @@ inline constexpr const char* kUsage =
     "             [--set NAME=VALUE,VALUE,...]...\n"
     "      Run settings saved from the web page and print the results as CSV.\n"
     "      --genotypes saves the final genotypes.  The format follows from the\n"
-    "      name: .vcf, .ms, .ped (PLINK) or .geno (EIGENSTRAT).  With several\n"
+    "      name: .vcf, .ms, .ped (PLINK), .geno (EIGENSTRAT) or .trees (tskit,\n"
+    "      with the genealogy and all mutations).  With several\n"
     "      replicates there is a file for each: out.vcf becomes out-1.vcf, ...\n"
     "      --set changes a setting, such as N, mu or mating.  With several values\n"
     "      every one is run; with several --set, every combination.  The values\n"
@@ -143,7 +144,7 @@ inline int run_settings(const std::string& file, double generations, double ever
         const Case& c = cases[k];
         if (cases.size() > 1) std::cerr << "[" << k + 1 << "/" << cases.size() << "] " << c.name << "\n";
         try {
-            last = std::make_unique<Engine>(c.setup);
+            last = std::make_unique<Engine>(c.setup, genotypes.extension() == ".trees");
             write_csv(std::cout, last->sample(), c.prefix);
             while (last->generation() < G && !last->extinct())
                 for (const Json& s : last->advance(std::min<std::size_t>(K, G - last->generation()), K))
@@ -152,7 +153,7 @@ inline int run_settings(const std::string& file, double generations, double ever
         if (last->extinct())
             std::cerr << "All replicates were extinct by generation " << last->generation() << "\n";
     }
-    const Engine& engine = *last;
+    Engine& engine = *last;
     if (!genotypes.empty()) {
         const auto R = std::size_t(engine.settings().replicates);
         for (std::size_t r = 0; r < R; ++r) {

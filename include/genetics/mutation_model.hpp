@@ -61,8 +61,9 @@ struct BernoulliInfiniteAlleles {
         std::uniform_int_distribution<std::size_t> site_dist(0, L - 1);
 
         for (std::size_t h = 0; h < H; ++h) {
-            AlleleID* row = storage.offspring_hap_ptr(h);
             std::size_t n_mut = pois(rng);
+            if (n_mut == 0) continue;
+            AlleleID* row = storage.offspring_hap_ptr(h);
 
             for (std::size_t m = 0; m < n_mut; ++m) {
                 std::size_t site = site_dist(rng);
@@ -121,8 +122,9 @@ struct BernoulliFiniteAlleles {
         std::uniform_int_distribution<AlleleID> allele_dist(0, K - 1);
 
         for (std::size_t h = 0; h < H; ++h) {
-            AlleleID* row = storage.offspring_hap_ptr(h);
             std::size_t n_mut = pois(rng);
+            if (n_mut == 0) continue;
+            AlleleID* row = storage.offspring_hap_ptr(h);
             for (std::size_t m = 0; m < n_mut; ++m) {
                 std::size_t site = site_dist(rng);
                 AlleleID new_a = allele_dist(rng);
@@ -187,8 +189,9 @@ struct DFEMutation {
         DFEVariant local_dfe = dfe;
 
         for (std::size_t h = 0; h < H; ++h) {
-            AlleleID* row = storage.offspring_hap_ptr(h);
             std::size_t n_mut = pois(rng);
+            if (n_mut == 0) continue;
+            AlleleID* row = storage.offspring_hap_ptr(h);
 
             for (std::size_t m = 0; m < n_mut; ++m) {
                 std::size_t site = site_dist(rng);

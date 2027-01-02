@@ -1,6 +1,6 @@
 # Diploid Population Genetics Simulator
 
-A header-only C++20 library for forward-in-time, Wright–Fisher-style simulation of diploid populations with configurable storage backends, pluggable mutation/recombination/fitness/selection policies, demographic events, migration, ancestry tracking, and comprehensive population-genetics statistics. It comes with an interactive web page for running and exploring simulations.
+A header-only C++20 library for forward-in-time, Wright–Fisher-style simulation of diploid populations with configurable storage backends, pluggable mutation/recombination/fitness/selection policies, demographic events, migration, ancestry tracking, tree-sequence export for tskit, and comprehensive population-genetics statistics. It comes with an interactive web page for running and exploring simulations.
 
 ---
 
@@ -18,7 +18,7 @@ Then open <http://localhost:8080>. Everything runs on your own computer, and oth
 - **Select on a trait** that many mutations influence, and move its optimum to see the population adapt.
 - **Cause events**: introduce a mutation and follow its sweep, start a bottleneck, or let the population grow.
 - **Watch** allele frequencies, diversity, fitness, Fst, Fis, the frequency spectrum, linkage disequilibrium and population size, for up to 50 replicates, with theoretical expectations where they are known.
-- **Save the genotypes** as VCF for other programs. `./gensim run gensim-settings.json --genotypes out.vcf` also writes PLINK (`.ped`), EIGENSTRAT (`.geno`) and ms files.
+- **Save the genotypes** as VCF for other programs. `./gensim run gensim-settings.json --genotypes out.vcf` also writes PLINK (`.ped`), EIGENSTRAT (`.geno`), ms and tskit (`.trees`) files.
 - **Compare settings** in one go: `./gensim run gensim-settings.json --set N=100,200,500 --set mating=random,selfing > results.csv` runs every combination and adds the values as columns.
 - **Save the results** as CSV, or **save the settings** and repeat exactly the same run later, in the page or with `./gensim run gensim-settings.json > results.csv`.
 
@@ -56,6 +56,7 @@ include/genetics/
   demographics.hpp         Demographic events (bottleneck, growth, size changes)
   migration.hpp            Multiple demes with migration matrix
   ancestry.hpp             Pedigree / lineage tracking
+  tree_sequence.hpp        Genealogy of every site, as .trees files for tskit
   statistics.hpp           SFS, pi, theta_W, Tajima's D, heterozygosity
   ld.hpp                   Linkage disequilibrium (r², D, D', LD decay)
   fst.hpp                  Fst / population differentiation, inbreeding (Fis)
@@ -75,6 +76,8 @@ tests/
   test_traits.cpp          Tests for quantitative traits and heritability
   test_output.cpp          Tests for the export formats
   test_ancestry.cpp        Tests for the recorded pedigree
+  test_tree_sequence.cpp   Tests for recorded genealogies
+  check_trees.py           Checks .trees files with tskit and msprime
   test_migration.cpp       Tests for demes and migration
   test_core.cpp            Tests for monogamy, extinction, edge cases and checkpoints
   test_app.cpp             Tests for the web app and its simulation engine
@@ -202,7 +205,7 @@ flowchart TD
     pop["Population"]
     store["Storage<br>DenseHaplotypes, SparseVariants or your own"]
     table["AlleleTable<br>effect, dominance and origin of every allele"]
-    opts["Options of AdvancedSimulation<br>selection, mating system, demographic schedule,<br>demes and migration, hooks, ancestry, garbage collection"]
+    opts["Options of AdvancedSimulation<br>selection, mating system, demographic schedule,<br>demes and migration, hooks, pedigree and tree sequence,<br>garbage collection"]
     policies["Policies of the population<br>mutation, recombination, fitness"]
     analysis["Analysis and output<br>statistics, LD, Fst, traits, VCF, PLINK, checkpoints"]
 
@@ -354,6 +357,27 @@ AdvancedSimulation<Pop> sim(pop, 42);
 sim.set_trait_selection(AdditiveTraitModel{/*env_variance=*/0.5},
                         StabilizingTraitFitness{/*trait=*/0, /*optimum=*/5.0, /*Vs=*/10.0});
 ```
+
+### Tree sequences for tskit (`tree_sequence.hpp`)
+
+Record the complete genealogy of a run with all its mutations, and analyse it with [tskit](https://tskit.dev):
+
+```cpp
+sim.enable_tree_sequence();          // before running; does not change the results
+sim.run(10000);
+write_trees("out.trees", sim.tree_sequence());
+```
+
+```python
+import msprime, tskit
+ts = tskit.load("out.trees")
+print(ts.diversity(), ts.first().draw_text())
+
+# Add the ancestry before the start, if the run was too short for all lineages to meet
+ts = msprime.sim_ancestry(initial_state=ts, population_size=500, recombination_rate=1e-3, model="dtwf")
+```
+
+From the command line: `gensim run settings.json --genotypes out.trees`.
 
 ### Variable mutation rates (`mutation_rate_map.hpp`)
 

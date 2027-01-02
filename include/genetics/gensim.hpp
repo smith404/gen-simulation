@@ -61,6 +61,7 @@
 // ── Housekeeping ────────────────────────────────────────────────────────────
 #include "gc.hpp"
 #include "ancestry.hpp"
+#include "tree_sequence.hpp"
 #include "serialization.hpp"
 
 // ── Output formats ──────────────────────────────────────────────────────────

@@ -15,6 +15,7 @@
 //      - Selection on quantitative traits (see quantitative_trait.hpp)
 //      - Demes with migration (see migration.hpp)
 //      - Optional AncestryTracker (see ancestry.hpp)
+//      - Optional tree-sequence recording (see tree_sequence.hpp)
 //      - Periodic garbage collection
 //      - Early-stop predicates
 //
@@ -38,6 +39,7 @@
 #include "migration.hpp"
 #include "population.hpp"
 #include "selection.hpp"
+#include "tree_sequence.hpp"
 #include "types.hpp"
 
 #include <concepts>
@@ -48,6 +50,7 @@
 #include <optional>
 #include <random>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <string>
 #include <vector>
@@ -161,6 +164,7 @@ private:
 //   • Selection on traits, including moving optima and frequency dependence
 //   • Demes connected by a migration matrix, with any mating system
 //   • Optional AncestryTracker (pedigree recording)
+//   • Optional recording of the genealogy of every site, for tskit
 //   • Periodic GC for fixed/lost mutations
 //   • Cumulative fitness offset tracking from GC
 //
@@ -262,6 +266,18 @@ public:
         return *this;
     }
 
+    /// Record the genealogy of all sites and the mutations on it, from the next
+    /// generation on.  This does not change the results.  See tree_sequence().
+    /// `min_edges` is for TreeSequenceRecorder.
+    ///
+    /// The recombination policy must have breakpoints(), as the built-in ones
+    /// do; otherwise the next step throws std::logic_error.
+    AdvancedSimulation& enable_tree_sequence(bool flag = true, std::size_t min_edges = 100000) {
+        if (!flag) trees_.reset();
+        else if (!trees_) trees_.emplace(min_edges);
+        return *this;
+    }
+
     /// Set GC interval (0 = disabled).  GC runs after advance().
     AdvancedSimulation& set_gc_interval(Generation interval) {
         gc_interval_ = interval;
@@ -313,6 +329,7 @@ public:
         const auto& inds = pop_.individuals();
 
         if (tracker_) tracker_->begin_generation(g);
+        std::vector<InheritedSegment> segments;
 
         // Throws ExtinctionError if nobody can reproduce.
         // The mating system combines the selection policy with biological
@@ -325,6 +342,8 @@ public:
                 return draw(rng_);
             };
 
+        if (trees_) trees_->begin(pop_, g);
+
         for (std::size_t i = 0; i < N; ++i) {
             ParentPair pair = next_parents(i);
             std::size_t p0 = pair.parent0;
@@ -332,9 +351,15 @@ public:
 
             if (pair.clonal) {
                 pop_.clone(p0, i);
+                if (trees_)
+                    for (std::size_t k = 0; k < 2; ++k)
+                        trees_->add(pop_, 2 * i + k, {{0, pop_.storage().num_sites(), 2 * p0 + k}});
             } else {
-                pop_.recombine(p0, 2 * i, rng_);
-                pop_.recombine(p1, 2 * i + 1, rng_);
+                for (std::size_t k = 0; k < 2; ++k) {
+                    segments.clear();
+                    pop_.recombine(k ? p1 : p0, 2 * i + k, rng_, trees_ ? &segments : nullptr);
+                    if (trees_) trees_->add(pop_, 2 * i + k, segments);
+                }
             }
 
             // Record ancestry if tracking is enabled.
@@ -348,6 +373,7 @@ public:
 
         // ── 4. Mutation ─────────────────────────────────────────────────────
         pop_.mutate(g, rng_);
+        if (trees_) trees_->add_mutations(pop_);
 
         if (events_.on_post_mutation)
             events_.on_post_mutation(g, pop_);
@@ -363,6 +389,10 @@ public:
             total_substitutions_.insert(total_substitutions_.end(),
                 result.substitutions.begin(), result.substitutions.end());
         }
+
+        // After GC, which resets fixed neutral alleles to the reference: in the
+        // genealogy they remain mutations.
+        if (trees_) trees_->end(pop_);
 
         // ── Mutable post-advance hook ───────────────────────────────────────
         if (events_.on_post_advance_mut)
@@ -381,13 +411,14 @@ public:
     /// Population size before the first event of the demographic schedule.
     [[nodiscard]] std::size_t initial_size() const noexcept { return initial_N_; }
 
-    /// Continue from a saved point (see resume_checkpoint()).  Ancestry records
-    /// and GC totals start afresh.
+    /// Continue from a saved point (see resume_checkpoint()).  Ancestry records,
+    /// the tree sequence and GC totals start afresh.
     void restore(Generation gen, const std::mt19937_64& rng, std::size_t initial_N) {
         gen_       = gen;
         rng_       = rng;
         initial_N_ = initial_N;
         if (tracker_) tracker_->clear();
+        if (trees_) trees_->clear();
         fitness_offset_ = 0.0;
         total_lost_     = 0;
         total_substitutions_.clear();
@@ -417,6 +448,13 @@ public:
     }
     [[nodiscard]] const AncestryTracker* ancestry() const noexcept {
         return tracker_ ? &(*tracker_) : nullptr;
+    }
+
+    /// The genealogy of the individuals alive now, since enable_tree_sequence().
+    /// Valid until the next generation.  Write it with write_trees().
+    [[nodiscard]] const TreeSequence& tree_sequence() {
+        if (!trees_) throw std::logic_error("Call enable_tree_sequence() before running the simulation");
+        return trees_->tree_sequence(pop_, gen_);
     }
 
     [[nodiscard]] SimulationEvents<PopType>& events() noexcept { return events_; }
@@ -517,6 +555,8 @@ private:
     std::function<void(PopType&, Generation, std::mt19937_64&)> trait_selection_;
     std::optional<MigrationMatrix> migration_;
     std::optional<AncestryTracker> tracker_;
+    std::optional<TreeSequenceRecorder<std::remove_cvref_t<
+        decltype(std::declval<PopType&>().storage())>>> trees_;
     Generation                     gc_interval_ = 0;
     double                         fitness_offset_ = 0.0;
     std::size_t                    total_lost_ = 0;

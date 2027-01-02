@@ -48,5 +48,12 @@ jobs:
           done
           exit $failed
 
+      # Read the .trees files of gensim with tskit and msprime.
+      - name: Tree sequences
+        run: |
+          python3 -m venv build/venv
+          build/venv/bin/pip install -q tskit msprime
+          build/venv/bin/python tests/check_trees.py build/main
+
       - name: Demo
         run: ./build/main > /dev/null

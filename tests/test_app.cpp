@@ -183,6 +183,18 @@ static void test_chromosomes() {
     check(vcf.str().find("##contig=<ID=3,length=34>") != std::string::npos &&
           vcf.str().find("\n2\t1\t") != std::string::npos, "chromosomes in the VCF file");
     check(rejects(R"({"settings":{"sites":5,"chromosomes":6}})"), "more chromosomes than sites");
+
+    // Recording genealogies changes nothing; without it there are none to save.
+    const Json setup = Json::parse(R"({"settings":{"sites":100,"chromosomes":3,"demes":2,"mu":1e-3,"N":40,"replicates":2}})");
+    Engine plain(setup), recorded(setup, true);
+    check(Json(plain.advance(60, 20)).dump() == Json(recorded.advance(60, 20)).dump(), "recording changes nothing");
+    const auto file = std::filesystem::temp_directory_path() / "gensim_test_app.trees";
+    recorded.save_genotypes(file, 1);
+    check(std::filesystem::file_size(file) > 5000, "a .trees file");
+    std::filesystem::remove(file);
+    bool refused = false;
+    try { plain.save_genotypes(file, 1); } catch (const std::logic_error&) { refused = true; }
+    check(refused && !std::filesystem::exists(file), "no genealogy to save");
 }
 
 // ── Selection on a trait ────────────────────────────────────────────────────

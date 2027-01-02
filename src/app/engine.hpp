@@ -407,7 +407,8 @@ public:
     static constexpr std::size_t kSfsBins = 20;
 
     /// `setup`: {"settings": {...}, "events": [{"gen": 100, "type": ...}, ...]}
-    explicit Engine(const Json& setup) {
+    /// `record_trees`: needed to save .trees files.  Does not change the results.
+    explicit Engine(const Json& setup, bool record_trees = false) {
         if (!setup["settings"].is_null()) settings_.assign(setup["settings"], false);
         settings_.check();
         if (!setup["events"].is_null())
@@ -422,6 +423,8 @@ public:
 
         for (std::size_t r = 0; r < std::size_t(settings_.replicates); ++r)
             reps_.push_back(std::make_unique<Replicate>(*this, r));
+        if (record_trees)
+            for (auto& r : reps_) r->sim.enable_tree_sequence();
         double pi = 0;
         for (auto& r : reps_) pi += r->census(*this).pi;
         expected_pi_ = pi / double(reps_.size());
@@ -480,8 +483,9 @@ public:
     }
 
     /// Write genotypes to a file in the format of its extension: .vcf, .ms,
-    /// .ped (PLINK, with .map) or .geno (EIGENSTRAT, with .snp and .ind).
-    void save_genotypes(const std::filesystem::path& file, std::size_t replicate) const {
+    /// .ped (PLINK, with .map), .geno (EIGENSTRAT, with .snp and .ind) or .trees
+    /// (tskit, with the genealogy).
+    void save_genotypes(const std::filesystem::path& file, std::size_t replicate) {
         check_alive(replicate);
         const std::string type = file.extension().string();
         const std::string base = std::filesystem::path(file).replace_extension().string();
@@ -490,6 +494,11 @@ public:
             ok = write_plink(base, genotypes(replicate), individuals(replicate), genome());
         } else if (type == ".geno") {
             ok = write_eigenstrat(base, genotypes(replicate), individuals(replicate), genome());
+        } else if (type == ".trees") {
+            TreeSequence trees = reps_[replicate]->sim.tree_sequence();
+            trees.sexes.clear();
+            for (const auto& ind : individuals(replicate)) trees.sexes.push_back(ind.sex);
+            ok = write_trees(file.string(), trees);
         } else {
             check_genotype_file(file);
             std::ofstream os(file);
@@ -500,8 +509,8 @@ public:
     }
     static void check_genotype_file(const std::filesystem::path& file) {
         const auto type = file.extension();
-        if (type != ".vcf" && type != ".ms" && type != ".ped" && type != ".geno")
-            throw std::invalid_argument("The name of a genotype file must end in .vcf, .ms, .ped or .geno");
+        if (type != ".vcf" && type != ".ms" && type != ".ped" && type != ".geno" && type != ".trees")
+            throw std::invalid_argument("The name of a genotype file must end in .vcf, .ms, .ped, .geno or .trees");
     }
 
     /// Carry out an event now, before the next generation.  Types:
@@ -734,15 +743,15 @@ private:
             , event_rng(std::uint64_t(e.settings_.seed) * 1000 + index + (std::uint64_t{1} << 40))
         {
             configure(e.settings_);
+            label(e, pop.individuals());
             sim.set_gc_interval(20);
             SimulationEvents<Pop> hooks;
             hooks.on_pre_selection_mut = [this, &e](Generation g, Pop& p) {
                 const std::size_t next = e.size_at(g);
                 p.set_offspring_size(next, sim.rng());
                 sim.mating_system().offspring = next;
-                // Alternate the sexes, so that every deme has both.
-                for (std::size_t i = 0; i < p.size(); ++i)
-                    p.individuals()[i].sex = i % 2 ? Sex::Male : Sex::Female;
+                label(e, p.individuals());
+                label(e, p.offspring_individuals());
             };
             sim.set_events(std::move(hooks));
 
@@ -756,6 +765,15 @@ private:
                 if (e.settings_.on_trait() && e.settings_.effect_sd > 0)
                     effect = k % 2 ? -effect : k + 1 == K ? 0 : std::normal_distribution<double>(0, e.settings_.effect_sd)(event_rng);
                 put(table.new_allele({0, effect, 0.5, {}}), k * L / K, copies, 0, n);
+            }
+        }
+
+        /// Sexes alternate, so that every deme has both.
+        static void label(const Engine& e, std::vector<Individual>& inds) {
+            const std::size_t D = std::size_t(e.settings_.demes);
+            for (std::size_t i = 0; i < inds.size(); ++i) {
+                inds[i].sex = i % 2 ? Sex::Male : Sex::Female;
+                if (D > 1) inds[i].deme = static_cast<DemeID>(i * D / inds.size());
             }
         }
 

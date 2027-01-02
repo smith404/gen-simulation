@@ -53,7 +53,7 @@ flowchart TD
     pop["Population"]
     store["Storage<br>DenseHaplotypes, SparseVariants or your own"]
     table["AlleleTable<br>effect, dominance and origin of every allele"]
-    opts["Options of AdvancedSimulation<br>selection, mating system, demographic schedule,<br>demes and migration, hooks, ancestry, garbage collection"]
+    opts["Options of AdvancedSimulation<br>selection, mating system, demographic schedule,<br>demes and migration, hooks, pedigree and tree sequence,<br>garbage collection"]
     policies["Policies of the population<br>mutation, recombination, fitness"]
     analysis["Analysis and output<br>statistics, LD, Fst, traits, VCF, PLINK, checkpoints"]
 
@@ -85,7 +85,7 @@ Each layer uses only the ones above it, and headers within a layer may use each 
 | Genotype storage | `dense_haplotypes`, `sparse_variants` |
 | Models | `dfe`, `mutation_model`, `mutation_rate_map`, `recombination_model`, `fitness_model`, `selection`, `mating_system`, `quantitative_trait`, `chromosome` |
 | Population | `population` |
-| Simulation | `demographics`, `migration`, `ancestry`, `gc`, `events`, `simulation` |
+| Simulation | `demographics`, `migration`, `ancestry`, `tree_sequence`, `gc`, `events`, `simulation` |
 | Analysis and files | `statistics`, `ld`, `fst`, `output_formats`, `serialization` |
 
 All headers are included by **`gensim.hpp`** for single-include convenience.
@@ -126,6 +126,7 @@ done
 | `test_statistics` | Statistics against brute-force calculations and theory |
 | `test_traits` | Variance components and heritability against theory and simulated offspring; trait fitness |
 | `test_ancestry` | The recorded pedigree against the genotypes |
+| `test_tree_sequence` | Recorded genealogies and mutations reproduce the genotypes exactly; coalescence times |
 | `test_output` | The exact contents of every export format |
 | `test_core` | Monogamy, extinction, zero rates, mixture DFEs, checkpoints |
 | `test_app` | The web app (§33): statistics, theory, exact repetition of saved runs, HTTP server |
@@ -1079,6 +1080,7 @@ public:
     auto& set_migration(MigrationMatrix matrix);          // demes from Individual::deme
     auto& set_migration(const DemeAssignment& demes, MigrationMatrix matrix);
     auto& enable_ancestry(bool flag = true);
+    auto& enable_tree_sequence(bool flag = true, size_t min_edges = 100000);
     auto& set_gc_interval(Generation interval);
 
     void run(Generation num_generations);
@@ -1092,6 +1094,7 @@ public:
     size_t lost_count() const;       // lost alleles freed by GC
     const std::vector<Substitution>& substitutions() const;
     AncestryTracker* ancestry();
+    const TreeSequence& tree_sequence();
     SimulationEvents<PopType>& events();
 };
 ```
@@ -1487,6 +1490,52 @@ public:
 - `AdvancedSimulation` records the parents but not the breakpoints, so the breakpoint lists are empty unless you call `record_birth()` yourself.
 
 **Memory**: O(N·G) for full pedigree. Use `prune_before()` to manage memory in long runs.
+
+### Tree sequences
+
+**Header:** `tree_sequence.hpp`
+
+Records which stretch of every genome was inherited from which parental haplotype, and all mutations, as a [tskit](https://tskit.dev) tree sequence. Unlike the pedigree, it keeps only what matters for the individuals alive now, so memory stays small in long runs.
+
+```cpp
+sim.enable_tree_sequence();                        // from the next generation on
+sim.run(10000);
+const TreeSequence& ts = sim.tree_sequence();      // simplified; valid until the next generation
+write_trees("out.trees", ts);
+```
+
+```cpp
+struct TreeSequence {
+    struct Node     { Generation birth; DemeID deme; bool founder; };
+    struct Edge     { SiteIndex left, right; NodeID parent, child; };      // sites [left, right)
+    struct Mutation { SiteIndex site; NodeID node; AlleleID allele;
+                      Generation birth; double sel_coeff, dominance_h; };
+    size_t num_sites;
+    std::vector<Node> nodes;  std::vector<Edge> edges;  std::vector<Mutation> mutations;
+    std::vector<Sex>  sexes;                       // of the individuals alive now
+    size_t num_samples() const, first_sample() const;
+    void simplify();
+};
+```
+
+**In the file**
+
+- Node `h` is haplotype `h` of the population, so individual `i` has nodes `2i` and `2i+1`.
+- Time is in generations before the present, and positions are site indices over the whole genome, also with several chromosomes.
+- Alleles are AlleleIDs, with `"0"` for the reference. The metadata of a mutation holds `s` and `h`, that of an individual its sex. Demes are populations.
+- Chromosomes that an individual has no copy of are missing data.
+- The founders are kept, so that `msprime.sim_ancestry(initial_state=ts, ...)` can add the ancestry before the start. Alleles they already carried are mutations at the founders' own time. Use `ts.simplify()` to drop founders that are not common ancestors.
+
+**Good to know**
+
+- Recording uses no random numbers, so results stay the same.
+- Genotypes changed by hooks, or between two calls of `run()`, are recorded as mutations.
+- Garbage collection replaces fixed neutral alleles by the reference. In the tree sequence they remain as fixed mutations.
+- It makes runs about 30% slower with `DenseHaplotypes`, which notes the rows that are written to. Mutation policies should therefore call `offspring_hap_ptr()` only for haplotypes that mutate, as the built-in ones do.
+- Do not replace the genotypes of a population while recording, e.g. with `Population::restore()`: the next step throws `std::logic_error`.
+- It is not part of checkpoints: after `resume_checkpoint()` recording starts afresh.
+- A custom recombination policy needs `breakpoints()` (see [section 9](#9-recombination-policies)).
+- `tests/check_trees.py` checks the files with tskit and msprime, also in CI.
 
 ---
 
@@ -1886,7 +1935,7 @@ for (int t = 0; t < num_threads; ++t)
 
 **Traits.** With `fitness` set to `trait`, `sel_coeff` is an effect on a trait and `LiveFitness` applies stabilizing selection. That changes the meaning of every allele, so switching needs a restart.
 
-**Genotype files.** `Engine::write_genotypes()` and `save_genotypes()` use the library's exporters. The page saves the first replicate as VCF; `gensim run --genotypes FILE` saves all of them, in the format of the file name.
+**Genotype files.** `Engine::write_genotypes()` and `save_genotypes()` use the library's exporters. The page saves the first replicate as VCF; `gensim run --genotypes FILE` saves all of them, in the format of the file name. For `.trees`, the engine records the genealogy from the start.
 
 **Comparing settings.** `gensim run --set NAME=VALUE,...` runs all combinations one after the other, each with its replicates in parallel, and adds a column per varied setting. All combinations are checked before the first one runs. They use the same random seed unless `seed` is varied too, so compare replicates *within* a combination for the variation by chance.
 
@@ -1927,5 +1976,6 @@ for (int t = 0; t < num_threads; ++t)
 | `fst.hpp` | `nei_gst`, `hudson_fst`, `pairwise_fst_matrix`, `individual_fis` |
 | `gc.hpp` | `Substitution`, `GCResult`, `gc_sweep`, `gc_sweep_shared` |
 | `ancestry.hpp` | `AncestryTracker`, `BirthRecord`, `IndividualID` |
+| `tree_sequence.hpp` | `TreeSequence`, `TreeSequenceRecorder`, `write_trees` |
 | `serialization.hpp` | `save_checkpoint`, `resume_checkpoint`, `load_checkpoint_dense/sparse` |
 | `gensim.hpp` | Single-include header |
