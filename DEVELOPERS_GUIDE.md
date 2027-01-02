@@ -122,6 +122,7 @@ done
 | `test_inheritance` | Mendelian and biased transmission, meiotic drive and gene drives against their expectations, inversions, inheritance outside the genome, cultural transmission, neutral diversity against theory, selection policies with every mating system, cloning versus selfing |
 | `test_chromosome` | X, Y and mitochondrial DNA along lines of descent and in simulations, drift, fitness, exports |
 | `test_demographics` | Population-size schedules; genotypes, mutation, sexes and drift while the size changes; size that follows from fitness, mutational meltdown |
+| `test_space` | The landscape and its edges, neighbours against a search of everybody, distances between mates and from the mother, habitat choice, clumping with and without competition, isolation by distance |
 | `test_migration` | Where parents come from, for every mating system; Fst against theory; empty demes, checkpoints |
 | `test_statistics` | Statistics against brute-force calculations and theory |
 | `test_traits` | Variance components and heritability against theory and simulated offspring; trait fitness |
@@ -803,6 +804,29 @@ sim.run(100);
 ```
 
 ---
+
+### Continuous space
+
+`space.hpp` uses `Individual::position`, a place on a `Landscape{width, height, torus}`: a rectangle whose edges reflect, or join if `torus` is set. `scatter(individuals, land, rng)` gives everybody a random place to begin with.
+
+| Type | What it does |
+|---|---|
+| `Dispersal {land, sigma, tries, habitat, phenotype}` | Rules with `inherit()` ([section 9](#9-recombination-policies)): a newborn settles at its mother's place plus a normal step with standard deviation `sigma` in each direction |
+| `NearbyMating {land, radius, sigma, selfing}` | Mating system: the selection policy picks the mother; the father is drawn among the others within `radius`, in proportion to fitness and, if `sigma` > 0, to exp(−d²/2σ²) |
+| `LocalCompetition {land, radius, capacity}` | Divides fitness by 1 + neighbours / capacity |
+
+```cpp
+using Rec = WithRules<MultiBreakpoint, Dispersal>;             // or BasicChromosomeRecombination<Dispersal>
+AdvancedSimulation<Pop, FitnessProportionate, NearbyMating> sim(pop, seed, {}, NearbyMating{land, 1.0});
+sim.events().on_pre_selection_mut = [c](Generation, Pop& p) { compete(p, c); };
+```
+
+- **Clumps.** Mothers are drawn from the whole population and offspring settle beside them, so without competition the population gathers into clumps that wander. `LocalCompetition` is the usual cure. It also has `compute_adjustments()`, so it can be the fitness in `set_trait_selection()`.
+- **No neighbour.** A mother with nobody within the radius mates with the nearest individual that can reproduce, and with herself if there is none. Sexes are not looked at.
+- **Habitat choice.** With `tries` > 1 and a `habitat` function of the place, a newborn looks at that many places and takes the one whose habitat is nearest to `phenotype(mother)`, by default her first trait. It is the mother's phenotype because the newborn's own traits are computed only in the next generation.
+- **Isolation by distance.** `differences_by_distance(storage, individuals, land, limits, pairs, rng)` gives the mean number of differences between two haplotypes of random pairs of individuals, by classes of the distance between them. The differences rise with the distance when dispersal is local, and do not when offspring settle anywhere.
+- **Cost.** Neighbours are found with a grid of cells as wide as the radius (`detail::Neighbourhoods`), built once per generation. Mating and dispersal happen in the order of the offspring, so results do not depend on `set_threads()`.
+- With demes, each deme's individuals are offered to the mating system separately; places then only matter within a deme.
 
 ## 13. Multi-Chromosome Genomes
 
@@ -2252,6 +2276,7 @@ Small populations gain nothing: starting the threads costs more than they save.
 | `recombination_model.hpp` | `RecombinationMap`, `SingleCrossover`, `MultiBreakpoint`, `MappedCrossover`, `InheritedSegment`, `Transmission`, `Inversions`, `WithRules` |
 | `selfish.hpp` | `MeioticDrive`, `GeneDrive`, `Driven`, `driver_frequency_after`, `driver_equilibrium`, `gene_drive_after` |
 | `culture.hpp` | `Learning`, `CulturalFitness`, `teach`, `mean_learned`, `learned_share_after` |
+| `space.hpp` | `Landscape`, `Dispersal`, `NearbyMating`, `LocalCompetition`, `compete`, `scatter`, `differences_by_distance` |
 | `fitness_model.hpp` | `NeutralFitness`, `AdditiveFitness`, `MultiplicativeFitness`, `StabilizingSelectionFitness` |
 | `selection.hpp` | `FitnessProportionate`, `TournamentSelection`, `TruncationSelection`, `RankSelection`, `BoltzmannSelection` |
 | `mating_system.hpp` | 7 mating policies, `ParentPair`, `MatingSystemConcept` |

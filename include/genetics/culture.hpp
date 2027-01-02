@@ -61,7 +61,7 @@ struct Learning {
         AlleleID  allele  = kRefAllele;
         double    success = 1.0;
     };
-    std::optional<Predisposition> predisposition;
+    std::optional<Predisposition> predisposition{};
 
     /// The learned trait of `ind`: `naive` if it has none.
     [[nodiscard]] double value_of(const Individual& ind) const noexcept {
@@ -137,7 +137,7 @@ struct CulturalFitness {
         AlleleID  allele  = kRefAllele;
         double    benefit = 0.0;
     };
-    std::optional<Gene> gene;
+    std::optional<Gene> gene{};
 
     template <typename Storage>
     [[nodiscard]] Fitness operator()(const Storage& storage, std::size_t ind, const AlleleTable& table) const {

@@ -53,6 +53,7 @@ include/genetics/
   recombination_model.hpp  Single-crossover, multi-breakpoint, mapped (hotspots), inversions
   selfish.hpp              Meiotic drive, gene drives
   culture.hpp              Learned traits, passed on outside the genome
+  space.hpp                Continuous space: dispersal, mating with neighbours
   fitness_model.hpp        Neutral, additive, multiplicative, stabilizing selection
   selection.hpp            Pluggable parent selection (roulette, tournament, rank, …)
   mating_system.hpp        Mating system policies (sexual, selfing, assortative, …)
@@ -90,6 +91,7 @@ tests/
   test_tree_sequence.cpp   Tests for recorded genealogies
   check_trees.py           Checks .trees files with tskit and msprime
   test_migration.cpp       Tests for demes and migration
+  test_space.cpp           Tests for continuous space
   test_core.cpp            Tests for monogamy, extinction, edge cases and checkpoints
   test_parallel.cpp        Tests for simulations on several threads
   test_app.cpp             Tests for the web app and its simulation engine
@@ -427,6 +429,43 @@ int main() {
 ```
 
 Set `from_parent` below 1 for learning from other adults, within a `radius` of the mother or in her deme, and `error_sd` for copying errors in a trait that is a measure. `CulturalFitness::gene` is an allele that pays only for those with the trait.
+
+### Continuous space (`space.hpp`)
+
+Individuals have a place on a landscape. Offspring settle near their mother and mates are neighbours, so those who live close together become alike, without any demes:
+
+```cpp
+#include "genetics/gensim.hpp"
+#include <iostream>
+using namespace gensim;
+
+int main() {
+    const Landscape land{40.0, 1.0};                       // a strip, 40 long
+    AlleleTable table;
+
+    using Rec = WithRules<MultiBreakpoint, Dispersal>;
+    using Pop = Population<DenseHaplotypes, BernoulliInfiniteAlleles, Rec, NeutralFitness>;
+    Dispersal dispersal;
+    dispersal.land = land;
+    dispersal.sigma = 0.3;                                 // how far offspring settle from their mother
+    Pop pop(600, 100, BernoulliInfiniteAlleles{2e-5}, Rec{{1.0}, dispersal}, NeutralFitness{}, table);
+
+    std::mt19937_64 rng(1);
+    scatter(pop.individuals(), land, rng);
+
+    // The father lives within 1 of the mother.
+    AdvancedSimulation<Pop, FitnessProportionate, NearbyMating> sim(pop, 42, {}, NearbyMating{land, 1.0});
+    // Crowded individuals have fewer offspring, which keeps the population spread out.
+    const LocalCompetition competition{land, 1.0, 10.0};
+    sim.events().on_pre_selection_mut = [competition](Generation, Pop& p) { compete(p, competition); };
+    sim.run(1500);
+
+    for (const DistanceClass& c : differences_by_distance(pop.storage(), pop.individuals(), land, {2.0, 10.0, 40.0}, 5000, rng))
+        std::cout << "Up to " << c.up_to << " apart: " << c.differences << " differences\n";
+}
+```
+
+`Dispersal` can also let a newborn choose among several places by what its mother is like (`tries`, `habitat`).
 
 ### Demes and migration (`migration.hpp`)
 
