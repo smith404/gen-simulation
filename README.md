@@ -55,6 +55,7 @@ include/genetics/
   culture.hpp              Learned traits, passed on outside the genome
   space.hpp                Continuous space: dispersal, mating with neighbours
   niche.hpp                An environment that the individuals change
+  coevolution.hpp          Host and parasite: two populations that select each other
   fitness_model.hpp        Neutral, additive, multiplicative, stabilizing selection
   selection.hpp            Pluggable parent selection (roulette, tournament, rank, …)
   mating_system.hpp        Mating system policies (sexual, selfing, assortative, …)
@@ -96,6 +97,7 @@ tests/
   test_migration.cpp       Tests for demes and migration
   test_space.cpp           Tests for continuous space
   test_niche.cpp           Tests for niche construction
+  test_coevolution.cpp     Tests for hosts and parasites
   test_regulatory.cpp      Tests for gene regulatory networks
   test_epigenetics.cpp     Tests for epigenetic marks
   test_core.cpp            Tests for monogamy, extinction, edge cases and checkpoints
@@ -516,6 +518,49 @@ int main() {
     }
 }
 ```
+
+### Host and parasite (`coevolution.hpp`)
+
+`Coevolution` advances two simulations together. A parasite infects a host whose alleles it matches, so the commonest host is the worst off, the parasites follow, and the frequencies in both go round in cycles:
+
+```cpp
+#include "genetics/gensim.hpp"
+#include <iostream>
+using namespace gensim;
+
+int main() {
+    using Pop = Population<DenseHaplotypes, BernoulliFiniteAlleles, MultiBreakpoint, NeutralFitness>;
+    AlleleTable host_table, parasite_table;
+    host_table.ensure_permanent(2);                     // alleles 0 and 1, in both
+    parasite_table.ensure_permanent(2);
+    Pop hosts(2000, 1, BernoulliFiniteAlleles{1e-3, 2}, MultiBreakpoint{0.0}, NeutralFitness{}, host_table);
+    Pop parasites(2000, 1, BernoulliFiniteAlleles{1e-3, 2}, MultiBreakpoint{0.0}, NeutralFitness{}, parasite_table);
+    for (std::size_t h = 0; h < 4000; ++h) {
+        if (h % 10 < 6) hosts.storage().hap_ptr(h)[0] = 1;          // 60% of the hosts' copies
+        if (h % 10 < 3) parasites.storage().hap_ptr(h)[0] = 1;      // 30% of the parasites'
+    }
+
+    AdvancedSimulation<Pop> host_sim(hosts, 1), parasite_sim(parasites, 2);
+    Interaction how;                                    // matching alleles
+    how.host_sites = {0};
+    how.parasite_sites = {0};
+    how.virulence = 0.5;                                // an infected host loses half of its fitness
+    how.benefit = 0.5;                                  // a parasite on a host it cannot infect likewise
+    Coevolution both(host_sim, parasite_sim, how);
+
+    both.run(60, [](Generation g, const Pop& h, const Pop& p) {
+        if (g % 10) return;
+        std::size_t in_hosts = 0, in_parasites = 0;
+        for (std::size_t k = 0; k < 4000; ++k) {
+            in_hosts += h.storage().get(k, 0) == 1;
+            in_parasites += p.storage().get(k, 0) == 1;
+        }
+        std::cout << "Generation " << g << ": hosts " << in_hosts / 4000.0 << ", parasites " << in_parasites / 4000.0 << "\n";
+    });
+}
+```
+
+`Interaction::Kind::GeneForGene` is the other model: resistance in the host, which only a virulent parasite overcomes.
 
 ### Demes and migration (`migration.hpp`)
 

@@ -126,6 +126,7 @@ done
 | `test_niche` | An environment per deme and per grid cell; frequency and environment against the expected course, with its overshoot; demes and places of their own |
 | `test_epigenetics` | Share and age of marks against the expectation; marks at their sites only; two kinds at once; a trait that follows a swinging optimum; marks first and mutations later when the optimum stays |
 | `test_regulatory` | Development by hand, pleiotropy and epistasis in a small network, the matrix in the genome, founders, robustness rising under selection and not without |
+| `test_coevolution` | Who infects whom; fitness by hand; frequencies in both populations against the expectation; cycles and the parasites' lag; a rare host's advantage; gene for gene with and without costs |
 | `test_migration` | Where parents come from, for every mating system; Fst against theory; empty demes, checkpoints |
 | `test_statistics` | Statistics against brute-force calculations and theory |
 | `test_traits` | Variance components and heritability against theory and simulated offspring; trait fitness |
@@ -1415,6 +1416,29 @@ struct SimulationEvents {
 };
 ```
 
+### Two populations together: host and parasite
+
+`Coevolution<HostSim, ParasiteSim>` in `coevolution.hpp` takes two `AdvancedSimulation`s, each with a population, allele table, policies and seed of its own, and an `Interaction`:
+
+```cpp
+Interaction how;
+how.kind = Interaction::Kind::MatchingAllele;        // or GeneForGene
+how.host_sites = {0};                                // the sites of the interaction in the hosts
+how.parasite_sites = {0};                            // and in the parasites, in the same order
+how.virulence = 0.5;  how.benefit = 0.5;
+Coevolution both(host_sim, parasite_sim, how);
+both.run(400, [](Generation g, const HostPop& hosts, const ParasitePop& parasites) { /* ... */ });
+```
+
+- **A generation.** `step()` counts the types of haplotype at the interaction sites in both populations, and then runs one generation of each with the other as it was counted, so neither goes first. `parasite_generations` (1 by default) is the number of parasite generations for each of the hosts.
+- **Coupling.** The constructor adds to the `on_pre_selection_mut` hook of both simulations, keeping what was there: the fitness of a host is multiplied by 1 − `virulence` × (share of the parasites that infect it), that of a parasite by 1 − `benefit` × (share of the hosts it fails to infect). This is on top of the fitness policy and any trait selection. Run on its own, a simulation is not coupled.
+- **Who infects whom.** Hosts and parasites are diploid here; the chance of infection between two individuals is the share of the four pairs of one haplotype of each in which `how.infects(host type, parasite type)`. With matching alleles that needs the same allele at every site. With gene for gene, infection fails if at any site the host haplotype has a non-reference allele (resistance) and the parasite's has the reference (no virulence).
+- **Alleles are compared by their numbers**, so both tables must number them alike: `new_allele()` in the same order in both, or `BernoulliFiniteAlleles`, whose alleles are 0 to K − 1.
+- **Gene for gene needs costs**: give the resistance and virulence alleles a negative `sel_coeff` and use a fitness policy that reads it, such as `MultiplicativeFitness`. Resistance then spreads, virulence follows, and resistance is partly given up again.
+- **Expectation.** `matching_allele_after(state, virulence, benefit)` gives the frequencies a generation later for one site with two alleles, with genotypes in Hardy–Weinberg proportions. `both.infection_rate()` is the chance that a random parasite infects a random host.
+- **What to expect.** Cycles in both, the parasites some generations behind the hosts; a rare host type that no parasite matches takes over within tens of generations. The cycles of this model grow until an allele is lost and mutation brings it back, so averaged over time the diversity at the interaction site was no higher than without coupling in the runs tried, with one or five parasite generations per host generation.
+- Each simulation uses its own threads (`set_threads()`); the two are run one after the other.
+
 ### DataRecorder
 
 Pre-built listener that accumulates per-generation measurements.
@@ -2359,6 +2383,7 @@ Small populations gain nothing: starting the threads costs more than they save.
 | `recombination_model.hpp` | `RecombinationMap`, `SingleCrossover`, `MultiBreakpoint`, `MappedCrossover`, `InheritedSegment`, `Transmission`, `Inversions`, `WithRules` |
 | `selfish.hpp` | `MeioticDrive`, `GeneDrive`, `Driven`, `driver_frequency_after`, `driver_equilibrium`, `gene_drive_after` |
 | `culture.hpp` | `Learning`, `CulturalFitness`, `teach`, `mean_learned`, `learned_share_after` |
+| `coevolution.hpp` | `Interaction`, `Coevolution`, `CoevolutionState`, `matching_allele_after` |
 | `niche.hpp` | `Environment`, `NicheFitness`, `construct_niche`, `copies_of`, `niche_after` |
 | `space.hpp` | `Landscape`, `Dispersal`, `NearbyMating`, `LocalCompetition`, `compete`, `scatter`, `differences_by_distance` |
 | `fitness_model.hpp` | `NeutralFitness`, `AdditiveFitness`, `MultiplicativeFitness`, `StabilizingSelectionFitness` |
