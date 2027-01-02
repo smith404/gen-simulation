@@ -152,6 +152,39 @@ static void test_variations() {
     std::filesystem::remove(path);
 }
 
+// ── Chromosomes ─────────────────────────────────────────────────────────────
+static void test_chromosomes() {
+    // Chance that two sites are inherited from different copies.
+    LiveRecombination rec{{2.0}, 3};                         // chromosomes of 33, 33 and 34 sites
+    std::mt19937_64 rng(5);
+    const int R = 40000;
+    std::map<std::pair<std::size_t, std::size_t>, int> n{{{32, 33}, 0}, {{10, 90}, 0}, {{65, 66}, 0}, {{31, 32}, 0}, {{34, 64}, 0}};
+    bool valid = true;
+    for (int k = 0; k < R; ++k) {
+        const auto bps = rec.breakpoints(100, rng);
+        valid = valid && std::is_sorted(bps.begin(), bps.end()) && std::adjacent_find(bps.begin(), bps.end()) == bps.end();
+        for (auto& [pair, count] : n)
+            count += std::count_if(bps.begin(), bps.end(), [&, p = pair](auto b) { return b > p.first && b <= p.second; }) % 2;
+    }
+    check(valid, "breakpoints are sorted and unique");
+    auto like = [&](int k, double p) { return std::abs(k - R * p) < 5 * std::sqrt(R * p * (1 - p)); };
+    check(like(n[{32, 33}], 0.5) && like(n[{65, 66}], 0.5) && like(n[{10, 90}], 0.5), "chromosomes are independent");
+    check(like(n[{31, 32}], 1 - std::exp(-2.0 / 99)), "crossovers between neighbours");
+    check(like(n[{34, 64}], (1 - std::pow(2 * std::exp(-2.0 / 99) - 1, 30)) / 2), "crossovers within a chromosome");
+
+    Engine e(Json::parse(R"({"settings":{"sites":100,"chromosomes":3,"init_sites":100,"mu":0,"N":50,"replicates":1}})"));
+    (void)e.advance(3, 3);
+    const Json ld = e.ld_decay();
+    bool within = !ld.array("ld").empty();
+    for (const Json& p : ld.array("ld")) within = within && p.array("bin")[0].number("distance") <= 34;
+    check(within, "LD is shown within chromosomes");
+    std::ostringstream vcf;
+    e.write_genotypes(vcf, "vcf", 0);
+    check(vcf.str().find("##contig=<ID=3,length=34>") != std::string::npos &&
+          vcf.str().find("\n2\t1\t") != std::string::npos, "chromosomes in the VCF file");
+    check(rejects(R"({"settings":{"sites":5,"chromosomes":6}})"), "more chromosomes than sites");
+}
+
 // ── Selection on a trait ────────────────────────────────────────────────────
 static void test_trait() {
     const std::string settings = R"({"settings":{"fitness":"trait","N":300,"sites":200,"replicates":4,"init_sites":40,
@@ -444,6 +477,7 @@ int main() {
     test_genotypes();
     test_variations();
     test_trait();
+    test_chromosomes();
     test_census();
     test_repeatable();
     test_sizes();

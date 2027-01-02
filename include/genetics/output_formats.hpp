@@ -17,6 +17,7 @@
 
 #include "allele_table.hpp"
 #include "dense_haplotypes.hpp"
+#include "chromosome.hpp"
 #include "types.hpp"
 
 #include <algorithm>
@@ -25,6 +26,7 @@
 #include <iomanip>
 #include <iostream>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -41,9 +43,61 @@ struct VCFOptions {
     std::string source      = "gensim";   // ##source header
     bool        phased      = true;       // use '|' (phased) vs '/' (unphased)
     std::size_t ploidy      = 2;          // always 2 for diploid
+    GenomeSpec  genome;                   // chromosomes, instead of contig_name
+    std::vector<Individual> individuals;  // their sexes say who has which copies
 };
 
 namespace detail {
+
+/// Chromosome, position and existing copies of each site, for the exporters.
+/// An empty genome means a single autosome.
+class SiteLayout {
+public:
+    SiteLayout(const GenomeSpec& genome, std::size_t num_sites,
+               const std::vector<Individual>& individuals)
+        : genome_{genome}, individuals_{individuals}
+    {
+        if (!genome.chromosomes.empty() && genome.total_sites() != num_sites)
+            throw std::invalid_argument("The number of sites does not match the chromosomes");
+    }
+
+    /// Call before using a site; sites must be visited in order.
+    void go_to(std::size_t site) {
+        if (site < begin_) chromosome_ = begin_ = 0;
+        while (!genome_.chromosomes.empty() &&
+               site >= begin_ + genome_.chromosomes[chromosome_].num_sites)
+            begin_ += genome_.chromosomes[chromosome_++].num_sites;
+        position_ = site - begin_ + 1;
+    }
+    [[nodiscard]] std::size_t position() const { return position_; }     // from 1
+    [[nodiscard]] std::size_t chromosome() const { return chromosome_; }
+    [[nodiscard]] ChromosomeType type() const {
+        return genome_.chromosomes.empty() ? ChromosomeType::Autosome
+                                           : genome_.chromosomes[chromosome_].type;
+    }
+    [[nodiscard]] bool has(std::size_t individual, std::size_t slot) const {
+        return has_copy(type(), slot, individual < individuals_.size()
+                                          ? individuals_[individual].sex : Sex::Hermaphrodite);
+    }
+    /// 1, 2, … for autosomes, and otherwise the given codes.
+    [[nodiscard]] std::string code(const char* x, const char* y, const char* mito) const {
+        switch (type()) {
+        case ChromosomeType::X:             return x;
+        case ChromosomeType::Y:             return y;
+        case ChromosomeType::Mitochondrial: return mito;
+        case ChromosomeType::Autosome:      break;
+        }
+        std::size_t n = 1;
+        for (std::size_t c = 0; c < chromosome_; ++c)
+            n += genome_.chromosomes[c].type == ChromosomeType::Autosome;
+        return std::to_string(n);
+    }
+
+private:
+    const GenomeSpec& genome_;
+    const std::vector<Individual>& individuals_;
+    std::size_t chromosome_ = 0, begin_ = 0, position_ = 1;
+};
 
 /// Distinct non-reference alleles at a site, in order of first appearance.
 [[nodiscard]] inline std::vector<AlleleID>
@@ -86,6 +140,10 @@ alt_alleles_at(const DenseHaplotypes& storage, std::size_t site) {
 /// gives the AlleleID of every ALT allele, and INFO/LABEL their labels if any.
 /// INFO/S and INFO/DOM give selection and dominance coefficients at sites where
 /// any allele is not neutral.
+///
+/// With opts.genome, every chromosome is a contig with its own positions.
+/// Genotypes are haploid where an individual has a single copy, such as a
+/// male's X, and "." where it has none.
 inline void write_vcf(std::ostream& out,
                        const DenseHaplotypes& storage,
                        const AlleleTable& table,
@@ -104,7 +162,11 @@ inline void write_vcf(std::ostream& out,
     // ── Header ──────────────────────────────────────────────────────────────
     out << "##fileformat=VCFv4.2\n";
     out << "##source=" << opts.source << "\n";
-    out << "##contig=<ID=" << opts.contig_name << ",length=" << L << ">\n";
+    detail::SiteLayout layout(opts.genome, L, opts.individuals);
+    if (opts.genome.chromosomes.empty())
+        out << "##contig=<ID=" << opts.contig_name << ",length=" << L << ">\n";
+    for (const ChromosomeSpec& c : opts.genome.chromosomes)
+        out << "##contig=<ID=" << c.name << ",length=" << c.num_sites << ">\n";
     out << "##INFO=<ID=AID,Number=A,Type=Integer,Description=\"Simulated allele ID; "
            "the bases are placeholders\">\n";
     out << "##INFO=<ID=LABEL,Number=A,Type=String,Description=\"Allele label\">\n";
@@ -134,7 +196,10 @@ inline void write_vcf(std::ostream& out,
         if (alt.empty()) continue;
 
         // CHROM POS ID REF
-        out << opts.contig_name << '\t' << (site + 1) << "\t.\tA\t";
+        layout.go_to(site);
+        out << (opts.genome.chromosomes.empty() ? opts.contig_name
+                                                : opts.genome.chromosomes[layout.chromosome()].name)
+            << '\t' << layout.position() << "\t.\tA\t";
 
         // ALT
         for (std::size_t a = 0; a < alt.size(); ++a) {
@@ -171,9 +236,14 @@ inline void write_vcf(std::ostream& out,
             return a == kRefAllele ? 0
                  : std::find(alt.begin(), alt.end(), a) - alt.begin() + 1;
         };
-        for (std::size_t i = 0; i < N; ++i)
-            out << '\t' << index(storage.get(2 * i, site))
-                << sep  << index(storage.get(2 * i + 1, site));
+        for (std::size_t i = 0; i < N; ++i) {
+            const bool first = layout.has(i, 0), second = layout.has(i, 1);
+            out << '\t';
+            if (first)            out << index(storage.get(2 * i, site));
+            if (first && second)  out << sep;
+            if (second)           out << index(storage.get(2 * i + 1, site));
+            if (!first && !second) out << '.';
+        }
         out << '\n';
     }
 }
@@ -272,12 +342,16 @@ inline bool write_ms_file(const std::string& filename,
 //   CHR SNP_ID GENDIST BP_POS
 
 /// Write PLINK PED file.  Individuals that belong to a deme get the family ID
-/// Pop1, Pop2, … for it, and the others `family_id`.
+/// Pop1, Pop2, … for it, and the others `family_id`.  Where `genome` and the sexes
+/// imply a single copy it is written twice, as PLINK expects, and as missing
+/// where there is none.
 inline void write_ped(std::ostream& out,
                        const DenseHaplotypes& storage,
                        const std::vector<Individual>& inds = {},
-                       const std::string& family_id = "FAM1")
+                       const std::string& family_id = "FAM1",
+                       const GenomeSpec& genome = {})
 {
+    detail::SiteLayout layout(genome, storage.num_sites(), inds);
     const std::size_t N = storage.num_individuals();
     const std::size_t L = storage.num_sites();
 
@@ -300,8 +374,11 @@ inline void write_ped(std::ostream& out,
 
         // Genotypes: space-separated pairs.
         for (std::size_t s = 0; s < L; ++s) {
-            AlleleID a0 = storage.get(2 * i, s);
-            AlleleID a1 = storage.get(2 * i + 1, s);
+            layout.go_to(s);
+            const bool first = layout.has(i, 0), second = layout.has(i, 1);
+            if (!first && !second) { out << " 0 0"; continue; }
+            AlleleID a0 = storage.get(2 * i + !first, s);
+            AlleleID a1 = storage.get(2 * i + second, s);
             // Encode as 1 (ref) or 2 (alt) for PLINK.
             char c0 = (a0 == kRefAllele) ? '1' : '2';
             char c1 = (a1 == kRefAllele) ? '1' : '2';
@@ -311,7 +388,7 @@ inline void write_ped(std::ostream& out,
     }
 }
 
-/// Write PLINK MAP file.
+/// Write PLINK MAP file, for a single chromosome.
 inline void write_map(std::ostream& out,
                        std::size_t num_sites,
                        const std::string& chrom = "1")
@@ -324,16 +401,29 @@ inline void write_map(std::ostream& out,
     }
 }
 
+/// The same for several chromosomes: 1, 2, … and X, Y, MT.
+inline void write_map(std::ostream& out, const GenomeSpec& genome)
+{
+    const std::vector<Individual> nobody;
+    detail::SiteLayout layout(genome, genome.total_sites(), nobody);
+    for (std::size_t s = 0; s < genome.total_sites(); ++s) {
+        layout.go_to(s);
+        out << layout.code("X", "Y", "MT") << "\tsnp" << s << "\t0\t" << layout.position() << '\n';
+    }
+}
+
 /// Write paired PED and MAP files.
 inline bool write_plink(const std::string& basename,
                          const DenseHaplotypes& storage,
-                         const std::vector<Individual>& inds = {})
+                         const std::vector<Individual>& inds = {},
+                         const GenomeSpec& genome = {})
 {
     std::ofstream ped(basename + ".ped");
     std::ofstream map(basename + ".map");
     if (!ped || !map) return false;
-    write_ped(ped, storage, inds);
-    write_map(map, storage.num_sites());
+    write_ped(ped, storage, inds, "FAM1", genome);
+    if (genome.chromosomes.empty()) write_map(map, storage.num_sites());
+    else                            write_map(map, genome);
     return ped.flush() && map.flush();
 }
 
@@ -348,22 +438,30 @@ inline bool write_plink(const std::string& basename,
 // .snp: SNP info (one per line)
 // .ind: individual info (one per line), with the deme as population label
 // The bases are placeholders: A = reference, T = any other allele.
+//
+// With a genome, autosomes are numbered 1, 2, …; X is 23, Y 24 and mtDNA 90.  A
+// single copy counts as 2 or 0, and a missing one is 9.
 
 inline bool write_eigenstrat(const std::string& basename,
                               const DenseHaplotypes& storage,
-                              const std::vector<Individual>& inds = {})
+                              const std::vector<Individual>& inds = {},
+                              const GenomeSpec& genome = {})
 {
     const std::size_t N = storage.num_individuals();
     const std::size_t L = storage.num_sites();
+    detail::SiteLayout layout(genome, L, inds);
 
     // .geno file
     {
         std::ofstream geno(basename + ".geno");
         if (!geno) return false;
         for (std::size_t s = 0; s < L; ++s) {
+            layout.go_to(s);
             for (std::size_t i = 0; i < N; ++i) {
-                AlleleID a0 = storage.get(2 * i, s);
-                AlleleID a1 = storage.get(2 * i + 1, s);
+                const bool first = layout.has(i, 0), second = layout.has(i, 1);
+                if (!first && !second) { geno << 9; continue; }
+                AlleleID a0 = storage.get(2 * i + !first, s);
+                AlleleID a1 = storage.get(2 * i + second, s);
                 geno << (a0 == kRefAllele) + (a1 == kRefAllele);
             }
             geno << '\n';
@@ -376,7 +474,9 @@ inline bool write_eigenstrat(const std::string& basename,
         std::ofstream snp(basename + ".snp");
         if (!snp) return false;
         for (std::size_t s = 0; s < L; ++s) {
-            snp << "snp" << s << "\t1\t0.0\t" << (s + 1) << "\tA\tT\n";
+            layout.go_to(s);
+            snp << "snp" << s << '\t' << layout.code("23", "24", "90") << "\t0.0\t"
+                << layout.position() << "\tA\tT\n";
         }
         if (!snp.flush()) return false;
     }

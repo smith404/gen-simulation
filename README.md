@@ -298,17 +298,25 @@ sim.run(100);
 
 ### Multi-chromosome genomes (`chromosome.hpp`)
 
-Model multiple chromosomes (linkage groups) with independent assortment and sex chromosome inheritance (XX/XY and mitochondrial).
+Simulate several chromosomes that are inherited independently, including X, Y and mitochondrial DNA:
 
 ```cpp
-GenomeSpec genome;
-genome = GenomeSpec::uniform_autosomes(22, 5000, 1e-4);  // 22 autosomes
-genome.add_sex_chromosomes(3000, 600);                     // X + Y
-genome.add_mitochondrial(500);                             // mtDNA
+auto genome = GenomeSpec::uniform_autosomes(22, 500, 1e-3);   // 22 autosomes, 500 sites each
+genome.add_sex_chromosomes(300, 60).add_mitochondrial(50);
 
-MultiChromGenome mcg(100, genome);  // 100 individuals
-mcg.reproduce(mother, father, offspring, Sex::Male, rng);
+using Pop = Population<DenseHaplotypes, DFEMutation, ChromosomeRecombination, ChromosomeFitness>;
+Pop pop(200, genome.total_sites(), DFEMutation{1e-5}, ChromosomeRecombination{genome},
+        ChromosomeFitness{genome}, table);
+pop.assign_sex(0.5, rng);
+
+AdvancedSimulation<Pop, FitnessProportionate, SexualMating> sim(pop, 42);
+sim.run(1000);
+
+// Diversity of the Y, counting only the copies that exist
+auto y = compute_summary(ChromosomeCopies(pop.storage(), genome, 23, pop.individuals()));
 ```
+
+Alleles on a male's only X have their full effect, whatever their dominance. Without sex chromosomes, every mating system works and no sexes are needed.
 
 ### Demes and migration (`migration.hpp`)
 

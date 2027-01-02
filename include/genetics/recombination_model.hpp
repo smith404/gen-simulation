@@ -9,11 +9,17 @@
 //                         via a RecombinationMap (piecewise-constant rates).
 //
 // All are backend-aware: memcpy block copies for Dense, per-variant for Sparse.
+// For several chromosomes, see ChromosomeRecombination in chromosome.hpp.
 //
 // Extension point: any callable with signature
 //   void operator()(const Storage& parents, Storage& offspring,
 //                   size_t parent_hap0, size_t parent_hap1,
 //                   size_t offspring_hap, RNG& rng) const;
+//
+// A policy may also offer
+//   std::vector<SiteIndex> breakpoints(size_t num_sites, RNG& rng) const;
+// with the sorted sites in [1, num_sites) where copying switches to the other
+// haplotype.  Population needs it to report inherited segments.
 //
 // Policies copy from parent_hap0 up to the first crossover.  The caller must
 // randomise which parental haplotype is passed first (Population::recombine()
@@ -21,14 +27,17 @@
 // =============================================================================
 #pragma once
 
+#include "concepts.hpp"
 #include "dense_haplotypes.hpp"
 #include "sparse_variants.hpp"
 #include "types.hpp"
 
 #include <algorithm>
 #include <cassert>
+#include <cstring>
 #include <numeric>
 #include <random>
+#include <utility>
 #include <vector>
 
 namespace gensim {
@@ -130,59 +139,72 @@ draw_mapped_breakpoints(const RecombinationMap& rmap,
     return bps;
 }
 
+/// A stretch of an offspring haplotype, [begin, end), and the parental haplotype
+/// it is a copy of.
+struct InheritedSegment {
+    SiteIndex   begin, end;
+    std::size_t parent_hap;
+};
+
+namespace detail {
+
+/// Call copy(begin, end, parental haplotype) for each segment between sorted
+/// breakpoints, starting with phap0.
+template <typename Copy>
+void for_each_segment(const std::vector<SiteIndex>& breakpoints, SiteIndex begin, SiteIndex end,
+                      std::size_t phap0, std::size_t phap1, Copy copy)
+{
+    for (const SiteIndex bp : breakpoints) {
+        copy(begin, bp, phap0);
+        begin = bp;
+        std::swap(phap0, phap1);
+    }
+    copy(begin, end, phap0);
+}
+
+/// Write an offspring haplotype.  `parents` and `offspring` are normally the
+/// same double-buffered object: reads are from the front, writes to the back.
+template <typename Storage>
+void copy_alternating(const Storage& parents, Storage& offspring,
+                      std::size_t phap0, std::size_t phap1, std::size_t ohap,
+                      const std::vector<SiteIndex>& breakpoints)
+{
+    for_each_segment(breakpoints, 0, parents.num_sites(), phap0, phap1,
+                     [&](SiteIndex begin, SiteIndex end, std::size_t phap) {
+        if constexpr (PointerAccessStorage<Storage>)
+            std::memcpy(offspring.offspring_hap_ptr(ohap) + begin,
+                        parents.hap_ptr(phap) + begin, (end - begin) * sizeof(AlleleID));
+        else
+            offspring.copy_segment(phap, ohap, begin, end);
+    });
+}
+
+/// Sorted and without duplicates.
+inline std::vector<SiteIndex> sorted_unique(std::vector<SiteIndex> sites) {
+    std::sort(sites.begin(), sites.end());
+    sites.erase(std::unique(sites.begin(), sites.end()), sites.end());
+    return sites;
+}
+
+}  // namespace detail
+
 // ─────────────────────────────────────────────────────────────────────────────
 // SingleCrossover
 // ─────────────────────────────────────────────────────────────────────────────
 struct SingleCrossover {
-
-    // ── Dense ───────────────────────────────────────────────────────────────
-    void operator()(const DenseHaplotypes& parents, DenseHaplotypes& offspring,
-                    std::size_t phap0, std::size_t phap1,
-                    std::size_t ohap,
-                    std::mt19937_64& rng) const
-    {
-        const std::size_t L = parents.num_sites();
-        if (L < 2) {                       // nowhere to cross over
-            offspring.copy_segment(phap0, ohap, 0, L);
-            return;
-        }
-        // Crossover point in [1, L-1] so both segments are non-empty.
-        std::uniform_int_distribution<std::size_t> xdist(1, L - 1);
-        std::size_t xp = xdist(rng);
-
-        // Block copy: [0, xp) from phap0, [xp, L) from phap1.
-        // We read from the parents' front buffer and write to offspring's
-        // back buffer.  Because DenseHaplotypes has public copy_segment that
-        // reads front→back on a *single* object, we work via raw pointers
-        // here (parents and offspring may be the same object with double-
-        // buffering, which is the normal case).
-        const AlleleID* src0 = parents.hap_ptr(phap0);
-        const AlleleID* src1 = parents.hap_ptr(phap1);
-        AlleleID*       dst  = offspring.offspring_hap_ptr(ohap);
-
-        std::memcpy(dst, src0, xp * sizeof(AlleleID));
-        std::memcpy(dst + xp, src1 + xp, (L - xp) * sizeof(AlleleID));
+    /// Crossover point in [1, L-1], so that both segments are non-empty.
+    [[nodiscard]] std::vector<SiteIndex> breakpoints(std::size_t L, std::mt19937_64& rng) const {
+        if (L < 2) return {};              // nowhere to cross over
+        return {std::uniform_int_distribution<SiteIndex>(1, L - 1)(rng)};
     }
 
-    // ── Sparse ──────────────────────────────────────────────────────────────
-    void operator()(const SparseVariants& /*parents*/, SparseVariants& offspring,
-                    std::size_t phap0, std::size_t phap1,
-                    std::size_t ohap,
+    template <typename Storage>
+    void operator()(const Storage& parents, Storage& offspring,
+                    std::size_t phap0, std::size_t phap1, std::size_t ohap,
                     std::mt19937_64& rng) const
     {
-        // parents and offspring are the same object (double-buffered):
-        // copy_segment reads from the front (parent) buffer and writes
-        // to the back (offspring) buffer.
-        const std::size_t L = offspring.num_sites();
-        if (L < 2) {
-            offspring.copy_segment(phap0, ohap, 0, L);
-            return;
-        }
-        std::uniform_int_distribution<SiteIndex> xdist(1, L - 1);
-        SiteIndex xp = xdist(rng);
-
-        offspring.copy_segment(phap0, ohap, 0, xp);
-        offspring.copy_segment(phap1, ohap, xp, L);
+        detail::copy_alternating(parents, offspring, phap0, phap1, ohap,
+                                 breakpoints(parents.num_sites(), rng));
     }
 };
 
@@ -192,70 +214,24 @@ struct SingleCrossover {
 struct MultiBreakpoint {
     double expected_breakpoints = 1.0;   // mean number of crossovers
 
-    // ── Dense ───────────────────────────────────────────────────────────────
-    void operator()(const DenseHaplotypes& parents, DenseHaplotypes& offspring,
-                    std::size_t phap0, std::size_t phap1,
-                    std::size_t ohap,
-                    std::mt19937_64& rng) const
-    {
-        const std::size_t L = parents.num_sites();
-
-        // Draw breakpoints.
-        auto bps = draw_breakpoints(L, rng);
-
-        const AlleleID* src[2] = { parents.hap_ptr(phap0),
-                                   parents.hap_ptr(phap1) };
-        AlleleID* dst = offspring.offspring_hap_ptr(ohap);
-
-        std::size_t cur = 0;   // which parental haplotype we're copying from
-        std::size_t prev = 0;
-        for (auto bp : bps) {
-            std::memcpy(dst + prev, src[cur] + prev, (bp - prev) * sizeof(AlleleID));
-            prev = bp;
-            cur ^= 1;
-        }
-        // Final segment.
-        std::memcpy(dst + prev, src[cur] + prev, (L - prev) * sizeof(AlleleID));
-    }
-
-    // ── Sparse ──────────────────────────────────────────────────────────────
-    void operator()(const SparseVariants& /*parents*/, SparseVariants& offspring,
-                    std::size_t phap0, std::size_t phap1,
-                    std::size_t ohap,
-                    std::mt19937_64& rng) const
-    {
-        // parents and offspring are the same double-buffered object.
-        const std::size_t L = offspring.num_sites();
-        auto bps = draw_breakpoints(L, rng);
-
-        std::size_t haps[2] = { phap0, phap1 };
-        std::size_t cur = 0;
-        SiteIndex prev = 0;
-        for (auto bp : bps) {
-            offspring.copy_segment(haps[cur], ohap, prev, bp);
-            prev = bp;
-            cur ^= 1;
-        }
-        offspring.copy_segment(haps[cur], ohap, prev, L);
-    }
-
-private:
-    // Draw sorted breakpoints in [1, L-1].
-    [[nodiscard]] std::vector<SiteIndex>
-    draw_breakpoints(std::size_t L, std::mt19937_64& rng) const {
+    /// Sorted breakpoints in [1, L-1].
+    [[nodiscard]] std::vector<SiteIndex> breakpoints(std::size_t L, std::mt19937_64& rng) const {
         if (expected_breakpoints <= 0.0 || L < 2) return {};
         std::poisson_distribution<std::size_t> ndist(expected_breakpoints);
         std::uniform_int_distribution<SiteIndex> pos_dist(1, L - 1);
 
-        std::size_t n = ndist(rng);
-        std::vector<SiteIndex> bps;
-        bps.reserve(n);
-        for (std::size_t i = 0; i < n; ++i) bps.push_back(pos_dist(rng));
+        std::vector<SiteIndex> bps(ndist(rng));
+        for (SiteIndex& bp : bps) bp = pos_dist(rng);
+        return detail::sorted_unique(std::move(bps));
+    }
 
-        std::sort(bps.begin(), bps.end());
-        // Remove duplicates.
-        bps.erase(std::unique(bps.begin(), bps.end()), bps.end());
-        return bps;
+    template <typename Storage>
+    void operator()(const Storage& parents, Storage& offspring,
+                    std::size_t phap0, std::size_t phap1, std::size_t ohap,
+                    std::mt19937_64& rng) const
+    {
+        detail::copy_alternating(parents, offspring, phap0, phap1, ohap,
+                                 breakpoints(parents.num_sites(), rng));
     }
 };
 
@@ -268,47 +244,17 @@ private:
 struct MappedCrossover {
     RecombinationMap rmap;
 
-    // ── Dense ───────────────────────────────────────────────────────────────
-    void operator()(const DenseHaplotypes& parents, DenseHaplotypes& offspring,
-                    std::size_t phap0, std::size_t phap1,
-                    std::size_t ohap,
-                    std::mt19937_64& rng) const
-    {
-        const std::size_t L = parents.num_sites();
-        auto bps = draw_mapped_breakpoints(rmap, rng);
-
-        const AlleleID* src[2] = { parents.hap_ptr(phap0),
-                                   parents.hap_ptr(phap1) };
-        AlleleID* dst = offspring.offspring_hap_ptr(ohap);
-
-        std::size_t cur = 0;
-        std::size_t prev = 0;
-        for (auto bp : bps) {
-            std::memcpy(dst + prev, src[cur] + prev, (bp - prev) * sizeof(AlleleID));
-            prev = bp;
-            cur ^= 1;
-        }
-        std::memcpy(dst + prev, src[cur] + prev, (L - prev) * sizeof(AlleleID));
+    [[nodiscard]] std::vector<SiteIndex> breakpoints(std::size_t /*L*/, std::mt19937_64& rng) const {
+        return draw_mapped_breakpoints(rmap, rng);
     }
 
-    // ── Sparse ──────────────────────────────────────────────────────────────
-    void operator()(const SparseVariants& /*parents*/, SparseVariants& offspring,
-                    std::size_t phap0, std::size_t phap1,
-                    std::size_t ohap,
+    template <typename Storage>
+    void operator()(const Storage& parents, Storage& offspring,
+                    std::size_t phap0, std::size_t phap1, std::size_t ohap,
                     std::mt19937_64& rng) const
     {
-        const std::size_t L = offspring.num_sites();
-        auto bps = draw_mapped_breakpoints(rmap, rng);
-
-        std::size_t haps[2] = { phap0, phap1 };
-        std::size_t cur = 0;
-        SiteIndex prev = 0;
-        for (auto bp : bps) {
-            offspring.copy_segment(haps[cur], ohap, prev, bp);
-            prev = bp;
-            cur ^= 1;
-        }
-        offspring.copy_segment(haps[cur], ohap, prev, L);
+        detail::copy_alternating(parents, offspring, phap0, phap1, ohap,
+                                 breakpoints(parents.num_sites(), rng));
     }
 };
 

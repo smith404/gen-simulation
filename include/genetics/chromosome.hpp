@@ -7,6 +7,9 @@
 //
 //   ChromosomeSpec    — describes one chromosome (length, type, recomb rates)
 //   GenomeSpec        — describes the full genome (vector of ChromosomeSpecs)
+//   ChromosomeRecombination — recombination policy for Population
+//   ChromosomeFitness — fitness policy that knows which copies exist
+//   ChromosomeCopies  — the existing copies of one chromosome, for statistics
 //   MultiChromGenome  — dense storage for a multi-chromosome diploid genome
 //                       with per-chromosome double-buffered DenseHaplotypes
 //
@@ -16,23 +19,50 @@
 //   Y          — present only in males (hemizygous)
 //   Mito       — haploid, maternally inherited, no recombination
 //
-// This module integrates with the existing single-chromosome storage by
-// treating each chromosome's data as an independent DenseHaplotypes block.
-// The recombination policy is applied per-chromosome, and chromosomes
-// segregate independently (free recombination = independent assortment).
+// All chromosomes lie one after the other in the same storage.  Recombination is
+// applied per chromosome, and chromosomes segregate independently.
+//
+// To simulate several chromosomes, give a Population a ChromosomeRecombination:
+//
+//   Population<DenseHaplotypes, DFEMutation, ChromosomeRecombination, ChromosomeFitness>
+//       pop(N, genome.total_sites(), mutation, ChromosomeRecombination{genome},
+//           ChromosomeFitness{genome}, table);
+//
+// With sex chromosomes, also call pop.assign_sex(0.5, rng) and use a mating
+// system with a mother and a father, such as SexualMating.  MultiChromGenome is
+// for hand-written generation loops.
+//
+// Haplotype 2i of individual i comes from its mother, 2i+1 from its father.
+// Chromosomes with a single copy are stored where they came from, and the
+// other slot is filled with kRefAllele:
+//
+//                    haplotype 2i (maternal)   haplotype 2i+1 (paternal)
+//   X, daughter      X                         X
+//   X, son           X                         –
+//   Y, daughter      –                         –
+//   Y, son           –                         Y
+//   Mitochondrial    mtDNA                     –
+//
+// Follow this layout when setting up founders; anything in a slot marked – is
+// never transmitted.  For ZW species, swap the roles of the sexes.
 // =============================================================================
 #pragma once
 
 #include "allele_table.hpp"
+#include "concepts.hpp"
 #include "dense_haplotypes.hpp"
 #include "recombination_model.hpp"
+#include "sparse_variants.hpp"
 #include "types.hpp"
 
 #include <algorithm>
 #include <cassert>
 #include <cstring>
+#include <concepts>
 #include <random>
 #include <stdexcept>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace gensim {
@@ -141,6 +171,249 @@ struct GenomeSpec {
     }
 };
 
+/// Does haplotype slot `hap` of an individual hold a copy of such a chromosome?
+/// Hermaphrodites are taken to have two X and no Y.
+[[nodiscard]] constexpr bool has_copy(ChromosomeType type, std::size_t hap, Sex sex) noexcept {
+    const bool maternal = hap % 2 == 0;
+    switch (type) {
+    case ChromosomeType::X:             return maternal || sex != Sex::Male;
+    case ChromosomeType::Y:             return !maternal && sex == Sex::Male;
+    case ChromosomeType::Mitochondrial: return maternal;
+    case ChromosomeType::Autosome:      break;
+    }
+    return true;
+}
+
+// ── ChromosomeRecombination ─────────────────────────────────────────────────
+/// Recombination policy for several chromosomes, including sex chromosomes and
+/// mitochondrial DNA.  Population passes it the sexes, which for an offspring
+/// is that of its record in Population::offspring_individuals(): slots keep
+/// their sex from one generation to the next.
+class ChromosomeRecombination {
+public:
+    explicit ChromosomeRecombination(GenomeSpec genome) : genome_{std::move(genome)} {
+        for (const ChromosomeSpec& c : genome_.chromosomes) {
+            const RecombinationMap map = c.effective_map();
+            if (map.endpoints.size() != map.rates.size() + 1 || map.endpoints.front() != 0 ||
+                map.endpoints.back() != c.num_sites)
+                throw std::invalid_argument("The recombination map of chromosome " + c.name +
+                                            " does not fit its number of sites");
+            has_sex_chromosomes_ |= c.type == ChromosomeType::X || c.type == ChromosomeType::Y;
+            Part part{total_, total_ + c.num_sites, c.type, map.total_map_length(), {}};
+            if (!c.recomb_map.endpoints.empty() && part.crossovers > 0 && c.num_sites > 1)
+                part.weights = map.cumulative_weights();
+            parts_.push_back(std::move(part));
+            total_ += c.num_sites;
+        }
+    }
+
+    [[nodiscard]] const GenomeSpec& genome() const noexcept { return genome_; }
+    [[nodiscard]] bool has_sex_chromosomes() const noexcept { return has_sex_chromosomes_; }
+
+    /// Sorted crossovers in chromosome `c`, as site indices in the genome.
+    [[nodiscard]] std::vector<SiteIndex> breakpoints(std::size_t c, std::mt19937_64& rng) const {
+        const Part& p = parts_[c];
+        if (p.crossovers <= 0.0 || p.end - p.begin < 2) return {};
+        std::vector<SiteIndex> bps(std::poisson_distribution<std::size_t>(p.crossovers)(rng));
+        for (SiteIndex& bp : bps) {
+            if (p.weights.empty()) {
+                bp = std::uniform_int_distribution<SiteIndex>(p.begin + 1, p.end - 1)(rng);
+            } else {
+                const double r = std::uniform_real_distribution<double>(0.0, p.weights.back())(rng);
+                const auto gap = std::lower_bound(p.weights.begin(), p.weights.end(), r) - p.weights.begin();
+                bp = std::min(p.begin + static_cast<SiteIndex>(gap) + 1, p.end - 1);
+            }
+        }
+        return detail::sorted_unique(std::move(bps));
+    }
+
+    /// Write one offspring haplotype: 2i from the mother or 2i+1 from the father
+    /// of offspring i.  For every chromosome, the parent's copies are recombined
+    /// starting with either.  A mother passes on a recombined X; a father passes
+    /// his X to daughters and his Y to sons.  Mitochondria come from the mother.
+    ///
+    /// `segments`, if given, receives where each part was copied from.
+    /// Throws std::invalid_argument if there are sex chromosomes and the sexes
+    /// are not a mother (Female) or a father (Male) with offspring of either sex.
+    template <typename Storage>
+    void gamete(Storage& storage, std::size_t parent, Sex parent_sex,
+                std::size_t offspring_hap, Sex offspring_sex, std::mt19937_64& rng,
+                std::vector<InheritedSegment>* segments = nullptr) const
+    {
+        const bool is_maternal = offspring_hap % 2 == 0;
+        if (storage.num_sites() != total_)
+            throw std::invalid_argument("The number of sites does not match the chromosomes");
+        if (has_sex_chromosomes_ &&
+            (parent_sex != (is_maternal ? Sex::Female : Sex::Male) ||
+             offspring_sex == Sex::Hermaphrodite))
+            throw std::invalid_argument("Sex chromosomes need a female mother, a male "
+                                        "father, and male or female offspring");
+
+        const std::size_t maternal = 2 * parent, paternal = maternal + 1;
+        auto copy = [&](SiteIndex begin, SiteIndex end, std::size_t hap) {
+            storage.copy_segment(hap, offspring_hap, begin, end);
+            if (segments && begin < end) segments->push_back({begin, end, hap});
+        };
+        for (std::size_t c = 0; c < parts_.size(); ++c) {
+            const Part& p = parts_[c];
+            if (!has_copy(p.type, offspring_hap, offspring_sex)) {
+                clear(storage, offspring_hap, p);
+            } else if (p.type == ChromosomeType::Autosome ||
+                       (p.type == ChromosomeType::X && is_maternal)) {
+                const bool flip = std::bernoulli_distribution(0.5)(rng);
+                detail::for_each_segment(breakpoints(c, rng), p.begin, p.end,
+                                         flip ? paternal : maternal,
+                                         flip ? maternal : paternal, copy);
+            } else {                       // the parent's only copy
+                copy(p.begin, p.end, p.type == ChromosomeType::Y ? paternal : maternal);
+            }
+        }
+    }
+
+    /// Throws std::invalid_argument if a clone would have the wrong chromosomes.
+    void check_clone(Sex parent_sex, Sex offspring_sex) const {
+        if (has_sex_chromosomes_ &&
+            (parent_sex != offspring_sex || parent_sex == Sex::Hermaphrodite))
+            throw std::invalid_argument("With sex chromosomes, a clone needs the sex of its parent");
+    }
+
+    /// Undo mutations in offspring slots that hold no copy of a chromosome.
+    template <typename Storage>
+    void clear_missing_copies(Storage& storage, const std::vector<Individual>& offspring) const {
+        for (const Part& p : parts_) {
+            if (p.type == ChromosomeType::Autosome) continue;
+            for (std::size_t h = 0; h < 2 * offspring.size(); ++h)
+                if (!has_copy(p.type, h, offspring[h / 2].sex)) clear(storage, h, p);
+        }
+    }
+
+private:
+    struct Part {
+        SiteIndex begin, end;
+        ChromosomeType type;
+        double crossovers;             // expected number
+        std::vector<double> weights;   // cumulative, per gap between sites; empty if uniform
+    };
+
+    template <typename Storage>
+    static void clear(Storage& storage, std::size_t hap, const Part& p) {
+        if constexpr (PointerAccessStorage<Storage>) {
+            std::fill(storage.offspring_hap_ptr(hap) + p.begin,
+                      storage.offspring_hap_ptr(hap) + p.end, kRefAllele);
+        } else if constexpr (std::same_as<Storage, SparseVariants>) {
+            auto& variants = storage.back_variants();
+            auto it = std::lower_bound(variants.begin(), variants.end(), p.begin,
+                                       [](const Variant& v, SiteIndex s) { return v.pos < s; });
+            for (; it != variants.end() && it->pos < p.end; ++it) it->alleles[hap] = kRefAllele;
+        } else {
+            for (SiteIndex s = p.begin; s < p.end; ++s)
+                if (storage.offspring_get(hap, s) != kRefAllele)
+                    storage.offspring_set(hap, s, kRefAllele);
+        }
+    }
+
+    GenomeSpec        genome_;
+    std::vector<Part> parts_;
+    std::size_t       total_ = 0;
+    bool              has_sex_chromosomes_ = false;
+};
+
+// ── ChromosomeFitness ───────────────────────────────────────────────────────
+/// MultiplicativeFitness or AdditiveFitness for several chromosomes.  The only
+/// difference: an allele on a chromosome with a single copy, such as a male's X,
+/// has its full effect s, whatever its dominance.
+struct ChromosomeFitness {
+    GenomeSpec genome;
+    bool       additive = false;
+
+    template <typename Storage>
+    [[nodiscard]] Fitness operator()(const Storage& storage, std::size_t ind,
+                                     const AlleleTable& table, const Individual& who) const
+    {
+        double w = 1.0;
+        auto apply = [&](double effect) {
+            if (additive) w += effect;
+            else          w *= std::max(1.0 + effect, 0.0);
+        };
+        auto site = [&](AlleleID a, AlleleID b, bool single) {
+            if (single || a == b) {
+                const AlleleID x = a != kRefAllele ? a : b;
+                if (x != kRefAllele) apply(table[x].sel_coeff);
+            } else {
+                for (const AlleleID x : {a, b})
+                    if (x != kRefAllele) apply(table[x].dominance_h * table[x].sel_coeff);
+            }
+        };
+
+        [[maybe_unused]] std::size_t next = 0;      // in storage.variants()
+        SiteIndex begin = 0;
+        for (const ChromosomeSpec& c : genome.chromosomes) {
+            const SiteIndex end = begin + c.num_sites;
+            const bool single = !(has_copy(c.type, 0, who.sex) && has_copy(c.type, 1, who.sex));
+            if constexpr (std::same_as<Storage, SparseVariants>) {
+                const auto& v = storage.variants();
+                for (; next < v.size() && v[next].pos < end; ++next)
+                    site(v[next].alleles[2 * ind], v[next].alleles[2 * ind + 1], single);
+            } else if constexpr (PointerAccessStorage<Storage>) {
+                const AlleleID* a = storage.hap_ptr(2 * ind);
+                const AlleleID* b = storage.hap_ptr(2 * ind + 1);
+                for (SiteIndex s = begin; s < end; ++s)
+                    if ((a[s] | b[s]) != kRefAllele) site(a[s], b[s], single);
+            } else {
+                for (SiteIndex s = begin; s < end; ++s)
+                    site(storage.get(2 * ind, s), storage.get(2 * ind + 1, s), single);
+            }
+            begin = end;
+        }
+        return std::max(w, 0.0);
+    }
+};
+
+// ── ChromosomeCopies ────────────────────────────────────────────────────────
+/// The existing copies of one chromosome, e.g. one Y per male.  Works with the
+/// functions of statistics.hpp and ld.hpp; sites count from the start of the
+/// chromosome.
+class ChromosomeCopies {
+public:
+    template <typename Storage>
+    ChromosomeCopies(const Storage& storage, const GenomeSpec& genome,
+                     std::size_t chromosome, const std::vector<Individual>& individuals)
+    {
+        if (genome.total_sites() != storage.num_sites() ||
+            individuals.size() != storage.num_individuals())
+            throw std::invalid_argument("The genome or the individuals do not match the genotypes");
+        const ChromosomeSpec& c = genome.chromosomes.at(chromosome);
+        const SiteIndex begin = genome.chromosome_offset(chromosome);
+        sites_ = c.num_sites;
+        for (std::size_t h = 0; h < 2 * individuals.size(); ++h)
+            if (has_copy(c.type, h, individuals[h / 2].sex)) source_.push_back(h);
+        alleles_.reserve(source_.size() * sites_);
+        for (const std::size_t h : source_)
+            for (SiteIndex s = begin; s < begin + sites_; ++s) alleles_.push_back(storage.get(h, s));
+    }
+
+    [[nodiscard]] std::size_t num_haplotypes() const noexcept { return source_.size(); }
+    [[nodiscard]] std::size_t num_sites()      const noexcept { return sites_; }
+    [[nodiscard]] AlleleID get(std::size_t copy, SiteIndex site) const noexcept {
+        return alleles_[copy * sites_ + site];
+    }
+    /// The haplotype in the population that a copy is from.
+    [[nodiscard]] std::size_t source_haplotype(std::size_t copy) const { return source_.at(copy); }
+
+    [[nodiscard]] std::size_t count_segregating_sites() const noexcept {
+        std::size_t n = 0;
+        for (SiteIndex s = 0; s < sites_; ++s)
+            for (std::size_t h = 1; h < source_.size(); ++h)
+                if (get(h, s) != get(0, s)) { ++n; break; }
+        return n;
+    }
+
+private:
+    std::size_t              sites_ = 0;
+    std::vector<std::size_t> source_;
+    std::vector<AlleleID>    alleles_;
+};
+
 // ── MultiChromGenome ────────────────────────────────────────────────────────
 /// Multi-chromosome diploid genome storage.
 ///
@@ -148,19 +421,7 @@ struct GenomeSpec {
 /// chromosomes are laid out contiguously.  The GenomeSpec provides the
 /// boundaries.
 ///
-/// Haplotype 2i of individual i comes from its mother, 2i+1 from its father.
-/// Chromosomes with a single copy are stored where they came from, and the
-/// other slot is filled with kRefAllele:
-///
-///                    haplotype 2i (maternal)   haplotype 2i+1 (paternal)
-///   X, daughter      X                         X
-///   X, son           X                         –
-///   Y, daughter      –                         –
-///   Y, son           –                         Y
-///   Mitochondrial    mtDNA                     –
-///
-/// Follow this layout when setting up founders; anything in a slot marked –
-/// is never transmitted.  For ZW species, swap the roles of the sexes.
+/// See the top of this file for the layout.
 ///
 /// This class handles:
 ///   - Per-chromosome recombination with independent assortment
@@ -169,15 +430,15 @@ struct GenomeSpec {
 class MultiChromGenome {
 public:
     MultiChromGenome(std::size_t N, const GenomeSpec& spec)
-        : spec_{spec}
+        : recombination_{spec}
         , N_{N}
         , storage_{N, spec.total_sites()}
     {}
 
     // ── Accessors ───────────────────────────────────────────────────────────
-    [[nodiscard]] const GenomeSpec& spec() const noexcept { return spec_; }
+    [[nodiscard]] const GenomeSpec& spec() const noexcept { return recombination_.genome(); }
     [[nodiscard]] std::size_t num_individuals() const noexcept { return N_; }
-    [[nodiscard]] std::size_t total_sites() const noexcept { return spec_.total_sites(); }
+    [[nodiscard]] std::size_t total_sites() const noexcept { return spec().total_sites(); }
     [[nodiscard]] DenseHaplotypes& storage() noexcept { return storage_; }
     [[nodiscard]] const DenseHaplotypes& storage() const noexcept { return storage_; }
 
@@ -188,7 +449,7 @@ public:
                                std::size_t chrom_idx,
                                std::size_t site_in_chrom) const
     {
-        std::size_t flat = spec_.chromosome_offset(chrom_idx) + site_in_chrom;
+        std::size_t flat = spec().chromosome_offset(chrom_idx) + site_in_chrom;
         return storage_.get(haplotype, flat);
     }
 
@@ -198,7 +459,7 @@ public:
                        std::size_t site_in_chrom,
                        AlleleID allele)
     {
-        std::size_t flat = spec_.chromosome_offset(chrom_idx) + site_in_chrom;
+        std::size_t flat = spec().chromosome_offset(chrom_idx) + site_in_chrom;
         storage_.offspring_set(haplotype, flat, allele);
     }
 
@@ -212,32 +473,13 @@ public:
                                std::size_t offspring_hap,
                                std::mt19937_64& rng)
     {
-        const auto& cs = spec_.chromosomes[chrom_idx];
-        std::size_t offset = spec_.chromosome_offset(chrom_idx);
-        std::size_t L = cs.num_sites;
-
-        // Draw breakpoints using the chromosome's map.
-        auto rmap = cs.effective_map();
-        auto bps = draw_mapped_breakpoints(rmap, rng);
-
-        const AlleleID* src[2] = {
-            storage_.hap_ptr(parent_hap0) + offset,
-            storage_.hap_ptr(parent_hap1) + offset
-        };
-        AlleleID* dst = storage_.offspring_hap_ptr(offspring_hap) + offset;
-
-        std::size_t cur = 0;
-        std::size_t prev = 0;
-        for (auto bp : bps) {
-            if (bp > L) bp = L;
-            if (bp <= prev) continue;
-            std::memcpy(dst + prev, src[cur] + prev,
-                        (bp - prev) * sizeof(AlleleID));
-            prev = bp;
-            cur ^= 1;
-        }
-        std::memcpy(dst + prev, src[cur] + prev,
-                    (L - prev) * sizeof(AlleleID));
+        const std::size_t begin = spec().chromosome_offset(chrom_idx);
+        detail::for_each_segment(recombination_.breakpoints(chrom_idx, rng), begin,
+                                 begin + spec().chromosomes[chrom_idx].num_sites,
+                                 parent_hap0, parent_hap1,
+                                 [&](SiteIndex from, SiteIndex to, std::size_t hap) {
+            storage_.copy_segment(hap, offspring_hap, from, to);
+        });
     }
 
     // ── Full-genome meiosis with independent assortment ─────────────────────
@@ -267,49 +509,8 @@ public:
         if ((offspring_hap % 2 == 0) != is_maternal)
             throw std::invalid_argument("The maternal gamete belongs in haplotype 2i "
                                         "and the paternal one in 2i+1");
-        if (has_sex_chromosomes() &&
-            (parent_sex != (is_maternal ? Sex::Female : Sex::Male) ||
-             offspring_sex == Sex::Hermaphrodite))
-            throw std::invalid_argument("Sex chromosomes need a female mother, a male "
-                                        "father, and male or female offspring");
-
-        std::bernoulli_distribution coin(0.5);
-        const std::size_t maternal = 2 * parent_idx, paternal = maternal + 1;
-
-        // Recombine the parent's two copies, starting with either.
-        auto recombine = [&](std::size_t ci) {
-            const bool flip = coin(rng);
-            recombine_chromosome(ci, flip ? paternal : maternal,
-                                 flip ? maternal : paternal, offspring_hap, rng);
-        };
-
-        for (std::size_t ci = 0; ci < spec_.num_chromosomes(); ++ci) {
-            switch (spec_.chromosomes[ci].type) {
-            case ChromosomeType::Autosome:
-                recombine(ci);
-                break;
-            case ChromosomeType::X:
-                if (is_maternal)
-                    recombine(ci);
-                else if (offspring_sex == Sex::Female)
-                    copy_chromosome(ci, maternal, offspring_hap);  // his X is from his mother
-                else
-                    fill_chromosome_ref(ci, offspring_hap);
-                break;
-            case ChromosomeType::Y:
-                if (!is_maternal && offspring_sex == Sex::Male)
-                    copy_chromosome(ci, paternal, offspring_hap);  // his Y is from his father
-                else
-                    fill_chromosome_ref(ci, offspring_hap);
-                break;
-            case ChromosomeType::Mitochondrial:
-                if (is_maternal)
-                    copy_chromosome(ci, maternal, offspring_hap);
-                else
-                    fill_chromosome_ref(ci, offspring_hap);
-                break;
-            }
-        }
+        recombination_.gamete(storage_, parent_idx, parent_sex, offspring_hap,
+                              offspring_sex, rng);
     }
 
     /// Produce both haplotypes of offspring `offspring_idx`.
@@ -329,37 +530,9 @@ public:
     }
 
 private:
-    [[nodiscard]] bool has_sex_chromosomes() const noexcept {
-        return std::any_of(spec_.chromosomes.begin(), spec_.chromosomes.end(),
-            [](const ChromosomeSpec& c) {
-                return c.type == ChromosomeType::X || c.type == ChromosomeType::Y;
-            });
-    }
-
-    /// Copy one chromosome from a parent haplotype to an offspring haplotype
-    /// without recombination.
-    void copy_chromosome(std::size_t chrom_idx,
-                          std::size_t src_hap,
-                          std::size_t dst_hap)
-    {
-        std::size_t offset = spec_.chromosome_offset(chrom_idx);
-        std::size_t L = spec_.chromosomes[chrom_idx].num_sites;
-        const AlleleID* src = storage_.hap_ptr(src_hap) + offset;
-        AlleleID* dst = storage_.offspring_hap_ptr(dst_hap) + offset;
-        std::memcpy(dst, src, L * sizeof(AlleleID));
-    }
-
-    /// Fill a chromosome region in the offspring buffer with reference allele.
-    void fill_chromosome_ref(std::size_t chrom_idx, std::size_t hap) {
-        std::size_t offset = spec_.chromosome_offset(chrom_idx);
-        std::size_t L = spec_.chromosomes[chrom_idx].num_sites;
-        AlleleID* dst = storage_.offspring_hap_ptr(hap) + offset;
-        std::fill(dst, dst + L, kRefAllele);
-    }
-
-    GenomeSpec        spec_;
-    std::size_t       N_;
-    DenseHaplotypes   storage_;
+    ChromosomeRecombination recombination_;
+    std::size_t             N_;
+    DenseHaplotypes         storage_;
 };
 
 }  // namespace gensim

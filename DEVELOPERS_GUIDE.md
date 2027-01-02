@@ -120,7 +120,7 @@ done
 | Program | Checks |
 |---------|--------|
 | `test_inheritance` | Mendelian transmission, neutral diversity against theory, selection policies with every mating system, cloning versus selfing |
-| `test_chromosome` | X, Y and mitochondrial DNA along lines of descent, independent assortment |
+| `test_chromosome` | X, Y and mitochondrial DNA along lines of descent and in simulations, drift, fitness, exports |
 | `test_demographics` | Population-size schedules; genotypes, mutation, sexes and drift while the size changes |
 | `test_migration` | Where parents come from, for every mating system; Fst against theory; empty demes, checkpoints |
 | `test_statistics` | Statistics against brute-force calculations and theory |
@@ -255,6 +255,10 @@ concept ElementAccessStorage = HaplotypeStorage<S> &&
         { s.offspring_set(hap, site, a) };
     };
 ```
+
+#### `HaplotypeSample<S>`
+
+What the statistics and LD functions need: `num_sites()`, `num_haplotypes()`, `get()` and `count_segregating_sites()`. Every `ElementAccessStorage` is one, and so is `ChromosomeCopies`, which may hold an odd number of haplotypes.
 
 #### Policy concepts
 
@@ -509,6 +513,10 @@ struct RecombinationMap {
 
 Policies start copying from `hap0`. `Population::recombine()` randomises which parental haplotype is passed first, so that both are transmitted equally often at every site. If you call a policy directly, you must do the same.
 
+The built-in policies also have `breakpoints(num_sites, rng)`, the sorted sites where copying switches to the other haplotype. `Population::recombine()` uses it when asked for the `InheritedSegment`s, i.e. which parental haplotype each part of a gamete came from. Give your own policy this function if you need them.
+
+For several chromosomes, use `ChromosomeRecombination` ([section 13](#13-multi-chromosome-genomes)).
+
 ### Example: recombination hotspot
 
 ```cpp
@@ -641,7 +649,28 @@ sim.run(100);
 
 **Header:** `chromosome.hpp`
 
-Real organisms have multiple chromosomes with free recombination between them. This module models multi-chromosome genome architecture with sex chromosome inheritance.
+Simulates several chromosomes that are inherited independently, including sex chromosomes and mitochondrial DNA. All chromosomes lie one after the other in the same storage.
+
+### In a simulation
+
+```cpp
+auto genome = GenomeSpec::uniform_autosomes(22, 500, 1e-3);
+genome.add_sex_chromosomes(300, 60);
+genome.add_mitochondrial(50);
+
+using Pop = Population<DenseHaplotypes, DFEMutation, ChromosomeRecombination, ChromosomeFitness>;
+Pop pop(200, genome.total_sites(), DFEMutation{1e-5}, ChromosomeRecombination{genome},
+        ChromosomeFitness{genome}, table);
+pop.assign_sex(0.5, rng);
+
+AdvancedSimulation<Pop, FitnessProportionate, SexualMating> sim(pop, 42);
+sim.run(1000);
+```
+
+- **`ChromosomeRecombination`** is the recombination policy. It works with both storage backends and everything `AdvancedSimulation` offers. Mutations in slots without a copy, such as the Y of a female, are removed.
+- **`ChromosomeFitness{genome, additive}`** is `MultiplicativeFitness`, or `AdditiveFitness` if `additive` is true, except that an allele on a chromosome with a single copy has its full effect `s`. The standard policies would treat it as heterozygous. So do the trait models: a single copy counts as one copy.
+- **Sexes.** With sex chromosomes, every individual needs a sex, and the mating system must return the mother first, as `SexualMating` and `MonogamousMating` do. Otherwise a step throws `std::invalid_argument`. An offspring has the sex of its slot, so the number of each sex stays the same while the population size does. Do not change `Individual::sex` during a run.
+- **Statistics.** Slots without a copy hold the reference allele, so statistics of the whole storage are wrong for X, Y and mtDNA. Use `ChromosomeCopies(storage, genome, chromosome, individuals)`, which works with the functions of `statistics.hpp` and `ld.hpp`. Likewise, garbage collection never sees an allele as fixed if some individuals have no copy.
 
 ### ChromosomeSpec
 
@@ -679,7 +708,7 @@ struct GenomeSpec {
 
 ### MultiChromGenome
 
-Wraps a single flat `DenseHaplotypes` with per-chromosome views. Each chromosome occupies a contiguous range of sites in the flat storage.
+For hand-written generation loops: a `DenseHaplotypes` with access per chromosome.
 
 ```cpp
 class MultiChromGenome {
@@ -718,15 +747,11 @@ public:
 | Y | Reference | Copied to sons; reference in daughters |
 | Mitochondrial | Copied | Reference |
 
-A male's X is therefore in haplotype 2i and his Y in 2i+1. Founders must follow the same layout. `meiosis()` throws `std::invalid_argument` if a gamete is put in the wrong slot, or if the genome has sex chromosomes and the sexes do not fit. For ZW species, swap the roles of the sexes.
+The same holds in a `Population`. A male's X is therefore in haplotype 2i and his Y in 2i+1. Founders must follow the same layout. `meiosis()` throws `std::invalid_argument` if a gamete is put in the wrong slot, or if the genome has sex chromosomes and the sexes do not fit. For ZW species, swap the roles of the sexes.
 
-### Example: human-like genome
+### Example: a hand-written loop
 
 ```cpp
-auto genome = GenomeSpec::uniform_autosomes(22, 5000, 1e-4);
-genome.add_sex_chromosomes(3000, 600);
-genome.add_mitochondrial(500);
-
 MultiChromGenome mcg(100, genome);  // 100 individuals
 // For each offspring i:
 mcg.reproduce(mother, father, i, offspring_sex, rng);
@@ -1318,13 +1343,13 @@ S, π, θ_W, Tajima's D and heterozygosity compare alleles with each other. They
 ### Generic versions (concept-constrained)
 
 ```cpp
-template <ElementAccessStorage Storage>
+template <HaplotypeSample Storage>
 auto compute_sfs(const Storage& s) → vector<size_t>;
 
-template <ElementAccessStorage Storage>
+template <HaplotypeSample Storage>
 double compute_pi(const Storage& s);
 
-template <ElementAccessStorage Storage>
+template <HaplotypeSample Storage>
 auto compute_summary(const Storage& s) → SummaryStats;
 ```
 
@@ -1542,6 +1567,8 @@ struct VCFOptions {
     std::string source      = "gensim";
     bool        phased      = true;
     size_t      ploidy      = 2;
+    GenomeSpec  genome;                    // chromosomes, instead of contig_name
+    std::vector<Individual> individuals;   // their sexes say who has which copies
 };
 
 void write_vcf(std::ostream& out, const DenseHaplotypes& storage,
@@ -1569,10 +1596,11 @@ For programs that read the output of **ms**. Writes the sites where some haploty
 ```cpp
 void write_ped(std::ostream& out, const DenseHaplotypes& storage,
                const std::vector<Individual>& inds = {},
-               const std::string& family_id = "FAM1");
+               const std::string& family_id = "FAM1", const GenomeSpec& genome = {});
 void write_map(std::ostream& out, size_t num_sites, const std::string& chrom = "1");
+void write_map(std::ostream& out, const GenomeSpec& genome);
 bool write_plink(const std::string& basename, const DenseHaplotypes& storage,
-                  const std::vector<Individual>& inds = {});
+                  const std::vector<Individual>& inds = {}, const GenomeSpec& genome = {});
 ```
 
 Writes `.ped` and `.map` files. Alleles encoded as 1 (ref) / 2 (alt). Sex is encoded from `Individual::sex`, and the family ID is `Pop1`, `Pop2`, … for individuals that belong to a deme.
@@ -1581,10 +1609,20 @@ Writes `.ped` and `.map` files. Alleles encoded as 1 (ref) / 2 (alt). Sex is enc
 
 ```cpp
 bool write_eigenstrat(const std::string& basename, const DenseHaplotypes& storage,
-                       const std::vector<Individual>& inds = {});
+                       const std::vector<Individual>& inds = {}, const GenomeSpec& genome = {});
 ```
 
 Writes three files: `.geno` (copies of the **reference** allele, as the format requires), `.snp` (SNP info, with placeholder bases A = reference, T = other) and `.ind` (individual info, with the deme as population label). Compatible with **SmartPCA**, **EIGENSOFT**.
+
+### Several chromosomes
+
+Pass the `GenomeSpec` and the individuals to the exporters. Positions then count from the start of each chromosome, and the sexes determine who has which copies:
+
+| | One copy, e.g. a male's X | No copy, e.g. a female's Y |
+|---|---|---|
+| VCF | Haploid genotype: `1` | `.` |
+| PLINK | Written twice: `2 2` | `0 0` (missing) |
+| EIGENSTRAT | `2` or `0` | `9` (missing) |
 
 ### Genotype matrix (tab-separated)
 
@@ -1842,7 +1880,7 @@ for (int t = 0; t < num_threads; ++t)
 | `json.hpp` | JSON values, parser and writer |
 | `web/index.html` | The page: plain HTML, CSS and JavaScript, no build step. Read from disk for every request, so reloading the browser shows an edit |
 
-**How it works.** The library fixes its models at compile time. `Engine` uses one `Population` type whose policies can be adjusted at run time: `DFEMutation` with a `MixtureDFE`, `MultiBreakpoint`, `LiveFitness` and `LiveMating`. The page drives the simulation: each `/api/advance` request runs some generations within a time budget and returns samples. Nothing runs between requests.
+**How it works.** The library fixes its models at compile time. `Engine` uses one `Population` type whose policies can be adjusted at run time: `DFEMutation` with a `MixtureDFE`, `LiveRecombination`, `LiveFitness` and `LiveMating`. The page drives the simulation: each `/api/advance` request runs some generations within a time budget and returns samples. Nothing runs between requests.
 
 **Repeatable runs.** Results depend only on the settings and on the events with their generations, never on timing, sampling or the number of threads. Keep it that way when adding features: draw random numbers for events from `Replicate::event_rng`, and change a running simulation only through `Engine::apply()`, which logs the event. `test_repeatable` checks this.
 
@@ -1865,17 +1903,17 @@ for (int t = 0; t < num_threads; ++t)
 | Header | Primary exports |
 |--------|----------------|
 | `types.hpp` | `AlleleID`, `Sex`, `ChromosomeType`, `Individual`, `Position2D` |
-| `concepts.hpp` | 9 C++20 concepts |
+| `concepts.hpp` | C++20 concepts |
 | `allele_table.hpp` | `AlleleInfo`, `AlleleState`, `AlleleTable` |
 | `dense_haplotypes.hpp` | `DenseHaplotypes` |
 | `sparse_variants.hpp` | `Variant`, `SparseVariants` |
 | `dfe.hpp` | 6 DFE types, `DFEVariant`, `MixtureDFE` |
 | `mutation_model.hpp` | `BernoulliInfiniteAlleles`, `BernoulliFiniteAlleles`, `DFEMutation` |
-| `recombination_model.hpp` | `RecombinationMap`, `SingleCrossover`, `MultiBreakpoint`, `MappedCrossover` |
+| `recombination_model.hpp` | `RecombinationMap`, `SingleCrossover`, `MultiBreakpoint`, `MappedCrossover`, `InheritedSegment` |
 | `fitness_model.hpp` | `NeutralFitness`, `AdditiveFitness`, `MultiplicativeFitness`, `StabilizingSelectionFitness` |
 | `selection.hpp` | `FitnessProportionate`, `TournamentSelection`, `TruncationSelection`, `RankSelection`, `BoltzmannSelection` |
 | `mating_system.hpp` | 7 mating policies, `ParentPair`, `MatingSystemConcept` |
-| `chromosome.hpp` | `ChromosomeSpec`, `GenomeSpec`, `MultiChromGenome` |
+| `chromosome.hpp` | `ChromosomeSpec`, `GenomeSpec`, `ChromosomeRecombination`, `ChromosomeFitness`, `ChromosomeCopies`, `MultiChromGenome` |
 | `quantitative_trait.hpp` | 3 trait models, 3 trait fitness functions, `compute_trait_statistics`, `additive_genetic_variance`, `MovingOptimumSchedule`, `FrequencyDependentFitness` |
 | `mutation_rate_map.hpp` | `MutationRateMap`, `MutationTypeMap`, `MappedMutation`, `RegionalDFEMutation` |
 | `output_formats.hpp` | VCF, MS, PLINK, EIGENSTRAT, genotype matrix exporters |
