@@ -30,8 +30,10 @@ inline constexpr const char* kUsage =
     "      opened again later.  With --no-history they are kept only until\n"
     "      gensim ends.\n"
     "  gensim run SETTINGS.json [--generations G] [--every K] [--genotypes FILE]\n"
-    "             [--sample N] [--set NAME=VALUE,VALUE,...]...\n"
-    "      Run settings saved from the web page and print the results as CSV.\n"
+    "             [--sample N] [--set NAME=VALUE,VALUE,...]... [--format csv|tsv|jsonl]\n"
+    "      Run settings saved from the web page and print the results as CSV:\n"
+    "      a row for every replicate and sampled generation.  --format tsv\n"
+    "      separates the values by tabs; jsonl writes every row as a JSON object.\n"
     "      --genotypes saves the final genotypes.  The format follows from the\n"
     "      name: .vcf, .ms, .ped (PLINK), .geno (EIGENSTRAT) or .trees (tskit,\n"
     "      with the genealogy and all mutations).  With several\n"
@@ -41,6 +43,9 @@ inline constexpr const char* kUsage =
     "      --set changes a setting, such as N, mu or mating.  With several values\n"
     "      every one is run; with several --set, every combination.  The values\n"
     "      are added to the results as columns.\n"
+    "  gensim models\n"
+    "      List the models that a settings file can name in place of the\n"
+    "      standard simulation, with their settings and the columns they report.\n"
     "  gensim [N L G mu seed]\n"
     "      Run the demo of the library.\n"
     "  gensim help\n";
@@ -79,23 +84,105 @@ inline Variation parse_variation(const std::string& text) {
     return v;
 }
 
-/// One row per replicate and sampled generation, each starting with `prefix`.
-inline void write_csv(std::ostream& os, const Json& sample, const std::string& prefix = {}) {
-    auto cell = [&](const Json& x) { os << ',' << (x.is_null() ? std::string{} : x.dump()); };
-    const auto& pi = sample["pi"].array("pi");
-    for (std::size_t r = 0; r < pi.size(); ++r) {
-        os << prefix << sample["g"].dump() << ',' << r + 1;
-        cell(sample["n"]);
-        for (const char* key : {"pi", "seg", "w", "fis", "fst", "track", "trait_mean", "trait_var",
-                                "tajd", "h2", "pi_auto", "pi_x", "pi_y", "load_x", "load_y", "males"})
-            cell(sample[key].is_null() ? Json{} : sample[key].array(key)[r]);
-        os << '\n';
+/// How `gensim run` writes its table.
+enum class TableFormat { Csv, Tsv, JsonLines };
+
+[[nodiscard]] inline TableFormat table_format(const std::string& name) {
+    if (name == "csv") return TableFormat::Csv;
+    if (name == "tsv") return TableFormat::Tsv;
+    if (name == "jsonl") return TableFormat::JsonLines;
+    throw std::invalid_argument("--format must be csv, tsv or jsonl, not " + name);
+}
+
+/// The columns of the results after generation, replicate and individuals:
+/// their names in a table, and where they are in a sample.  With a model, its
+/// own columns.
+struct ResultColumns {
+    std::vector<std::string> names, keys;
+    bool of_model = false;
+
+    explicit ResultColumns(const ModelInfo* model = nullptr) : of_model(model != nullptr) {
+        if (model) {
+            for (const ModelColumn& c : model->columns) { names.push_back(c.key); keys.push_back(c.key); }
+            return;
+        }
+        names = {"pi", "segregating_sites", "mean_fitness", "fis", "fst", "tracked_frequency", "trait_mean", "trait_variance",
+                 "tajimas_d", "heritability", "pi_autosomes", "pi_x", "pi_y", "harmful_x", "harmful_y", "males"};
+        keys = {"pi", "seg", "w", "fis", "fst", "track", "trait_mean", "trait_var",
+                "tajd", "h2", "pi_auto", "pi_x", "pi_y", "load_x", "load_y", "males"};
+    }
+};
+
+/// The line of column names: `first` are those of the values given with --set.
+inline void write_header(std::ostream& os, const std::vector<std::string>& first, const ResultColumns& columns,
+                         TableFormat format) {
+    if (format == TableFormat::JsonLines) return;      // every line names its values
+    const char sep = format == TableFormat::Tsv ? '\t' : ',';
+    for (const std::string& name : first) os << name << sep;
+    os << "generation" << sep << "replicate" << sep << "individuals";
+    for (const std::string& name : columns.names) os << sep << name;
+    os << '\n';
+}
+
+/// One row per replicate for a sampled generation, each starting with the
+/// values `first`, which are called `first_names`.  A value that does not
+/// apply is left empty, or null in JSON.
+inline void write_rows(std::ostream& os, const Json& sample, const ResultColumns& columns, TableFormat format,
+                       const std::vector<std::string>& first = {}, const std::vector<std::string>& first_names = {}) {
+    const Json& source = columns.of_model ? sample["values"] : sample;
+    const std::size_t R = columns.keys.empty() ? 0 : source[columns.keys.front()].array("results").size();
+    const bool json = format == TableFormat::JsonLines;
+    const char sep = format == TableFormat::Tsv ? '\t' : ',';
+    for (std::size_t r = 0; r < R; ++r) {
+        bool begun = false;
+        auto cell = [&](const std::string& name, const std::string& text, bool quote = false) {
+            if (json) os << (begun ? "," : "{") << Json(name).dump() << ':' << (text.empty() ? "null" : quote ? Json(text).dump() : text);
+            else      os << (begun ? std::string(1, sep) : std::string{}) << text;
+            begun = true;
+        };
+        for (std::size_t k = 0; k < first.size(); ++k) {
+            bool number = true;                          // a value of --set: a number, or a word such as sexual
+            try { number = Json::parse(first[k]).is_number(); } catch (const std::invalid_argument&) { number = false; }
+            cell(first_names[k], first[k], !number);
+        }
+        cell("generation", sample["g"].dump());
+        cell("replicate", std::to_string(r + 1));
+        cell("individuals", sample["n"].dump());
+        for (std::size_t k = 0; k < columns.keys.size(); ++k) {
+            const Json& all = source[columns.keys[k]];
+            const Json& x = all.is_null() ? all : all.array("results")[r];
+            cell(columns.names[k], x.is_null() ? std::string{} : x.dump());
+        }
+        os << (json ? "}\n" : "\n");
+    }
+}
+
+/// Describe the models of models.hpp: what `gensim models` prints.
+inline void list_models(std::ostream& os) {
+    os << "Models to run in place of the standard simulation.  In a settings file:\n"
+          "  {\"settings\": {\"model\": \"gene_drive\", \"N\": 2000, \"cost\": 0.4}, \"generations\": 80}\n"
+          "Settings left out have the values below.\n";
+    const Json all = describe_models();
+    for (const Json& m : all.array("models")) {
+        os << "\n" << m["id"].string("id") << "\n  " << m["question"].string("question") << "\n  Settings:\n";
+        for (const Json& p : m["params"].array("params"))
+        {
+            std::string label = p["label"].string("label");          // without the range that the page shows
+            if (const auto at = label.rfind(" ("); at != label.npos && label.back() == ')') label.erase(at);
+            os << "    " << p["key"].string("key") << " = " << p["value"].dump() << "   " << label
+               << ", " << p["min"].dump() << " to " << p["max"].dump() << "\n";
+        }
+        os << "  Columns of the results:\n";
+        for (const Json& c : m["columns"].array("columns"))
+            os << "    " << c["key"].string("key") << "   " << c["meaning"].string("meaning") << "\n";
+        os << "  Genotypes: " << m["genotypes"].string("genotypes") << "\n";
     }
 }
 
 inline int run_settings(const std::string& file, double generations, double every,
                         const std::filesystem::path& genotypes = {},
-                        const std::vector<Variation>& variations = {}, std::size_t sample = 0) {
+                        const std::vector<Variation>& variations = {}, std::size_t sample = 0,
+                        TableFormat format = TableFormat::Csv) {
     if (!genotypes.empty()) (void)Engine::genotype_format(genotypes);   // before the long part
     std::ifstream in(file, std::ios::binary);
     if (!in) throw std::runtime_error("Cannot open " + file);
@@ -108,14 +195,24 @@ inline int run_settings(const std::string& file, double generations, double ever
     const std::size_t G = choose(generations, "generations", 1000), K = choose(every, "every", 10);
 
     // All combinations; the last variation changes fastest.
-    struct Case { Json setup; std::string prefix, name; };
-    std::vector<Case> cases{{setup, "", ""}};
-    std::string header;
+    struct Case { Json setup; std::vector<std::string> first; std::string name; };
+    std::vector<Case> cases{{setup, {}, ""}};
+    std::vector<std::string> first_names;
+    // A model of models.hpp has its own settings and columns.
+    const ModelEntry* model = nullptr;
+    if (!setup["settings"].is_null() && !setup["settings"]["model"].is_null()) {
+        const std::string& id = setup["settings"]["model"].string("model");
+        model = find_model(id);
+        if (!model) throw std::invalid_argument("There is no model called " + id + ": see `gensim models`");
+        if (genotypes.extension() == ".trees")
+            throw std::invalid_argument("This model does not record family trees: choose another format than .trees");
+    }
     for (std::size_t v = 0; v < variations.size(); ++v) {
         const auto& [key, values] = variations[v];
         for (std::size_t u = 0; u < v; ++u)
             if (variations[u].first == key) throw std::invalid_argument("--set " + key + " is given twice");
-        header += key + ",";
+        if (key == "model") throw std::invalid_argument("--set cannot change the model");
+        first_names.push_back(key);
         if (cases.size() * values.size() > 10000)
             throw std::invalid_argument("More than 10,000 combinations of settings");
         std::vector<Case> next;
@@ -126,7 +223,9 @@ inline int run_settings(const std::string& file, double generations, double ever
                 settings[key] = x;
                 changed["settings"] = std::move(settings);
                 const std::string text = x.is_string() ? x.string(key) : x.dump();
-                next.push_back({std::move(changed), c.prefix + text + ",",
+                std::vector<std::string> first = c.first;
+                first.push_back(text);
+                next.push_back({std::move(changed), std::move(first),
                                 c.name + (c.name.empty() ? "" : ", ") + key + "=" + text});
             }
         cases = std::move(next);
@@ -139,24 +238,24 @@ inline int run_settings(const std::string& file, double generations, double ever
     for (const Case& c : cases) {                      // find mistakes before the long part
         try {
             Settings s;
-            if (!c.setup["settings"].is_null()) s.assign(c.setup["settings"], false);
+            if (model) (void)model_values(*model, c.setup["settings"]);
+            else if (!c.setup["settings"].is_null()) s.assign(c.setup["settings"], false);
             if (!c.setup["events"].is_null()) Engine{c.setup};
         } catch (const std::invalid_argument& e) { throw std::invalid_argument(explain(c, e)); }
     }
 
-    std::cout << header
-              << "generation,replicate,individuals,pi,segregating_sites,mean_fitness,fis,fst,tracked_frequency,trait_mean,trait_variance,"
-                 "tajimas_d,heritability,pi_autosomes,pi_x,pi_y,harmful_x,harmful_y,males\n";
+    const ResultColumns columns(model ? &model->info : nullptr);
+    write_header(std::cout, first_names, columns, format);
     std::unique_ptr<Engine> last;
     for (std::size_t k = 0; k < cases.size(); ++k) {
         const Case& c = cases[k];
         if (cases.size() > 1) std::cerr << "[" << k + 1 << "/" << cases.size() << "] " << c.name << "\n";
         try {
             last = std::make_unique<Engine>(c.setup, genotypes.extension() == ".trees");
-            write_csv(std::cout, last->sample(), c.prefix);
+            write_rows(std::cout, last->sample(), columns, format, c.first, first_names);
             while (last->generation() < G && !last->extinct())
                 for (const Json& s : last->advance(std::min<std::size_t>(K, G - last->generation()), K))
-                    write_csv(std::cout, s, c.prefix);
+                    write_rows(std::cout, s, columns, format, c.first, first_names);
         } catch (const std::invalid_argument& e) { throw std::invalid_argument(explain(c, e)); }
         if (last->extinct())
             std::cerr << "All replicates were extinct by generation " << last->generation() << "\n";
@@ -205,7 +304,7 @@ inline int command_line(int argc, char* argv[]) {
     try {
         const std::vector<std::string> args(argv + 1, argv + argc);
         const std::string& command = args[0];
-        std::string file, web, genotypes;
+        std::string file, web, genotypes, format = "csv";
         std::filesystem::path runs = default_runs_folder();
         std::vector<Variation> variations;
         double port = 8080, generations = 0, every = 0, sample = 0;
@@ -213,6 +312,10 @@ inline int command_line(int argc, char* argv[]) {
 
         if (command == "help" || command == "--help" || command == "-h") {
             std::cout << kUsage;
+            return 0;
+        }
+        if (command == "models" && args.size() == 1) {
+            list_models(std::cout);
             return 0;
         }
         if (command != "serve" && command != "run") bad("Unknown command: " + command);
@@ -238,6 +341,7 @@ inline int command_line(int argc, char* argv[]) {
             else if (command == "run" && a == "--sample")      sample = number(1, 1e9);
             else if (command == "run" && a == "--set")         variations.push_back(parse_variation(value()));
             else if (command == "run" && a == "--genotypes")   genotypes = value();
+            else if (command == "run" && a == "--format")      format = value();
             else if (command == "run" && file.empty() && a[0] != '-') file = a;
             else bad("Unexpected argument: " + a);
         }
@@ -245,7 +349,7 @@ inline int command_line(int argc, char* argv[]) {
             return serve(static_cast<std::uint16_t>(port), web.empty() ? find_page(argv[0]) : std::filesystem::path(web), runs);
         if (file.empty()) bad("Which settings file?");
         if (sample > 0 && genotypes.empty()) bad("--sample needs --genotypes");
-        return run_settings(file, generations, every, genotypes, variations, std::size_t(sample));
+        return run_settings(file, generations, every, genotypes, variations, std::size_t(sample), table_format(format));
     } catch (const std::exception& e) {
         std::cerr << "gensim: " << e.what() << "\n";
         return 1;

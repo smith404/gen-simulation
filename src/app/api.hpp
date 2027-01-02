@@ -23,6 +23,9 @@
 //       is not version `analysis`.
 //   /api/runs     {}                                     → {runs: [summary, ...]}
 //       Those that have advanced, latest first.
+//   /api/models   {}                                     → {models: [...]}
+//       The models of models.hpp, as describe_models() has them.  To run one,
+//       name it in the settings of /api/create: {"model": id, ...}.
 //   /api/open     {id}                                   → status + {initial, samples, analysis}
 //   /api/delete   {id}                                   → {}
 //   /api/advance  {id, generations, every, budget_ms}    → status + {samples}
@@ -112,6 +115,7 @@ public:
             const Json request = Json::parse(body);
             if (path == "/api/create") return ok(create(request));
             if (path == "/api/runs")   return ok(Json::Object{{"runs", list()}});
+            if (path == "/api/models") return ok(Json::Object{{"models", describe_models()}});
             static const std::set<std::string> known = {
                 "/api/run", "/api/pause", "/api/poll", "/api/open", "/api/delete", "/api/advance", "/api/event",
                 "/api/cancel", "/api/state", "/api/ld", "/api/analysis", "/api/tree", "/api/export"};

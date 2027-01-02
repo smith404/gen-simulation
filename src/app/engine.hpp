@@ -11,6 +11,7 @@
 #pragma once
 
 #include "json.hpp"
+#include "models.hpp"
 #include "zip.hpp"
 
 #include "genetics/gensim.hpp"
@@ -858,7 +859,14 @@ public:
 
     /// `setup`: {"settings": {...}, "events": [{"gen": 100, "type": ...}, ...]}
     /// `record_trees`: needed to save .trees files.  Does not change the results.
+    ///
+    /// Settings with a "model" run one of models.hpp in place of the simulation
+    /// that the other settings describe: see start_model().
     explicit Engine(const Json& setup, bool record_trees = false) {
+        if (!setup["settings"].is_null() && !setup["settings"]["model"].is_null()) {
+            start_model(setup, record_trees);
+            return;
+        }
         if (!setup["settings"].is_null()) settings_.assign(setup["settings"], false);
         settings_.check();
         initial_ = settings_.json();
@@ -893,12 +901,18 @@ public:
     /// The settings at the start.  With the events of state(), they repeat the run.
     [[nodiscard]] const Json& initial() const { return initial_; }
     [[nodiscard]] std::size_t size() const { return size_at(gen_); }
+    /// The model of models.hpp that is running, or null.
+    [[nodiscard]] const ModelInfo* model() const { return model_ ? &entry_->info : nullptr; }
     [[nodiscard]] bool extinct() const {
+        if (model_) return false;
         return std::all_of(reps_.begin(), reps_.end(), [](auto& r) { return r->extinct; });
     }
-    [[nodiscard]] bool extinct(std::size_t replicate) const { return reps_.at(replicate)->extinct; }
+    [[nodiscard]] bool extinct(std::size_t replicate) const { return !model_ && reps_.at(replicate)->extinct; }
     [[nodiscard]] const DenseHaplotypes& genotypes(std::size_t replicate) const {
-        return reps_.at(replicate)->pop.storage();
+        return model_ ? model_->genotypes(replicate) : reps_.at(replicate)->pop.storage();
+    }
+    [[nodiscard]] const AlleleTable& alleles(std::size_t replicate) const {
+        return model_ ? model_->alleles(replicate) : reps_.at(replicate)->table;
     }
 
     /// Records to go with genotypes(): sexes if they matter, and demes.
@@ -953,6 +967,7 @@ public:
             files.push_back({name + extension, std::move(os).str()});
         };
         if (format == "trees") {
+            if (model_) throw std::invalid_argument("This model does not record family trees: choose another format");
             TreeSequence trees = reps_[replicate]->sim.tree_sequence();
             if (chosen.size() < trees.sexes.size()) trees.select(chosen);
             for (std::size_t i = 0; i < who.size(); ++i) trees.sexes[i] = who[i].sex;
@@ -968,7 +983,7 @@ public:
             VCFOptions options;
             options.genome = genome();
             options.individuals = who;
-            add(".vcf", [&](auto& os) { write_vcf(os, g, reps_[replicate]->table, options, names); });
+            add(".vcf", [&](auto& os) { write_vcf(os, g, alleles(replicate), options, names); });
         } else if (format == "ms") {
             add(".ms", [&](auto& os) { write_ms(os, g); });
         } else if (format == "plink") {
@@ -1010,6 +1025,7 @@ public:
     /// The same run up to now, but with the genealogy recorded.  This takes as
     /// long as the run itself.
     [[nodiscard]] std::unique_ptr<Engine> replay_with_trees() const {
+        if (model_) throw std::invalid_argument("This model does not record family trees");
         auto copy = std::make_unique<Engine>(
             Json(Json::Object{{"settings", initial_}, {"events", log_}}), true);
         (void)copy->advance(std::size_t(gen_), 0);
@@ -1022,6 +1038,7 @@ public:
     /// events.  Throws std::invalid_argument, and changes nothing, if it cannot
     /// happen or would make a planned event impossible.
     void apply(const Json& event) {
+        if (model_) throw std::invalid_argument("This model has no events: change its settings and restart");
         Course next = course_;
         next.check(event, gen_);
         next.carry_out(event, gen_);
@@ -1041,7 +1058,7 @@ public:
     /// generation step, after those already planned for it.  An event for this
     /// generation or an earlier one happens at once.  Throws like apply().
     void schedule(const Json& event, Generation when) {
-        if (when <= gen_) return apply(event);
+        if (when <= gen_ || model_) return apply(event);
         if (pending_.size() >= kMaxPlanned) throw std::invalid_argument("Too many planned events");
         const auto at = std::upper_bound(pending_.begin(), pending_.end(), when,
                                          [](Generation g, const auto& e) { return g < e.first; });
@@ -1094,6 +1111,13 @@ public:
         const auto start = Clock::now();
         const Generation end = gen_ + generations;
         Json::Array samples;
+        while (model_ && gen_ < end) {
+            model_->step();
+            ++gen_;
+            if (every > 0 && gen_ % every == 0) samples.push_back(sample());
+            if (budget_ms > 0 && ms_since(start) >= budget_ms) break;
+        }
+        if (model_) return samples;
         while (gen_ < end && !extinct()) {
             carry_out_due();
             // As many generations as possible in one go: see step().
@@ -1114,7 +1138,12 @@ public:
 
     /// Current values for the time charts.  Per-replicate lists hold null for
     /// replicates that have died out.
+    ///
+    /// Of a model: {"g", "n", "values": {column: [for each replicate]},
+    /// "expected": {column: value}}, the latter for the columns with a known
+    /// course in a large population.
     Json sample() {
+        if (model_) return model_sample();
         Json::Array pi, seg, w, fst, fis, track, trait_mean, trait_var, h2, pi_auto, pi_x, pi_y, tajd, load_x, load_y, males;
         bool tracking = false;
         const std::size_t D = std::size_t(settings_.demes);
@@ -1217,6 +1246,14 @@ public:
     /// sample(), which the frequency spectrum belongs to.  `until`: how far
     /// ahead to give the population size.
     [[nodiscard]] Json state(Generation until = 0) const {
+        if (model_) {
+            const Json::Array alive(std::size_t(settings_.replicates), Json(false));
+            return Json::Object{{"generation", std::size_t(gen_)}, {"size", std::size_t(settings_.N)},
+                                {"settings", initial_}, {"model", entry_->info.id}, {"log", Json::Array{}},
+                                {"extinct", alive}, {"sfs", Json::Array{}}, {"pending", Json::Array{}},
+                                {"history", Json::Array{Json::Array{std::size_t(0), std::size_t(settings_.N), std::size_t(1)}}},
+                                {"outlook", Json::Array{}}, {"theory", Json::Object{}}};
+        }
         Json::Array spectrum(sfs_.begin(), sfs_.end()), dead;
         for (auto& r : reps_) dead.emplace_back(r->extinct);
         Json::Object o{{"generation", std::size_t(gen_)}, {"size", size()},
@@ -1279,6 +1316,7 @@ public:
     /// Mean r² against distance within chromosomes, in the first replicate.
     [[nodiscard]] Json ld_decay() const {
         Json::Array out;
+        if (model_) return out;
         const auto& r = *reps_.front();
         const std::size_t L = std::size_t(settings_.sites), K = std::size_t(settings_.chromosomes);
         const auto bin = std::max<std::size_t>(1, L / K / 25);
@@ -1304,6 +1342,7 @@ public:
     [[nodiscard]] Json ld_along() const {
         constexpr std::size_t kPlaces = 60, kHaplotypes = 400, kEachSide = 8;
         Json::Array out;
+        if (model_) return out;
         const auto& r = *reps_.front();
         const DenseHaplotypes& g = r.pop.storage();
         const std::size_t L = Karyotype(settings_).x;
@@ -1350,6 +1389,7 @@ public:
     [[nodiscard]] Json pca() const {
         constexpr std::size_t kIndividuals = 150, kSites = 3000;
         Json::Object out{{"points", Json::Array{}}, {"explained", Json::Array{}}};
+        if (model_) return out;
         const auto& r = *reps_.front();
         if (r.extinct) return out;
         const DenseHaplotypes& g = r.pop.storage();
@@ -1437,6 +1477,7 @@ public:
         Generation generation = 0;
     };
     [[nodiscard]] Ancestry ancestry(std::size_t individuals) const {
+        if (model_) throw std::invalid_argument("This model does not record family trees");
         check_alive(0);
         if (!record_trees_) return replay_with_trees()->ancestry(individuals);
         Ancestry a{reps_.front()->sim.tree_sequence(), draw_sample(0, individuals), gen_};
@@ -1748,6 +1789,10 @@ private:
     };
 
     void check_alive(std::size_t replicate) const {
+        if (model_) {
+            if (replicate >= std::size_t(settings_.replicates)) throw std::invalid_argument("No such replicate");
+            return;
+        }
         if (replicate >= reps_.size()) throw std::invalid_argument("No such replicate");
         if (reps_[replicate]->extinct)
             throw std::invalid_argument("Replicate " + std::to_string(replicate + 1) + " has died out");
@@ -1940,6 +1985,50 @@ private:
                         std::back_inserter(out), (d + 1) * n / D - d * n / D, rng);
         return out;
     }
+
+    /// Run a model of models.hpp.  Its settings are its own: "model", and the
+    /// parameters that describe_models() lists.  Of Settings, only N, replicates,
+    /// seed and sites then mean anything.
+    void start_model(const Json& setup, bool record_trees) {
+        const std::string& id = setup["settings"]["model"].string("model");
+        entry_ = find_model(id);
+        if (!entry_) throw std::invalid_argument("model: there is no model called " + id);
+        if (!setup["events"].is_null() && !setup["events"].array("events").empty())
+            throw std::invalid_argument("This model has no events");
+        if (record_trees) throw std::invalid_argument("This model does not record family trees: choose another format");
+        const Values values = model_values(*entry_, setup["settings"]);
+        settings_.N = values.at("N");
+        settings_.replicates = values.at("replicates");
+        settings_.seed = values.at("seed");
+        Json::Object all{{"model", id}};
+        for (const auto& [key, value] : values) all[key] = value;
+        initial_ = Json(std::move(all));
+        model_ = entry_->make(values, std::size_t(settings_.replicates), std::uint64_t(settings_.seed));
+        settings_.sites = double(model_->genotypes(0).num_sites());
+        last_size_ = std::size_t(settings_.N);
+        history_.push_back({0, last_size_, 1, false});
+    }
+
+    Json model_sample() {
+        const std::size_t R = std::size_t(settings_.replicates);
+        std::vector<std::vector<double>> measured(R);
+        model_detail::parallel(R, [&](std::size_t r) { measured[r] = model_->measure(r, gen_); });
+        auto number = [](double x) { return std::isfinite(x) ? Json(x) : Json{}; };
+        const std::vector<double> expected = model_->expected();
+        Json::Object values, theory;
+        const auto& columns = entry_->info.columns;
+        for (std::size_t c = 0; c < columns.size(); ++c) {
+            Json::Array by_replicate;
+            for (std::size_t r = 0; r < R; ++r) by_replicate.push_back(number(measured[r].at(c)));
+            values[columns[c].key] = std::move(by_replicate);
+            if (c < expected.size() && std::isfinite(expected[c])) theory[columns[c].key] = expected[c];
+        }
+        return Json::Object{{"g", std::size_t(gen_)}, {"n", std::size_t(settings_.N)}, {"alleles", Json::Array{}},
+                            {"values", values}, {"expected", theory}};
+    }
+
+    const ModelEntry* entry_ = nullptr;        // with model_
+    std::unique_ptr<Model> model_;             // in place of the replicates
 
     Course course_;
     Settings& settings_ = course_.settings;   // as they are now

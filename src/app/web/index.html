@@ -9,17 +9,18 @@
 <style>
 :root {
   color-scheme: light dark;
-  --surface: #ffffff; --plane: #f9f9f9; --ink: #191919; --ink-2: #666666;
+  --surface: #ffffff; --plane: #f4f6f3; --ink: #191919; --ink-2: #666666;
   --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,.10); --hover: rgba(11,11,11,.05);
   --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2; --s8: #ec4647;
-  --button: #2370cd; --critical: #dc3c3d;
+  --accent: #1f5a4a; --accent-soft: #e3ede8; --critical: #dc3c3d;
+  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "URW Palladio L", "Book Antiqua", Georgia, serif;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --surface: #191919; --plane: #0b0b0b; --ink: #efefef; --ink-2: #9c9c9c;
     --grid: #303030; --axis: #474747; --border: rgba(255,255,255,.10); --hover: rgba(255,255,255,.07);
     --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #eb6263;
-    --button: #2370cd;
+    --accent: #2f7d68; --accent-soft: #1d2f29;
   }
 }
 * { box-sizing: border-box; }
@@ -31,35 +32,44 @@ button, select, input[type=number] { background: var(--surface); border: 1px sol
 button { cursor: pointer; }
 button:hover { background-image: linear-gradient(var(--hover), var(--hover)); }
 button:disabled { opacity: .5; cursor: default; }
-button.primary { background-color: var(--button); border-color: var(--button); color: #fff; font-weight: 600; min-width: 84px; }
+button.primary { background-color: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; min-width: 84px; }
 button.plain { border: 0; background: none; color: var(--ink-2); padding: 2px 6px; font-size: 12px; text-decoration: underline; }
-:focus-visible { outline: 2px solid var(--s1); outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-header { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
-         padding: 10px 16px; background: var(--surface); border-bottom: 1px solid var(--border); }
-header h1 { font-size: 16px; margin: 0 8px 0 0; }
-header label { color: var(--ink-2); display: inline-flex; align-items: center; gap: 6px; }
-header input[type=number] { width: 84px; }
+.top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 8px 16px;
+       background: var(--surface); border-bottom: 1px solid var(--border); }
+.top h1 { font: 600 19px/1 var(--serif); margin: 0 10px 0 0; letter-spacing: .01em; }
 .spacer { flex: 1; }
 #message { padding: 8px 16px; background: var(--surface); border-bottom: 1px solid var(--border); display: flex; gap: 10px; align-items: center; }
 #message.error::before { content: "⚠"; color: var(--critical); font-size: 16px; }
 
-.layout { display: grid; grid-template-columns: 306px minmax(0, 1fr); align-items: start; }
+.layout { display: grid; grid-template-columns: 330px minmax(0, 1fr); align-items: start; }
 aside { padding: 12px 4px 24px 16px; }
 main { padding: 12px 16px 24px; }
-@media (max-width: 860px) { .layout { grid-template-columns: minmax(0, 1fr); } aside { padding-right: 16px; } header { position: static; } }
+@media (max-width: 860px) { .layout { grid-template-columns: minmax(0, 1fr); } aside { padding-right: 16px; order: 2; } main { order: 1; padding-bottom: 0; } .transport { position: static; } }
 
-fieldset, .group, .card, .tile { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
+/* The question asked: the headline of the page. */
+.question { margin: 6px 0 14px; max-width: 74ch; }
+.question h2 { font: 400 27px/1.18 var(--serif); margin: 0 0 8px; text-wrap: balance; }
+.question p { margin: 0; font-size: 15px; line-height: 1.5; color: var(--ink-2); }
+.transport { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+             margin: 0 -16px 12px; padding: 8px 16px; background: var(--plane); border-bottom: 1px solid var(--border); }
+.transport label { color: var(--ink-2); display: inline-flex; align-items: center; gap: 6px; }
+.transport input[type=number] { width: 84px; }
+#progress { flex: 1 1 160px; min-width: 140px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+#progress b { color: var(--ink); font-weight: 600; }
+#progress i { display: block; height: 3px; margin-top: 4px; border-radius: 2px; background: var(--grid); overflow: hidden; }
+#progress i::after { content: ""; display: block; height: 100%; width: var(--done, 0%); background: var(--accent); }
+
+fieldset, .group, .card, .tiles { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
 fieldset { margin: 0 0 12px; padding: 4px 12px 12px; min-width: 0; }
 legend { font-weight: 600; padding: 0 4px; margin-left: -4px; }
 .group { margin: 0 0 12px; padding: 0 12px; }
 .group[open] { padding-bottom: 12px; }
 .group > summary { font-weight: 600; padding: 9px 0; cursor: pointer; }
 .group[open] > summary { padding-bottom: 2px; }
-#focus { border-color: var(--s1); }
-#focus h2 { font-size: 15px; margin: 2px 0 6px; }
-#focus p { margin: 0 0 6px; }
-#q-fields:not(:empty) { border-top: 1px solid var(--grid); margin-top: 10px; padding-top: 4px; }
+#focus { border-color: var(--accent); }
+aside.model .group { display: none; }
 .field { display: grid; grid-template-columns: minmax(0, 1fr) 92px; gap: 8px; align-items: center; margin-top: 6px; }
 .field input, .field select { width: 100%; padding: 4px 6px; }
 .field.wide { grid-template-columns: minmax(0, 1fr) 138px; }
@@ -72,14 +82,14 @@ fieldset > button, .group > button { margin-top: 10px; width: 100%; }
 #planned li { display: flex; gap: 6px; align-items: baseline; justify-content: space-between; }
 #planned:empty, #log:empty { display: none; }
 
-.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 12px; margin-bottom: 12px; }
-.tile { padding: 10px 12px; }
+.tiles { display: flex; flex-wrap: wrap; margin-bottom: 12px; overflow: hidden; }
+.tile { flex: 1 1 118px; padding: 9px 14px; box-shadow: -1px 0 0 var(--grid), 0 -1px 0 var(--grid); }
 .tile .label { color: var(--ink-2); font-size: 12px; }
-.tile .value { font-size: 22px; font-weight: 600; }
+.tile .value { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr)); gap: 12px; }
 .tabs { display: flex; flex-wrap: wrap; gap: 2px 4px; margin-bottom: 12px; border-bottom: 1px solid var(--border); }
 .tabs button { border: 0; border-bottom: 3px solid transparent; border-radius: 6px 6px 0 0; background: none; padding: 7px 12px 5px; color: var(--ink-2); }
-.tabs button[aria-selected=true] { color: var(--ink); font-weight: 600; border-bottom-color: var(--s1); }
+.tabs button[aria-selected=true] { color: var(--ink); font-weight: 600; border-bottom-color: var(--accent); }
 .card { padding: 12px; margin: 0; min-width: 0; }
 .controls { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin: 4px 0 6px; font-size: 12px; color: var(--ink-2); }
 .controls input { width: 84px; padding: 3px 6px; }
@@ -109,19 +119,38 @@ th { position: sticky; top: 0; background: var(--surface); color: var(--ink-2); 
 #tip b { margin-right: 6px; }
 dialog { width: min(560px, calc(100vw - 24px)); padding: 20px; background: var(--surface); color: var(--ink); border: 1px solid var(--axis); border-radius: 10px; }
 dialog::backdrop { background: rgba(0,0,0,.35); }
-dialog h2 { margin: 0 0 12px; font-size: 18px; }
-.choices { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-bottom: 12px; }
-.choices label { display: inline-flex; gap: 6px; align-items: center; }
+dialog h2 { margin: 0 0 12px; font: 400 23px/1.2 var(--serif); }
+#export-panel { width: min(780px, calc(100vw - 24px)); }
+.export { display: grid; grid-template-columns: 236px minmax(0, 1fr); gap: 20px; }
+@media (max-width: 640px) { .export { grid-template-columns: minmax(0, 1fr); } }
+.kinds { display: flex; flex-direction: column; gap: 2px; }
+.kinds label { display: flex; gap: 8px; align-items: flex-start; padding: 7px 10px; border-radius: 6px; cursor: pointer; }
+.kinds label:hover { background: var(--hover); }
+.kinds label:has(:checked) { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+.kinds input { margin: 3px 0 0; accent-color: var(--accent); }
+.kinds b { display: block; font-weight: 600; }
+.kinds small { color: var(--ink-2); font-size: 12px; }
+.details .field:first-child { margin-top: 0; }
+.details .field.wide { grid-template-columns: minmax(0, 1fr) 210px; }
 #x-note { margin: 14px 0 6px; }
 #x-code { margin: 0; padding: 10px 12px; overflow-x: auto; background: var(--plane); border: 1px solid var(--grid); border-radius: 6px; font-size: 12.5px; }
+#x-columns { margin-top: 12px; }
+#x-columns summary { cursor: pointer; color: var(--ink-2); }
+#x-columns .table { margin-top: 6px; max-height: 190px; }
+#x-columns td, #x-columns th { text-align: left; white-space: normal; vertical-align: top; }
+#x-columns td:first-child { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; white-space: nowrap; }
 #x-error { color: var(--critical); margin: 10px 0 0; }
 #x-error:empty, #x-code:empty { display: none; }
 .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
-#guide { width: min(820px, calc(100vw - 24px)); }
-#guide > form > p { color: var(--ink-2); margin: -6px 0 14px; }
-.themes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 4px 24px; }
-.themes h3 { font-size: 12px; font-weight: 600; color: var(--ink-2); margin: 10px 0 6px; text-transform: uppercase; letter-spacing: .04em; }
-.themes button { display: block; width: 100%; text-align: left; margin-bottom: 6px; padding: 7px 10px; }
+#guide { width: min(940px, calc(100vw - 24px)); }
+#guide > form > p { color: var(--ink-2); margin: -6px 0 12px; }
+#q-find { width: min(100%, 320px); padding: 6px 10px; background: var(--surface); border: 1px solid var(--axis); border-radius: 6px; font: inherit; color: inherit; }
+.themes { columns: 2 320px; column-gap: 28px; margin-top: 16px; }
+.themes > div { break-inside: avoid; padding-bottom: 14px; }
+.themes h3 { font: 600 13px/1.3 system-ui, sans-serif; color: var(--ink-2); margin: 0 0 4px; padding-bottom: 4px; border-bottom: 1px solid var(--grid); }
+.themes button { display: block; width: 100%; text-align: left; border: 0; border-radius: 6px; background: none; padding: 5px 10px; font-size: 14.5px; }
+.themes button[aria-current] { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+#q-none { color: var(--ink-2); }
 #runs-panel { width: min(760px, calc(100vw - 24px)); }
 #runs-panel > form > p { color: var(--ink-2); margin: -6px 0 14px; }
 #runs-list { list-style: none; margin: 0; padding: 0; max-height: 55vh; overflow-y: auto; }
@@ -129,40 +158,26 @@ dialog h2 { margin: 0 0 12px; font-size: 18px; }
 #runs-list li > div { flex: 1; min-width: 0; }
 #runs-list small { display: block; color: var(--ink-2); }
 #runs-list li[aria-current] b::after { content: ' (shown)'; font-weight: 400; color: var(--ink-2); }
-.themes button[aria-current] { border-color: var(--s1); box-shadow: inset 3px 0 0 var(--s1); }
 </style>
 </head>
 <body>
-<header>
+<header class="top">
   <h1>gensim</h1>
-  <button class="primary" id="run">Run</button>
-  <button id="step">Step</button>
-  <button id="restart">Restart</button>
-  <label>Speed
-    <select id="speed">
-      <option value="1">1 generation/s</option>
-      <option value="10">10 generations/s</option>
-      <option value="100">100 generations/s</option>
-      <option value="0" selected>As fast as possible</option>
-    </select></label>
-  <label>Stop at <input type="number" id="stop" min="1" max="1000000" value="2000"></label>
-  <span class="spacer"></span>
   <button id="ask">Questions</button>
+  <span class="spacer"></span>
   <button id="past">Runs</button>
+  <button id="load-settings">Open settings</button>
   <button id="export">Export</button>
-  <button id="save-settings">Save settings</button>
-  <button id="load-settings">Load settings</button>
   <input type="file" id="file" accept=".json,application/json" hidden>
 </header>
 <div id="message" role="status" hidden></div>
 
 <div class="layout">
 <aside>
-  <fieldset id="focus" hidden><legend>Your question</legend>
-    <h2 id="q-title"></h2>
-    <p id="q-watch"></p>
+  <fieldset id="focus" hidden><legend>Settings for this question</legend>
     <div id="q-fields"></div>
-    <p class="note">Change these and watch what happens. All other settings are below.</p>
+    <button id="m-new-seed" hidden>Restart with a new seed</button>
+    <p class="note" id="q-note"></p>
   </fieldset>
   <details class="group" id="g-population"><summary>Population</summary>
     <div class="field"><label for="N">Individuals</label><input type="number" id="N"></div>
@@ -245,6 +260,24 @@ dialog h2 { margin: 0 0 12px; font-size: 18px; }
   </details>
 </aside>
 <main>
+  <section class="question" aria-live="polite">
+    <h2 id="q-title"></h2>
+    <p id="q-watch"></p>
+  </section>
+  <div class="transport">
+    <button class="primary" id="run">Run</button>
+    <button id="step">Step</button>
+    <button id="restart">Restart</button>
+    <label>Speed
+      <select id="speed">
+        <option value="1">1 generation/s</option>
+        <option value="10">10 generations/s</option>
+        <option value="100">100 generations/s</option>
+        <option value="0" selected>As fast as possible</option>
+      </select></label>
+    <label>Stop at <input type="number" id="stop" min="1" max="1000000" value="2000"></label>
+    <div id="progress"><span></span><i></i></div>
+  </div>
   <div class="tiles" id="tiles"></div>
   <div class="tabs" id="tabs" role="tablist" aria-label="Charts"></div>
   <div class="charts" id="charts" role="tabpanel"></div>
@@ -256,7 +289,9 @@ dialog h2 { margin: 0 0 12px; font-size: 18px; }
   <form method="dialog">
     <h2 id="guide-title">What would you like to find out?</h2>
     <p>Each question sets up a simulation and shows the few settings that matter for it.</p>
+    <input type="search" id="q-find" placeholder="Find a question, such as drift or parasite" aria-label="Find a question">
     <div class="themes" id="themes"></div>
+    <p id="q-none" hidden>No question has these words. Set up your own simulation instead.</p>
     <div class="actions"><button value="own" id="own">Set up everything myself</button><button value="close">Close</button></div>
   </form>
 </dialog>
@@ -274,27 +309,43 @@ dialog h2 { margin: 0 0 12px; font-size: 18px; }
 <dialog id="export-panel" aria-labelledby="export-title">
   <form method="dialog">
     <h2 id="export-title">Export</h2>
-    <div class="choices" role="radiogroup" aria-labelledby="export-title">
-      <label><input type="radio" name="what" value="results" checked> Results over time</label>
-      <label><input type="radio" name="what" value="genotypes"> Genotypes</label>
-      <label><input type="radio" name="what" value="charts"> Charts</label>
+    <div class="export">
+      <div class="kinds" role="radiogroup" aria-labelledby="export-title">
+        <label><input type="radio" name="what" value="results" checked><span><b>Results table</b><small>Every statistic, by generation and replicate</small></span></label>
+        <label><input type="radio" name="what" value="genotypes"><span><b>Genotypes</b><small>The individuals as they are now</small></span></label>
+        <label><input type="radio" name="what" value="charts"><span><b>A chart</b><small>As an image, or the numbers in it</small></span></label>
+        <label><input type="radio" name="what" value="settings"><span><b>Settings</b><small>To repeat this run, here or in a script</small></span></label>
+        <label><input type="radio" name="what" value="bundle"><span><b>Everything</b><small>One zip file, with a description</small></span></label>
+      </div>
+      <div class="details">
+        <div data-what="results">
+          <div class="field wide"><label for="x-table">Format</label><select id="x-table">
+            <option value="csv">CSV</option><option value="tsv">Tab-separated</option><option value="json">JSON</option></select></div>
+          <div class="field wide"><label for="x-rows">Rows</label><select id="x-rows">
+            <option value="replicates">One for each replicate</option><option value="means">Means of the replicates</option></select></div>
+        </div>
+        <div data-what="genotypes">
+          <div class="field wide"><label for="x-format">Format</label><select id="x-format">
+            <option value="vcf">VCF</option><option value="plink">PLINK</option><option value="eigenstrat">EIGENSTRAT</option>
+            <option value="ms">ms</option><option value="trees">tskit, with family trees</option></select></div>
+          <div class="field wide"><label for="x-replicates">Replicates</label><select id="x-replicates"></select></div>
+          <div class="field wide"><label for="x-sample">Individuals per replicate</label><input type="number" id="x-sample" min="1" step="1" placeholder="All"></div>
+        </div>
+        <div data-what="charts">
+          <div class="field wide"><label for="x-chart">Chart</label><select id="x-chart"></select></div>
+          <div class="field wide"><label for="x-image">Save as</label><select id="x-image">
+            <option value="svg">SVG, for papers</option><option value="png">PNG, for slides</option><option value="csv">CSV: the numbers in it</option></select></div>
+        </div>
+        <div data-what="bundle">
+          <label class="check"><input type="checkbox" id="x-with-genotypes" checked> Include the genotypes of every replicate, as VCF</label>
+        </div>
+        <p id="x-note"></p>
+        <pre id="x-code" tabindex="0"></pre>
+        <details id="x-columns"><summary>What the columns mean</summary><div class="table"></div></details>
+        <p id="x-error" role="alert"></p>
+      </div>
     </div>
-    <div data-what="genotypes">
-      <div class="field wide"><label for="x-format">Format</label><select id="x-format">
-        <option value="vcf">VCF</option><option value="plink">PLINK</option><option value="eigenstrat">EIGENSTRAT</option>
-        <option value="ms">ms</option><option value="trees">tskit, with family trees</option></select></div>
-      <div class="field wide"><label for="x-replicates">Replicates</label><select id="x-replicates"></select></div>
-      <div class="field wide"><label for="x-sample">Individuals per replicate</label><input type="number" id="x-sample" min="1" step="1" placeholder="All"></div>
-    </div>
-    <div data-what="charts">
-      <div class="field wide"><label for="x-chart">Chart</label><select id="x-chart"></select></div>
-      <div class="field wide"><label for="x-image">Image</label><select id="x-image">
-        <option value="svg">SVG, for papers</option><option value="png">PNG, for slides</option></select></div>
-    </div>
-    <p id="x-note"></p>
-    <pre id="x-code" tabindex="0"></pre>
-    <p id="x-error" role="alert"></p>
-    <div class="actions"><button value="close">Close</button><button type="button" class="primary" id="x-save">Export</button></div>
+    <div class="actions"><button value="close">Close</button><button type="button" class="primary" id="x-save">Save</button></div>
   </form>
 </dialog>
 
@@ -386,6 +437,8 @@ const QUESTIONS = [
 let sim = null;          // {id, initial, samples, lines, state, ld, gen, last: generation of the last sample received, analysis: its version}
 let plan = [];           // events with their generations: from a question or settings file, or planned here
 let question = null;     // the one of QUESTIONS that was asked, if any
+let MODELS = [];         // what gensim can run in place of the standard simulation: see models.hpp
+let model = null;        // the one of MODELS that the form is for, if any
 let running = 0;         // id of the active loop, 0 when paused
 let runs = 0;
 
@@ -416,17 +469,28 @@ function message(text, error) {
 const LABELS = {};
 document.querySelectorAll('aside label[for]').forEach(l => LABELS[l.htmlFor] = l.textContent);
 document.querySelectorAll('aside label[data-label]').forEach(l => LABELS[l.querySelector('input').id] = l.dataset.label);
+// The field of a setting and its name, in the form that is shown: a model has its own.
+const control = key => model ? $('m-' + key) : $(key);
+const labelOf = key => model ? model.params.find(p => p.key === key).label.replace(/ \([^)]*\)$/, '') : LABELS[key];
 function fail(e) {                                 // server messages start with the setting's name
-  const key = e.message.split(' ')[0];
-  if (key in DEFAULTS) {
-    $(key).classList.add('bad');
-    const group = $(key).closest('details');
+  const key = e.message.split(' ')[0], known = model ? model.params.some(p => p.key === key) : key in DEFAULTS;
+  if (known) {
+    control(key).classList.add('bad');
+    const group = control(key).closest('details');
     if (group) group.open = true;
   }
-  message(key in DEFAULTS ? e.message.replace(key, '“' + LABELS[key] + '”') : e.message, true);
+  message(known ? e.message.replace(key, '“' + labelOf(key) + '”') : e.message, true);
 }
 
 function readForm() {
+  if (model) {
+    const values = { model: model.id };
+    for (const p of model.params) {
+      if ($('m-' + p.key).value === '') throw new Error(p.key + ' must be a number');
+      values[p.key] = Number($('m-' + p.key).value);
+    }
+    return values;
+  }
   const s = {};
   for (const key in DEFAULTS) {
     const el = $(key);
@@ -436,6 +500,11 @@ function readForm() {
   return s;
 }
 function writeForm(s) {
+  if (model) {
+    for (const p of model.params) $('m-' + p.key).value = p.key in s ? s[p.key] : p.value;
+    return;
+  }
+  s = { ...DEFAULTS, ...s };
   for (const key in DEFAULTS) if (document.activeElement !== $(key) || !running) {
     if ($(key).type === 'checkbox') $(key).checked = !!s[key]; else $(key).value = s[key];
   }
@@ -498,8 +567,19 @@ function setState(state) {
   render();
 }
 
+/// The columns of a model become statistics of the sample, like those of the
+/// standard simulation, and what to expect of one becomes expected_ + its name.
+function flatten(s) {
+  if (!s.values) return s;
+  Object.assign(s, s.values);
+  for (const k in s.expected) s['expected_' + k] = s.expected[k];
+  delete s.values;
+  delete s.expected;
+  return s;
+}
 function addSamples(samples) {
   for (const s of samples) {
+    flatten(s);
     sim.samples.push(s);
     sim.last = Math.max(sim.last, s.g);
     for (const a of s.alleles) {                     // a.g: if not of this sample’s generation
@@ -628,10 +708,10 @@ async function openRun(id) {
   try {
     const r = await call('open', () => ({ id }));
     if (old && old.gen === 0) call('delete', () => ({ id: old.id })).catch(() => {});
-    ask(null, true);
+    setQuestion(QUESTIONS.flatMap(t => t[1]).find(q => q.model && q.model.id === r.initial.model) || null, true);
     plan = r.state.pending.map(e => ({ ...e }));
     sim = newSim(id, r.initial);
-    writeForm({ ...DEFAULTS, ...r.state.settings });
+    writeForm(r.state.settings);
     $('stop').value = Math.max(r.target, r.generation, 1);
     if ([...$('speed').options].some(o => Number(o.value) === r.speed)) $('speed').value = r.speed;
     show(sim, r);
@@ -932,7 +1012,7 @@ function timeCard({ reference = 'Expected', title, text, expectation, field, exp
 
 /// Several statistics over time: for each, the mean over the replicates.
 /// series: [{ field, label, color, expected: sample → value }]
-function seriesCard({ title, text, expectation, series, floor, shown }) {
+function seriesCard({ title, text, expectation, series, floor, ceiling, shown }) {
   const mean = (s, field) => stats(s[field])?.mean;
   return new Card({
     title, text, expectation, shown,
@@ -942,7 +1022,7 @@ function seriesCard({ title, text, expectation, series, floor, shown }) {
       let lo = floor ?? Infinity, hi = -Infinity;
       for (const l of lines) for (const v of [...l.means, ...(l.theory || [])]) if (v !== null && v !== undefined) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
       if (!(hi > lo)) hi = (lo === Infinity ? lo = 0 : lo) + 1e-3;
-      hi += (hi - lo) * 0.06;
+      if (ceiling !== undefined) hi = ceiling; else hi += (hi - lo) * 0.06;
       if (floor === undefined) lo -= (hi - lo) * 0.06;
       const { x, y } = c.axes(0, Math.max(last.g, 10), lo, hi, 'Generation');
       c.events(x);
@@ -1302,9 +1382,6 @@ const cards = [
       box.innerHTML = '<label>Show <select id="cmp-stat"></select></label><span class="break"></span>' +
         '<label>Vary <select id="cmp-key"></select></label><label>Values <input type="text" id="cmp-values" placeholder="100, 200, 500"></label>' +
         '<button id="cmp-run">Run them</button><span id="cmp-note"></span><ul id="cmp-list"></ul>';
-      box.querySelector('#cmp-stat').append(...COMPARABLE.map(([field, label]) => new Option(label, field)));
-      box.querySelector('#cmp-key').append(...Object.keys(DEFAULTS).filter(k => k !== 'seed').map(k => new Option(LABELS[k], k)));
-      box.querySelector('#cmp-key').value = 'N';
       box.querySelector('#cmp-stat').onchange = render;
       box.querySelector('#cmp-run').onclick = vary;
     },
@@ -1361,7 +1438,7 @@ function compare(id, label, first) {
   return c;
 }
 function takeOver(c, r) {
-  for (const s of r.samples || []) if (s.g > c.last) { delete s.alleles; c.samples.push(s); c.last = s.g; }
+  for (const s of r.samples || []) if (s.g > c.last) { delete s.alleles; c.samples.push(flatten(s)); c.last = s.g; }
   if (c.samples.length > 1200) c.samples = c.samples.filter((s, i, a) => i % 2 === 0 || i === a.length - 1);
   Object.assign(c, { running: r.running, generation: r.generation, target: r.target, error: r.error });
 }
@@ -1403,21 +1480,28 @@ function showCompared() {
     return li;
   }));
 }
+/// What the comparison can show and vary: the statistics and settings of the form that is shown.
+function compareOptions() {
+  $('cmp-stat').replaceChildren(...(model ? model.columns.map(c => new Option(c.label, c.key)) : COMPARABLE.map(([field, label]) => new Option(label, field))));
+  $('cmp-key').replaceChildren(...(model ? model.params.filter(p => p.key !== 'seed').map(p => new Option(labelOf(p.key), p.key))
+    : Object.keys(DEFAULTS).filter(k => k !== 'seed').map(k => new Option(LABELS[k], k))));
+  $('cmp-key').value = model ? model.params[3].key : 'N';
+}
 /// Runs like this one but for one setting, which takes each of the values given.
 async function vary() {
   clearErrors();
   await creating;
   if (!sim) return;
   const key = $('cmp-key').value, text = $('cmp-values').value.split(/[\s,;]+/).filter(v => v !== '');
-  const select = $(key).tagName === 'SELECT', options = select ? [...$(key).options] : [];
+  const select = control(key).tagName === 'SELECT', options = select ? [...control(key).options] : [];
   const values = text.map(v => select ? (options.find(o => o.value === v || o.text.toLowerCase() === v.toLowerCase())?.value ?? null) : Number(v));
-  if (!values.length) return message(select ? `Give the values for “${LABELS[key]}”, separated by commas: ${options.map(o => o.value).join(', ')}.` : `Give the values for “${LABELS[key]}”, separated by commas.`, true);
-  if (values.some(v => v === null || Number.isNaN(v))) return message(select ? `“${LABELS[key]}” can be: ${options.map(o => o.value).join(', ')}.` : 'The values must be numbers, separated by commas.', true);
+  if (!values.length) return message(select ? `Give the values for “${labelOf(key)}”, separated by commas: ${options.map(o => o.value).join(', ')}.` : `Give the values for “${labelOf(key)}”, separated by commas.`, true);
+  if (values.some(v => v === null || Number.isNaN(v))) return message(select ? `“${labelOf(key)}” can be: ${options.map(o => o.value).join(', ')}.` : 'The values must be numbers, separated by commas.', true);
   if (values.length + compared.length + waiting.length > MAX_COMPARED) return message(`Not more than ${MAX_COMPARED} runs can be compared with this one. Remove some first.`, true);
-  // As “Save settings”: the settings at the start and all events, so that only the one setting differs.
+  // As the exported settings: those at the start and all events, so that only the one setting differs.
   const events = [...sim.state.log, ...sim.state.pending], until = Math.max(stopAt(), sim.gen);
   for (const v of values) {
-    const label = `${LABELS[key]} = ${select ? options.find(o => o.value === v).text : fmt(v)}`;
+    const label = `${labelOf(key)} = ${select ? options.find(o => o.value === v).text : fmt(v)}`;
     if (![...compared, ...waiting].some(c => c.label === label)) waiting.push({ settings: { ...sim.initial, [key]: v }, events, until, label });
   }
   followCompared();
@@ -1434,6 +1518,7 @@ async function compareKept(r) {
 // Charts by what they are about.  A tab is there while one of its charts has
 // something to show.
 const TABS = [
+  ['Results', []],                                   // of a model: see modelCard()
   ['Population', ['Population history', 'Allele frequencies', 'Genetic diversity (π)']],
   ['Variation', ['Harmful mutations on the X and the Y', 'Diversity of the X and the Y', 'Variable sites', 'Tajima’s D', 'Frequency spectrum', 'Inbreeding (Fis)',
     'Diversity by chromosome', 'Males']],
@@ -1449,7 +1534,23 @@ for (const [name, titles] of TABS) {
   Object.assign(b, { textContent: name, onclick: () => showTab(name) });
   b.setAttribute('role', 'tab');
   $('tabs').append(b);
-  for (const title of titles) { const c = cards.find(c => c.title === title); c.tab = name; $('charts').append(c.node); }
+  for (const title of titles) {
+    const c = cards.find(c => c.title === title), shown = c.shown;
+    c.tab = name;
+    if (name !== 'Compare') c.shown = () => !sim.state.model && shown.call(c);     // a model has its own charts
+    $('charts').append(c.node);
+  }
+}
+/// A chart of a model, as gensim describes it: one statistic with its replicates, or several.
+function modelCard(m, chart) {
+  const label = key => m.columns.find(c => c.key === key).label, shown = () => sim.state.model === m.id;
+  const limits = { floor: chart.floor ?? undefined, ceiling: chart.ceiling ?? undefined };
+  const c = chart.columns.length === 1
+    ? timeCard({ title: chart.title, text: chart.text, field: chart.columns[0], expected: 'expected_' + chart.columns[0], reference: 'Expected in a large population', ...limits, shown })
+    : seriesCard({ title: chart.title, text: chart.text, ...limits, shown,
+        series: chart.columns.map((key, i) => ({ field: key, label: label(key), color: `var(--s${i + 1})`, expected: s => s['expected_' + key] })) });
+  c.tab = 'Results';
+  cards.push(c);
 }
 $('tabs').onkeydown = e => {
   const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key], open = [...$('tabs').children].filter(b => !b.hidden);
@@ -1490,11 +1591,17 @@ function tile(label, value) {
   d.append(l, v);
   return d;
 }
+/// The model that the run shown is of, if any.
+const modelShown = () => sim?.state?.model ? MODELS.find(m => m.id === sim.state.model) : null;
 function draw() {
   const S = sim.state, last = sim.samples[sim.samples.length - 1], R = S.extinct.length;
-  const tiles = [tile('Generation', fmt(S.generation)), tile('Individuals', fmt(last.n)),
-    tile('Diversity (π)', fmt(stats(last.pi)?.mean)), tile('Variable sites', fmt(Math.round(stats(last.seg)?.mean ?? 0))),
-    tile('Mean fitness', fmt(stats(last.w)?.mean))];
+  const m = modelShown(), until = Math.max(stopAt(), S.generation);
+  $('progress').querySelector('span').replaceChildren('Generation ', Object.assign(document.createElement('b'), { textContent: fmt(S.generation) }), ' of ' + fmt(until));
+  $('progress').style.setProperty('--done', 100 * S.generation / until + '%');
+  const tiles = m ? [tile('Individuals', fmt(last.n)), ...m.columns.slice(0, 5).map(c => tile(c.label, fmt(stats(last[c.key])?.mean)))]
+    : [tile('Individuals', fmt(last.n)),
+       tile('Diversity (π)', fmt(stats(last.pi)?.mean)), tile('Variable sites', fmt(Math.round(stats(last.seg)?.mean ?? 0))),
+       tile('Mean fitness', fmt(stats(last.w)?.mean))];
   const dead = S.extinct.filter(x => x).length;
   if (dead) tiles.push(tile('Replicates extinct', `${dead} of ${R}`));
   if (S.sweep) {
@@ -1502,7 +1609,7 @@ function draw() {
     if (S.theory.fixation !== undefined) tiles.push(tile('Chance to fix', (100 * S.theory.fixation).toFixed(1) + '%'));
   }
   const demes = S.history[S.history.length - 1][2];
-  if (demes > 1) tiles.splice(2, 0, tile('Subpopulations', String(demes)));
+  if (demes > 1) tiles.splice(1, 0, tile('Subpopulations', String(demes)));
   $('tiles').replaceChildren(...tiles);
   showTabs();
   for (const c of cards) c.update();
@@ -1525,7 +1632,7 @@ function draw() {
 
 function load(settings, events, stop) {
   plan = [...(events || [])];
-  writeForm({ ...DEFAULTS, ...settings });
+  writeForm(settings);
   if (stop) $('stop').value = stop;
   return create();
 }
@@ -1534,36 +1641,93 @@ function load(settings, events, stop) {
 // The settings of a question move into “Your question”, and back to their
 // places (marked by a comment) when another is asked.
 const GROUPS = [...document.querySelectorAll('aside .group')], marks = new Map();
-function ask(q, keep) {                             // keep: the simulation shown stays
+const OWN = 'Every setting is on the left. Plan bottlenecks, splits and new mutations under “Events”, and see what a single setting does under “Compare”.';
+function setQuestion(q, keep) {                     // keep: the simulation shown stays
+  const before = model;
   question = q;
   for (const [el, mark] of marks) mark.after(el);
+  model = q?.model || null;
+  if (model !== before) { compared = []; waiting = []; }
+  document.querySelector('aside').classList.toggle('model', !!model);
+  $('m-new-seed').hidden = !model;
+  $('q-fields').replaceChildren(...(model ? [...model.params.slice(3), ...model.params.slice(0, 3)] : []).map(p => {
+    const field = document.createElement('div'), label = document.createElement('label'), input = document.createElement('input');
+    field.className = 'field';
+    label.htmlFor = input.id = 'm-' + p.key;
+    label.textContent = p.label;
+    Object.assign(input, { type: 'number', min: p.min, max: p.max, step: p.whole ? 1 : 'any', value: p.value });
+    input.onchange = () => { clearErrors(); create(); };
+    field.append(label, input);
+    return field;
+  }));
   $('focus').hidden = !q;
+  $('q-title').textContent = q ? q.q : 'Your own simulation';
+  $('q-watch').textContent = q ? q.watch : OWN;
+  $('q-note').textContent = model ? 'Changing a setting starts the simulation again.' : 'Change these and watch what happens. All other settings are below.';
   for (const g of GROUPS) g.open = !q || (q.open || []).includes(g.id.slice(2));
   for (const b of $('themes').querySelectorAll('button')) b.toggleAttribute('aria-current', b.textContent === q?.q);
-  if (!keep) wanted = q?.tab || TABS[0][0];
-  if (!q) return;
+  if (!keep) wanted = q?.tab || TABS[1][0];
+  compareOptions();
+  if (!q || model) return;
   if (q.keys[0] !== 'seed') $('cmp-key').value = q.keys[0];
-  $('q-title').textContent = q.q;
-  $('q-watch').textContent = q.watch;
   for (const key of q.keys) {
     const el = $(key).closest('.field, .check');
     if (!marks.has(el)) { marks.set(el, document.createComment(key)); el.before(marks.get(el)); }
     $('q-fields').append(el);
   }
+}
+function ask(q) {
+  const left = model;
+  setQuestion(q);
   pause();
-  return load(q.settings, q.events, q.stop);
+  if (q) return load(q.model ? {} : q.settings, q.events, q.stop);
+  if (left) return load(DEFAULTS, [], 2000);         // from a model to the standard simulation
 }
-for (const [theme, list] of QUESTIONS) {
-  const box = document.createElement('div'), h = document.createElement('h3');
-  h.textContent = theme;
-  box.append(h, ...list.map(q => {
-    const b = document.createElement('button');
-    b.textContent = b.value = q.q;
-    b.onclick = () => ask(q);
-    return b;
+function listQuestions() {
+  $('themes').replaceChildren(...QUESTIONS.map(([theme, list]) => {
+    const box = document.createElement('div'), h = document.createElement('h3');
+    h.textContent = theme;
+    box.append(h, ...list.map(q => {
+      const b = document.createElement('button');
+      b.textContent = b.value = q.q;
+      b.dataset.words = (q.q + ' ' + q.watch + ' ' + theme).toLowerCase();
+      b.toggleAttribute('aria-current', q === question);
+      b.onclick = () => ask(q);
+      return b;
+    }));
+    return box;
   }));
-  $('themes').append(box);
+  findQuestions();
 }
+function findQuestions() {
+  const words = $('q-find').value.toLowerCase().split(/\s+/).filter(w => w);
+  let any = false;
+  for (const box of $('themes').children) {
+    let here = false;
+    for (const b of box.querySelectorAll('button')) {
+      b.hidden = !words.every(w => b.dataset.words.includes(w));
+      here = here || !b.hidden;
+    }
+    box.hidden = !here;
+    any = any || here;
+  }
+  $('q-none').hidden = any;
+}
+$('q-find').oninput = findQuestions;
+$('q-find').onkeydown = e => { if (e.key === 'Enter') e.preventDefault(); };     // not the first button of the form
+/// Ask gensim for its models: each is a question, with its own charts.
+async function loadModels() {
+  try { MODELS = (await call('models', () => ({}))).models; } catch (e) { return; }      // an older gensim: without
+  for (const m of MODELS) {
+    let theme = QUESTIONS.find(t => t[0] === m.theme);
+    if (!theme) QUESTIONS.push(theme = [m.theme, []]);
+    theme[1].push({ q: m.question, watch: m.watch, stop: m.stop, tab: 'Results', model: m, keys: [] });
+    for (const chart of m.charts) modelCard(m, chart);
+  }
+  listQuestions();
+  render();
+}
+listQuestions();
 $('ask').onclick = () => $('guide').showModal();
 $('past').onclick = () => { listRuns(); $('runs-panel').showModal(); };
 $('own').onclick = () => ask(null);
@@ -1596,6 +1760,7 @@ $('run').onclick = () => running ? pause() : run();
 $('step').onclick = async () => { pause(); await creating; if (sim) { message(''); advance(1, 1000, 1).catch(fail).then(fetchLD); } };
 $('restart').onclick = create;
 $('new-seed').onclick = () => { $('seed').value = Math.floor(Math.random() * 1e6); create(); };
+$('m-new-seed').onclick = () => { $('m-seed').value = Math.floor(Math.random() * 1e6); create(); };
 $('stop').onchange = () => { message(''); refreshState(); };
 const num = id => $(id).value === '' ? null : Number($(id).value);
 function showPlanning() {
@@ -1618,16 +1783,107 @@ $('ev-add').onclick = async () => {
   sendEvent(event, gen === sim.gen ? null : gen);
 };
 
-$('save-settings').onclick = () => {
-  if (!sim) return;
-  const events = [...sim.state.log, ...sim.state.pending];
-  save('gensim-settings.json', 'application/json', JSON.stringify({ settings: sim.initial, events, generations: sim.gen || stopAt(), every: sim.every }, null, 2) + '\n');
-};
 // ── Export ──────────────────────────────────────────────────────────────────
-function resultsTable() {
-  const rows = ['generation,replicate,individuals,pi,segregating_sites,mean_fitness,fis,fst,tracked_frequency,trait_mean,trait_variance,tajimas_d,heritability,pi_autosomes,pi_x,pi_y,harmful_x,harmful_y,males'];
-  for (const s of sim.samples) s.pi.forEach((_, r) => rows.push([s.g, r + 1, s.n, ...['pi', 'seg', 'w', 'fis', 'fst', 'track', 'trait_mean', 'trait_var', 'tajd', 'h2', 'pi_auto', 'pi_x', 'pi_y', 'load_x', 'load_y', 'males'].map(f => s[f]?.[r] ?? '')].join(',')));
-  return rows.join('\n') + '\n';
+// The statistics of the standard simulation: the name of the column, where it
+// is in a sample, and what it means.  A model has its own: see models.hpp.
+const COLUMNS = [
+  ['pi', 'pi', 'Genetic diversity: the share of sites at which two chromosomes differ, on average'],
+  ['segregating_sites', 'seg', 'Number of sites with more than one variant'],
+  ['mean_fitness', 'w', 'Mean fitness of the individuals'],
+  ['fis', 'fis', 'Inbreeding coefficient: the excess of individuals with two copies of the same variant'],
+  ['fst', 'fst', 'Differentiation between the subpopulations; empty while there is one'],
+  ['tracked_frequency', 'track', 'Frequency of the mutation that was introduced as an event; empty without one'],
+  ['trait_mean', 'trait_mean', 'Mean trait value; empty unless fitness depends on a trait'],
+  ['trait_variance', 'trait_var', 'Genetic variance of the trait'],
+  ['tajimas_d', 'tajd', 'Tajima’s D: below 0 with an excess of rare variants'],
+  ['heritability', 'h2', 'Share of the variance of the trait that is inherited'],
+  ['pi_autosomes', 'pi_auto', 'Genetic diversity of the autosomes; with sex chromosomes'],
+  ['pi_x', 'pi_x', 'Genetic diversity of the X'],
+  ['pi_y', 'pi_y', 'Genetic diversity of the Y'],
+  ['harmful_x', 'load_x', 'Harmful mutations on a copy of the X; with young sex chromosomes'],
+  ['harmful_y', 'load_y', 'Harmful mutations on a copy of the Y'],
+  ['males', 'males', 'Share of males; with young sex chromosomes'],
+];
+const FIRST = { generation: 'Generations since the start', replicate: 'Number of the replicate, from 1', individuals: 'Individuals in each replicate' };
+const columns = () => modelShown()?.columns.map(c => [c.key, c.key, c.meaning]) || COLUMNS;
+/// The results as a table: a row for every replicate and generation shown, or
+/// (`means`) for every generation.  With a model, also what to expect.
+function resultsRows(means) {
+  const cols = columns(), R = sim.state.extinct.length;
+  const expected = cols.filter(c => sim.samples.some(s => s['expected_' + c[1]] !== undefined));
+  const names = [...(means ? ['generation', 'individuals'] : ['generation', 'replicate', 'individuals']), ...cols.map(c => c[0]), ...expected.map(c => 'expected_' + c[0])];
+  const rows = [];
+  for (const s of sim.samples) {
+    const theory = expected.map(c => s['expected_' + c[1]] ?? '');
+    if (means) rows.push([s.g, s.n, ...cols.map(c => stats(s[c[1]])?.mean ?? ''), ...theory]);
+    else for (let r = 0; r < R; ++r) rows.push([s.g, r + 1, s.n, ...cols.map(c => s[c[1]]?.[r] ?? ''), ...theory]);
+  }
+  return { names, rows };
+}
+function tableText(format, { names, rows }) {
+  if (format === 'json') return '[\n' + rows.map(r => JSON.stringify(Object.fromEntries(names.map((n, i) => [n, r[i] === '' ? null : r[i]])))).join(',\n') + '\n]\n';
+  const sep = format === 'tsv' ? '\t' : ',', cell = x => typeof x === 'string' && /[",\n\t]/.test(x) ? '"' + x.replaceAll('"', '""') + '"' : x ?? '';
+  return [names, ...rows].map(r => r.map(cell).join(sep)).join('\n') + '\n';
+}
+/// The settings at the start and all events: they repeat the run.
+function settingsText() {
+  const events = [...sim.state.log, ...sim.state.pending];
+  return JSON.stringify({ settings: sim.initial, events, generations: sim.gen || stopAt(), every: sim.every }, null, 2) + '\n';
+}
+/// What is in the zip file with everything, for those who get it.
+function describeRun() {
+  const S = sim.state, m = modelShown(), R = S.extinct.length, pad = (name, text) => '  ' + name.padEnd(22) + text;
+  return [
+    'gensim: ' + (question ? question.q : 'own simulation'), ...(question ? ['', question.watch] : []), '',
+    `Exported on ${new Date().toISOString().slice(0, 10)} at generation ${S.generation}: ${sim.samples[sim.samples.length - 1].n} individuals, ${R} replicate${R > 1 ? 's' : ''}.`,
+    ...(sim.every > 1 ? [`The results hold every ${sim.every}th generation.`] : []), '',
+    'Files',
+    pad('results.csv', 'a row for every replicate and generation'),
+    pad('means.csv', 'a row for every generation: the means of the replicates'),
+    pad('settings.json', 'the settings at the start and all events'),
+    ...($('x-with-genotypes').checked ? [pad('genotypes/', `the individuals at generation ${S.generation}, a VCF file for each replicate`), ...(m ? [pad('', m.genotypes)] : [])] : []), '',
+    'Columns',
+    ...Object.entries(FIRST).map(([name, text]) => pad(name, text)), ...columns().map(c => pad(c[0], c[2])),
+    ...(m ? [pad('expected_…', 'What to expect of that column in a large population')] : []),
+    pad('', 'An empty value does not apply, or the replicate has died out.'), '',
+    'To repeat the run',
+    '  gensim run settings.json > results.csv',
+    '  or start `gensim serve` and choose “Open settings” on its page.', '',
+    'To read the results',
+    '  results <- read.csv("results.csv")          # R',
+    '  results = pandas.read_csv("results.csv")    # Python', '',
+  ].join('\n');
+}
+// A zip file of [{name, bytes}], stored without compression.
+const CRC = Uint32Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; ++k) n = n & 1 ? 0xEDB88320 ^ (n >>> 1) : n >>> 1; return n; });
+function zip(files) {
+  const now = new Date(), time = now.getHours() << 11 | now.getMinutes() << 5 | now.getSeconds() >> 1,
+    date = (now.getFullYear() - 1980) << 9 | (now.getMonth() + 1) << 5 | now.getDate();
+  const record = (size, fields) => { const v = new DataView(new ArrayBuffer(size)); for (const [at, bytes, x] of fields) bytes === 4 ? v.setUint32(at, x, true) : v.setUint16(at, x, true); return v; };
+  const local = [], central = [];
+  let offset = 0;
+  for (const f of files) {
+    const name = new TextEncoder().encode(f.name), n = f.bytes.length;
+    let crc = ~0;
+    for (const b of f.bytes) crc = CRC[(crc ^ b) & 255] ^ (crc >>> 8);
+    crc = ~crc >>> 0;
+    local.push(record(30, [[0, 4, 0x04034b50], [4, 2, 20], [6, 2, 0x0800], [10, 2, time], [12, 2, date], [14, 4, crc], [18, 4, n], [22, 4, n], [26, 2, name.length]]), name, f.bytes);
+    central.push(record(46, [[0, 4, 0x02014b50], [4, 2, 20], [6, 2, 20], [8, 2, 0x0800], [12, 2, time], [14, 2, date], [16, 4, crc], [20, 4, n], [24, 4, n], [28, 2, name.length], [42, 4, offset]]), name);
+    offset += 30 + name.length + n;
+  }
+  const size = central.reduce((a, b) => a + b.byteLength, 0);
+  return new Blob([...local, ...central, record(22, [[0, 4, 0x06054b50], [8, 2, files.length], [10, 2, files.length], [12, 4, size], [16, 4, offset]])], { type: 'application/zip' });
+}
+async function everything() {
+  const text = (name, t) => ({ name, bytes: new TextEncoder().encode(t) }), s = sim;
+  const files = [text('README.txt', describeRun()), text('results.csv', tableText('csv', resultsRows(false))),
+    text('means.csv', tableText('csv', resultsRows(true))), text('settings.json', settingsText())];
+  if ($('x-with-genotypes').checked)
+    for (const [r, gone] of s.state.extinct.entries()) if (!gone) {
+      const file = await call('export', () => ({ id: s.id, format: 'vcf', replicates: [r + 1], sample: null }), true);
+      files.push({ name: 'genotypes/' + file.name, bytes: new Uint8Array(await file.blob.arrayBuffer()) });
+    }
+  return zip(files);
 }
 /// A chart as an SVG file: title and legend included, always in light colours.
 function chartImage(card) {
@@ -1659,9 +1915,14 @@ async function toPng(svg) {
   return new Promise(done => canvas.toBlob(done, 'image/png'));
 }
 
+// What a file is for, and how to open it elsewhere: n is its name without the extension.
 const OPEN_WITH = {
-  results: ['One row per replicate and generation shown. Opens in any spreadsheet, R or Python.', () =>
-    'results <- read.csv("gensim-results.csv")                # R\nresults = pandas.read_csv("gensim-results.csv")          # Python'],
+  csv: ['Opens in any spreadsheet, in R and in Python.', n =>
+    `results <- read.csv("${n}.csv")                # R\nresults = pandas.read_csv("${n}.csv")          # Python`],
+  tsv: ['Values separated by tabs, for programs that do not take commas.', n =>
+    `results <- read.delim("${n}.tsv")                       # R\nresults = pandas.read_csv("${n}.tsv", sep="\\t")         # Python`],
+  json: ['A list with a record for every row, for scripts and web pages.', n =>
+    `results <- jsonlite::fromJSON("${n}.json")      # R\nresults = pandas.read_json("${n}.json")         # Python`],
   vcf: ['Read by bcftools, PLINK, scikit-allel and most other genetics programs.', n =>
     `bcftools stats ${n}.vcf                                  # Shell\ncalls = allel.read_vcf("${n}.vcf")                       # Python, scikit-allel`],
   plink: ['A .ped and a .map file for each replicate.', n => `plink --file ${n} --pca --out ${n}`],
@@ -1672,15 +1933,52 @@ const OPEN_WITH = {
     `trees = tskit.load("${n}.trees")                         # Python\nprint(trees.diversity(), trees.first().draw_text())`],
 };
 const exporting = () => document.querySelector('input[name=what]:checked').value;
+const chartName = () => 'gensim-' + $('x-chart').value.toLowerCase().replace(/[^a-z]+/g, '-').replace(/-$/, '');
+/// What the export panel is set to: the file it saves, what to say about it, and how to use it.
+function exportPlan() {
+  const what = exporting(), m = modelShown();
+  if (what === 'results') {
+    const format = $('x-table').value, means = $('x-rows').value === 'means', name = means ? 'gensim-means' : 'gensim-results';
+    const [note, code] = OPEN_WITH[format];
+    return { file: `${name}.${format}`, code: code(name), columns: true,
+      note: (means ? 'One row per generation shown, with the means of the replicates. ' : 'One row per replicate and generation shown. ') + note +
+        (sim.every > 1 ? ` The chart keeps every ${sim.every}th generation; for all of them, run the settings with gensim run.` : '') };
+  }
+  if (what === 'genotypes') {
+    const format = $('x-format').value, all = $('x-replicates').value === '', many = $('x-replicates').options.length > 1;
+    const name = many ? 'gensim-' + ($('x-replicates').value || '1') : 'gensim', [note, code] = OPEN_WITH[format];
+    const files = { vcf: ['.vcf'], ms: ['.ms'], trees: ['.trees'], plink: ['.ped', '.map'], eigenstrat: ['.geno', '.snp', '.ind'] }[format];
+    return { file: all || files.length > 1 ? `gensim-${format}.zip` : name + files[0], code: code(name), note: note + (m ? ' ' + m.genotypes : '') };
+  }
+  if (what === 'charts') {
+    const kind = $('x-image').value;
+    return { file: `${chartName()}.${kind}`, code: kind === 'csv' ? `chart <- read.csv("${chartName()}.csv")        # R` : '',
+      note: kind === 'csv' ? 'The numbers that the chart shows, as in its table.' : 'The image always has a white background, also when the page is dark.' };
+  }
+  if (what === 'settings') {
+    const p = m ? m.params[3] : { key: 'N', value: 100, max: 1000 };
+    return { file: 'gensim-settings.json',
+      note: 'The settings at the start and every event since. “Open settings” brings the run back on this page, and gensim runs the file without it:',
+      code: `gensim run gensim-settings.json > results.csv\ngensim run gensim-settings.json --set ${p.key}=${p.value},${p.max} --format tsv > results.tsv      # with other values` };
+  }
+  return { file: 'gensim-run.zip', columns: true, code: '',
+    note: 'The results for every replicate and as means, the settings that repeat the run, and a description of the files and columns: what a colleague or a methods section needs.' };
+}
 function showExport() {
-  const what = exporting();
+  const what = exporting(), plan = exportPlan();
   document.querySelectorAll('[data-what]').forEach(e => e.hidden = e.dataset.what !== what);
-  const replicate = $('x-replicates').value || '1';
-  const name = $('x-replicates').options.length > 1 ? 'gensim-' + replicate : 'gensim';
-  const [note, code] = what === 'charts' ? ['The image always has a white background, also when the page is dark.', () => '']
-    : OPEN_WITH[what === 'results' ? what : $('x-format').value];
-  $('x-note').textContent = note;
-  $('x-code').textContent = code(name).replace(/ {2,}#/g, '  #');
+  $('x-note').textContent = plan.note;
+  $('x-code').textContent = plan.code.replace(/ {2,}#/g, '  #');
+  $('x-save').textContent = 'Save ' + plan.file;
+  $('x-columns').hidden = !plan.columns;
+  if (plan.columns) {
+    const t = document.createElement('table'), means = what === 'results' && $('x-rows').value === 'means';
+    const line = (name, text) => { const tr = t.insertRow(); tr.insertCell().textContent = name; tr.insertCell().textContent = text; };
+    for (const [name, text] of Object.entries(FIRST)) if (!(means && name === 'replicate')) line(name, text);
+    for (const c of columns()) line(c[0], c[2]);
+    if (modelShown()) line('expected_…', 'What to expect of that column in a large population');
+    $('x-columns').querySelector('.table').replaceChildren(t);
+  }
   $('x-error').textContent = '';
 }
 $('export').onclick = async () => {
@@ -1694,26 +1992,39 @@ $('export').onclick = async () => {
     const options = [...el.options].filter(o => !o.disabled);
     el.value = (options.find(o => before[k] && o.value === before[k]) || options[0])?.value;
   });
+  const trees = $('x-format').querySelector('[value=trees]');       // a model does not record them
+  trees.disabled = !!modelShown();
+  if (trees.disabled && $('x-format').value === 'trees') $('x-format').value = 'vcf';
   showExport();
   $('export-panel').showModal();
 };
 $('export-panel').addEventListener('change', showExport);
 $('x-save').onclick = async () => {
-  const what = exporting(), button = $('x-save');
+  const what = exporting(), button = $('x-save'), plan = exportPlan();
   $('x-error').textContent = '';
   button.disabled = true;
-  button.textContent = 'Exporting…';
+  button.textContent = 'Saving…';
   try {
     if (what === 'results') {
-      save('gensim-results.csv', 'text/csv', resultsTable());
+      const format = $('x-table').value;
+      save(plan.file, { csv: 'text/csv', tsv: 'text/tab-separated-values', json: 'application/json' }[format], tableText(format, resultsRows($('x-rows').value === 'means')));
+    } else if (what === 'settings') {
+      save(plan.file, 'application/json', settingsText());
+    } else if (what === 'bundle') {
+      save(plan.file, 'application/zip', await everything());
     } else if (what === 'charts') {
-      const card = cards.find(c => c.title === $('x-chart').value), table = card.tabular;
-      showTab(card.tab);                             // only charts that are shown have a size
-      if (table) card.button.click();
-      const svg = chartImage(card), name = 'gensim-' + card.title.toLowerCase().replace(/[^a-z]+/g, '-').replace(/-$/, '');
-      if (table) card.button.click();
-      if ($('x-image').value === 'svg') save(name + '.svg', 'image/svg+xml', svg);
-      else save(name + '.png', 'image/png', await toPng(svg));
+      const card = cards.find(c => c.title === $('x-chart').value), table = card.tabular, kind = $('x-image').value;
+      if (kind === 'csv') {
+        const t = card.table();
+        save(plan.file, 'text/csv', tableText('csv', { names: t.head, rows: t.rows.map(r => r.map(x => x ?? '')) }));
+      } else {
+        showTab(card.tab);                           // only charts that are shown have a size
+        if (table) card.button.click();
+        const svg = chartImage(card);
+        if (table) card.button.click();
+        if (kind === 'svg') save(plan.file, 'image/svg+xml', svg);
+        else save(plan.file, 'image/png', await toPng(svg));
+      }
     } else {
       const s = sim, one = $('x-replicates').value, sample = $('x-sample').value;
       const file = await call('export', () => ({ id: s.id, format: $('x-format').value,
@@ -1722,7 +2033,7 @@ $('x-save').onclick = async () => {
     }
   } catch (e) { $('x-error').textContent = e.message; }
   button.disabled = false;
-  button.textContent = 'Export';
+  button.textContent = 'Save ' + plan.file;
 };
 $('load-settings').onclick = () => $('file').click();
 $('file').onchange = async () => {
@@ -1733,13 +2044,17 @@ $('file').onchange = async () => {
   try {
     const json = JSON.parse(await file.text());
     if (!json || typeof json.settings !== 'object') throw 0;
-    ask(null);
-    await load(json.settings, json.events, json.generations);
+    const asked = json.settings.model ? QUESTIONS.flatMap(t => t[1]).find(q => q.model && q.model.id === json.settings.model) : null;
+    if (json.settings.model && !asked) return message(`This gensim has no model called “${json.settings.model}”.`, true);
+    setQuestion(asked);
+    const { model: _, ...settings } = json.settings;
+    await load(settings, json.events, json.generations);
   } catch (e) { message('This is not a gensim settings file.', true); }
 };
 new ResizeObserver(render).observe($('charts'));
 ask(QUESTIONS[0][1][1]);
 $('guide').showModal();
+loadModels();
 call('runs', () => ({})).then(r => countRuns(r.runs)).catch(() => {});
 </script>
 </body>
