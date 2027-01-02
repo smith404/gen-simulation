@@ -224,6 +224,12 @@ public:
         requires(const RecombPolicy& policy, Individual& child, const Individual& parent,
                  std::mt19937_64& rng) { policy.inherit(child, parent, parent, rng); };
 
+    /// Do offspring learn from the generation before?  See inherit().
+    static constexpr bool kLearns =
+        requires(const RecombPolicy& policy, Individual& child, const Individual& parent,
+                 const std::vector<Individual>& elders, const Storage& genotypes,
+                 std::mt19937_64& rng) { policy.learn(child, parent, parent, elders, genotypes, rng); };
+
     /// Let offspring `child` take after its parents in what is not in the
     /// genome: sex, deme, position, age, traits, info fields.  Call once for
     /// every birth, after its haplotypes are made; for a clone, mother and
@@ -234,17 +240,32 @@ public:
     ///           const Individual& father, rng) const
     /// where `child` starts as the record of the slot it is born into.  Without
     /// that member nothing happens, and records stay with their slots.
+    ///
+    /// Then it calls the policy's
+    ///   learn(Individual& child, const Individual& mother, const Individual& father,
+    ///         const std::vector<Individual>& elders, const Storage& genotypes, rng) const
+    /// if it has one: `elders` is the whole parental generation, and the
+    /// child's own haplotypes, before mutation, are
+    /// genotypes.offspring_get(2 * child.index + k, site).  See culture.hpp.
     void inherit(std::size_t child, std::size_t mother, std::size_t father, std::mt19937_64& rng) {
-        if constexpr (kInherits) {
+        if constexpr (kInherits || kLearns) {
             // Parents and offspring share the slots: the offspring need records
             // of their own, which replace those of the parents at advance().
             if (!own_records_) {
                 next_individuals_ = individuals_;
                 own_records_ = true;
             }
-            rec_policy_.inherit(next_individuals_[child], std::as_const(individuals_[mother]),
-                                std::as_const(individuals_[father]), rng);
             next_individuals_[child].index = child;
+            if constexpr (kInherits)
+                rec_policy_.inherit(next_individuals_[child], std::as_const(individuals_[mother]),
+                                    std::as_const(individuals_[father]), rng);
+            next_individuals_[child].index = child;
+            if constexpr (kLearns) {
+                rec_policy_.learn(next_individuals_[child], std::as_const(individuals_[mother]),
+                                  std::as_const(individuals_[father]), std::as_const(individuals_),
+                                  std::as_const(storage_), rng);
+                next_individuals_[child].index = child;
+            }
         } else {
             (void)child; (void)mother; (void)father; (void)rng;
         }

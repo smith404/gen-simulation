@@ -48,7 +48,12 @@
 // A policy may also offer
 //   void inherit(Individual& child, const Individual& mother,
 //                const Individual& father, RNG& rng) const;
-// to pass on what is not in the genome.  See Population::inherit().
+// to pass on what is not in the genome, and
+//   void learn(Individual& child, const Individual& mother, const Individual& father,
+//              const std::vector<Individual>& elders, const Storage& genotypes,
+//              RNG& rng) const;
+// for what a newborn takes from anybody in the generation before, which may
+// depend on its own genotype (culture.hpp).  See Population::inherit().
 // =============================================================================
 #pragma once
 

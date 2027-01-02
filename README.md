@@ -52,6 +52,7 @@ include/genetics/
   mutation_model.hpp       Bernoulli infinite-alleles, finite-alleles, DFE-based
   recombination_model.hpp  Single-crossover, multi-breakpoint, mapped (hotspots), inversions
   selfish.hpp              Meiotic drive, gene drives
+  culture.hpp              Learned traits, passed on outside the genome
   fitness_model.hpp        Neutral, additive, multiplicative, stabilizing selection
   selection.hpp            Pluggable parent selection (roulette, tournament, rank, …)
   mating_system.hpp        Mating system policies (sexual, selfing, assortative, …)
@@ -390,6 +391,42 @@ Driven<MultiBreakpoint, GeneDrive> rec{{1.0}, homing};
 
 auto next = gene_drive_after({0.05, 0.0}, 0.9, 0.2, {-0.4, 0.5});    // expected frequencies a generation later
 ```
+
+### Cultural transmission (`culture.hpp`)
+
+A learned trait is a number in `Individual::info_fields`, which a newborn takes from a parent or from another adult. It can be copied with errors, or not at all, and fitness can depend on it. Here an allele that helps to learn spreads because the trait is useful, and the trait is kept because of the allele:
+
+```cpp
+#include "genetics/gensim.hpp"
+#include <iostream>
+using namespace gensim;
+
+int main() {
+    AlleleTable table;
+    const AlleleID apt = table.new_allele({0, 0.0, 0.5, "apt"});
+
+    Learning learning;
+    learning.success = 0.7;                                         // three in ten fail to learn
+    learning.predisposition = Learning::Predisposition{50, apt, 1.0};   // carriers of the allele at site 50 never fail
+    CulturalFitness<> fitness;
+    fitness.benefit = 0.5;                                          // those with the trait have fitness 1.5
+
+    using Rec = WithRules<MultiBreakpoint, Learning>;
+    using Pop = Population<DenseHaplotypes, BernoulliInfiniteAlleles, Rec, CulturalFitness<>>;
+    Pop pop(2000, 100, BernoulliInfiniteAlleles{0.0}, Rec{{1.0}, learning}, fitness, table);
+    for (std::size_t h = 0; h < 4000; h += 5) pop.storage().hap_ptr(h)[50] = apt;      // 20% to begin with
+    teach(pop.individuals(), 0, [](std::size_t) { return 1.0; });                      // everybody has the trait
+
+    AdvancedSimulation<Pop> sim(pop, 42);
+    sim.run(40);
+
+    std::size_t copies = 0;
+    for (std::size_t h = 0; h < 4000; ++h) copies += pop.storage().get(h, 50) == apt;
+    std::cout << "Allele: " << copies / 4000.0 << ", with the trait: " << mean_learned(pop.individuals(), 0) << "\n";
+}
+```
+
+Set `from_parent` below 1 for learning from other adults, within a `radius` of the mother or in her deme, and `error_sd` for copying errors in a trait that is a measure. `CulturalFitness::gene` is an allele that pays only for those with the trait.
 
 ### Demes and migration (`migration.hpp`)
 
