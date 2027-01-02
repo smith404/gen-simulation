@@ -70,21 +70,27 @@ public:
         : pop_{population}, rng_{seed}
     {}
 
-    /// Run the simulation for `num_generations` generations.
-    /// If a callback is provided, it is invoked at the end of each generation
-    /// (after offspring have replaced parents).
+    /// Run the simulation for `num_generations` generations, or until nobody
+    /// is left.  If a callback is provided, it is invoked at the end of each
+    /// generation (after offspring have replaced parents), unless there are none.
     void run(Generation num_generations,
              GenerationCallback<PopType> callback = nullptr)
     {
-        for (Generation g = 0; g < num_generations; ++g) {
+        for (Generation g = 0; g < num_generations && !extinct(); ++g) {
             step(gen_);
-            if (callback) callback(gen_, pop_);
+            if (callback && !extinct()) callback(gen_, pop_);
             ++gen_;
         }
     }
 
-    /// Execute a single generation step.
+    /// Nobody is left: in some generation no individual had positive fitness.
+    /// run() stops there.
+    [[nodiscard]] bool extinct() const noexcept { return pop_.extinct(); }
+
+    /// Execute a single generation step.  If nobody can reproduce, the
+    /// population dies out: it is empty afterwards.
     void step(Generation g) {
+        if (extinct()) return;
         const std::size_t N = pop_.offspring_size();
 
         // ── 1. Fitness evaluation ───────────────────────────────────────────
@@ -96,7 +102,12 @@ public:
 
         // Precompute a discrete distribution for parent selection so we don't
         // rebuild it for every individual.  This is O(N) space and O(N) build.
-        auto parent_dist = make_selector(FitnessProportionate{}, pop_.fitness());
+        const auto& fitness = pop_.fitness();
+        if (std::none_of(fitness.begin(), fitness.end(), [](Fitness w) { return w > 0.0; })) {
+            pop_.die_out();
+            return;
+        }
+        auto parent_dist = make_selector(FitnessProportionate{}, fitness);
 
         for (std::size_t i = 0; i < N; ++i) {
             // Each offspring needs two haplotypes.  Each comes from one parent's
@@ -198,6 +209,24 @@ public:
     AdvancedSimulation& set_demographics(DemographicSchedule sched) {
         initial_N_  = pop_.size();
         demo_sched_ = std::move(sched);
+        dynamics_.reset();
+        return *this;
+    }
+
+    /// Let the population size follow from fitness instead of a schedule: see
+    /// PopulationDynamics.  With demes, each has the capacity and regulates its
+    /// own size, from the fitness of the individuals that live there; an empty
+    /// deme stays empty.
+    AdvancedSimulation& set_dynamics(PopulationDynamics dynamics) {
+        dynamics.check();
+        dynamics_   = dynamics;
+        demo_sched_ = {};
+        return *this;
+    }
+
+    /// Back to a constant size: that of the population now.
+    AdvancedSimulation& clear_dynamics() {
+        dynamics_.reset();
         return *this;
     }
 
@@ -238,9 +267,9 @@ public:
     /// deme j with probability matrix(deme, j), and are both chosen within that
     /// deme by the mating system and selection policy.
     ///
-    /// A deme without individuals sends no migrants; the others then take its
-    /// share.  Throws ExtinctionError in a step that needs parents from a deme
-    /// where nobody can reproduce.
+    /// A deme that is empty, or where nobody can reproduce, sends no migrants;
+    /// the others then take its share.  A deme that no such deme sends
+    /// offspring to is empty from then on.
     AdvancedSimulation& set_migration(MigrationMatrix matrix) {
         if (matrix.num_demes() == 0 || !matrix.is_valid())
             throw std::invalid_argument("The rows of a migration matrix must be "
@@ -287,9 +316,10 @@ public:
 
     // ── Run ─────────────────────────────────────────────────────────────────
 
-    /// Run for `num_generations` generations.
+    /// Run for `num_generations` generations, or until should_stop says so or
+    /// nobody is left.
     void run(Generation num_generations) {
-        for (Generation g = 0; g < num_generations; ++g) {
+        for (Generation g = 0; g < num_generations && !extinct(); ++g) {
             step(gen_);
             ++gen_;
 
@@ -299,8 +329,17 @@ public:
         }
     }
 
-    /// Execute a single generation step.
+    /// Nobody is left: the size fell to 0 (see set_dynamics()), or nobody could
+    /// reproduce, for lack of positive fitness or of a mate.  The generation
+    /// in which that happened counts; run() stops after it.
+    [[nodiscard]] bool extinct() const noexcept { return pop_.extinct(); }
+
+    /// Execute a single generation step.  If there are no offspring, the
+    /// population is empty afterwards, and the rest of the step and its hooks
+    /// are left out.
     void step(Generation g) {
+        if (extinct()) return;
+
         // ── Event: generation start ─────────────────────────────────────────
         if (events_.on_generation_start)
             events_.on_generation_start(g, pop_);
@@ -319,30 +358,42 @@ public:
         // ── Demographics: set the number of offspring ───────────────────────
         // The current parents produce however many offspring the schedule asks
         // for, so a size change needs no resampling of genotypes.
-        if (!demo_sched_.empty())
-            pop_.set_offspring_size(demo_sched_.size_at(g, initial_N_), rng_);
-        const std::size_t N = pop_.offspring_size();
-
-        // ── 2–3. Selection & recombination ──────────────────────────────────
-        pop_.prepare_offspring_buffer();
-
+        // Or the size follows from fitness.
         const auto& fit = pop_.fitness();
         const auto& inds = pop_.individuals();
+        if (dynamics_)
+            regulate(inds, fit);
+        else if (!demo_sched_.empty())
+            pop_.set_offspring_size(demo_sched_.size_at(g, initial_N_), rng_);
+
+        // ── 2–3. Selection & recombination ──────────────────────────────────
+        // The mating system combines the selection policy with biological
+        // constraints (sex, selfing, assortative, etc.).  Where nobody can
+        // reproduce, there are no offspring.
+        std::function<ParentPair(std::size_t)> next_parents;
+        if (pop_.offspring_size() > 0) {
+            if (migration_) {
+                next_parents = prepare_demes(inds, fit);
+            } else {
+                try {
+                    next_parents = [draw = prepare_mating(inds, fit), this](std::size_t) mutable {
+                        return draw(rng_);
+                    };
+                } catch (const ExtinctionError&) {
+                    pop_.set_offspring_records({});
+                }
+            }
+        }
+        const std::size_t N = pop_.offspring_size();
+        if (N == 0) {
+            pop_.die_out();
+            if (trees_) trees_->clear();
+            return;
+        }
+        pop_.prepare_offspring_buffer();
 
         if (tracker_) tracker_->begin_generation(g);
         std::vector<InheritedSegment> segments[2];
-
-        // Throws ExtinctionError if nobody can reproduce.
-        // The mating system combines the selection policy with biological
-        // constraints (sex, selfing, assortative, etc.).
-        std::function<ParentPair(std::size_t)> next_parents;
-        if (migration_)
-            next_parents = prepare_demes(inds, fit);
-        else
-            next_parents = [draw = prepare_mating(inds, fit), this](std::size_t) mutable {
-                return draw(rng_);
-            };
-
         if (trees_) trees_->begin(pop_, g);
 
         for (std::size_t i = 0; i < N; ++i) {
@@ -458,6 +509,7 @@ public:
     /// Valid until the next generation.  Write it with write_trees().
     [[nodiscard]] const TreeSequence& tree_sequence() {
         if (!trees_) throw std::logic_error("Call enable_tree_sequence() before running the simulation");
+        if (extinct()) throw std::logic_error("The population is extinct: it has no genealogy");
         return trees_->tree_sequence(pop_, gen_);
     }
 
@@ -485,8 +537,40 @@ private:
         }
     }
 
-    // Parents of each offspring when there are demes.  Everything that can fail
-    // happens here, before any offspring is produced.
+    // The number of offspring that follows from fitness, for the population or
+    // for every deme, with records taken from the individuals there.
+    void regulate(const std::vector<Individual>& inds, const std::vector<Fitness>& fit) {
+        if (!migration_) {
+            const std::size_t n = dynamics_->next_size(fit, rng_);
+            if (n == 0)                 pop_.set_offspring_records({});
+            else if (n != inds.size())  pop_.set_offspring_records(detail::resample_records(inds, n, rng_));
+            return;
+        }
+        const std::size_t D = migration_->num_demes();
+        std::vector<std::vector<Individual>> members(D);
+        std::vector<std::vector<Fitness>>    fitness(D);
+        for (std::size_t i = 0; i < inds.size(); ++i) {
+            if (inds[i].deme >= D)
+                throw std::invalid_argument("Individual::deme is not one of the demes "
+                                            "of the migration matrix");
+            members[inds[i].deme].push_back(inds[i]);
+            fitness[inds[i].deme].push_back(fit[i]);
+        }
+        std::vector<Individual> next;
+        for (std::size_t d = 0; d < D; ++d) {
+            const std::size_t n = dynamics_->next_size(fitness[d], rng_);
+            if (n == 0) continue;
+            std::vector<Individual> records = n == members[d].size()
+                ? std::move(members[d]) : detail::resample_records(members[d], n, rng_);
+            next.insert(next.end(), std::make_move_iterator(records.begin()),
+                        std::make_move_iterator(records.end()));
+        }
+        pop_.set_offspring_records(std::move(next));
+    }
+
+    // Parents of each offspring when there are demes.  Offspring that have no
+    // deme to come from are taken off the population's list.  Everything that
+    // can fail happens here, before any offspring is produced.
     std::function<ParentPair(std::size_t)>
     prepare_demes(const std::vector<Individual>& inds, const std::vector<Fitness>& fit)
     {
@@ -507,35 +591,58 @@ private:
         for (std::size_t i = 0; i < inds.size(); ++i)
             (*demes)[deme_of(inds[i])].members.push_back(i);
 
-        // Where each offspring's parents live.
-        std::vector<std::optional<std::discrete_distribution<std::size_t>>> sources(D);
-        std::vector<std::size_t> source;
-        for (const Individual& child : pop_.offspring_individuals()) {
-            const DemeID d = deme_of(child);
-            if (!sources[d]) {
-                std::vector<double> weights(D);
-                double total = 0.0;
-                for (std::size_t j = 0; j < D; ++j)
-                    if (!(*demes)[j].members.empty())
-                        total += weights[j] = migration_->get(d, static_cast<DemeID>(j));
-                if (!(total > 0.0))
-                    throw ExtinctionError("All demes that deme " + std::to_string(d) +
-                                          " receives offspring from are empty");
-                sources[d].emplace(weights.begin(), weights.end());
-            }
-            source.push_back((*sources[d])(rng_));
-        }
+        // Demes that send nobody: empty, or found below to have no parents.
+        std::vector<bool> barren(D);
+        for (std::size_t j = 0; j < D; ++j) barren[j] = (*demes)[j].members.empty();
 
-        std::vector<bool> needed(D, false);
-        for (const std::size_t j : source) needed[j] = true;
-        for (std::size_t j = 0; j < D; ++j) {
-            if (!needed[j]) continue;
-            Deme& deme = (*demes)[j];
-            for (const std::size_t i : deme.members) {
-                deme.inds.push_back(inds[i]);
-                deme.fit.push_back(fit[i]);
+        // Where each offspring's parents live.  Begun again whenever a deme
+        // that was chosen turns out to have no parents.
+        const std::vector<Individual>& children = pop_.offspring_individuals();
+        std::vector<std::size_t> source, born;         // born: which children, if not all
+        for (bool settled = false; !settled;) {
+            settled = true;
+            source.clear();
+            born.clear();
+            std::vector<std::optional<std::discrete_distribution<std::size_t>>> sources(D);
+            std::vector<bool> orphaned(D, false);
+            for (std::size_t k = 0; k < children.size(); ++k) {
+                const DemeID d = deme_of(children[k]);
+                if (!sources[d] && !orphaned[d]) {
+                    std::vector<double> weights(D);
+                    double total = 0.0;
+                    for (std::size_t j = 0; j < D; ++j)
+                        if (!barren[j])
+                            total += weights[j] = migration_->get(d, static_cast<DemeID>(j));
+                    if (total > 0.0) sources[d].emplace(weights.begin(), weights.end());
+                    else             orphaned[d] = true;
+                }
+                if (orphaned[d]) continue;
+                source.push_back((*sources[d])(rng_));
+                born.push_back(k);
             }
-            deme.draw = prepare_mating(deme.inds, deme.fit);
+
+            std::vector<bool> needed(D, false);
+            for (const std::size_t j : source) needed[j] = true;
+            for (std::size_t j = 0; j < D; ++j) {
+                Deme& deme = (*demes)[j];
+                if (!needed[j] || deme.draw) continue;
+                if (deme.inds.empty())
+                    for (const std::size_t i : deme.members) {
+                        deme.inds.push_back(inds[i]);
+                        deme.fit.push_back(fit[i]);
+                    }
+                try {
+                    deme.draw = prepare_mating(deme.inds, deme.fit);
+                } catch (const ExtinctionError&) {
+                    barren[j] = true;
+                    settled = false;
+                }
+            }
+        }
+        if (born.size() < children.size()) {
+            std::vector<Individual> records;
+            for (const std::size_t k : born) records.push_back(children[k]);
+            pop_.set_offspring_records(std::move(records));
         }
 
         return [this, demes, source = std::move(source)](std::size_t i) {
@@ -555,6 +662,7 @@ private:
 
     SimulationEvents<PopType>      events_;
     DemographicSchedule            demo_sched_;
+    std::optional<PopulationDynamics> dynamics_;
     std::size_t                    initial_N_ = 0;  // size before its first event
     std::function<void(PopType&, Generation, std::mt19937_64&)> trait_selection_;
     std::optional<MigrationMatrix> migration_;

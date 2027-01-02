@@ -915,7 +915,7 @@ private:
         Sim sim;
         std::mt19937_64 event_rng;         // so that events do not disturb `sim`
         std::optional<Tracked> tracked;
-        bool extinct = false;              // sim.generation() then says when
+        bool extinct = false;              // sim.generation() is then the first without anybody
 
         Replicate(Engine& e, std::size_t index)
             : pop(std::size_t(e.settings_.N), std::size_t(e.settings_.sites),
@@ -1011,9 +1011,8 @@ private:
         void step(const Engine& e) {
             if (extinct) return;
             if (tracked && tracked->lost && tracked->reintroduce) introduce_again(e);
-            try {
-                sim.run(1);
-            } catch (const ExtinctionError&) {
+            sim.run(1);
+            if (sim.extinct()) {                       // nobody could reproduce
                 extinct = true;
                 return;
             }
@@ -1075,7 +1074,7 @@ private:
         if (extinct()) {                   // stop at the last extinction
             Generation last = 0;
             for (auto& r : reps_) last = std::max(last, r->sim.generation());
-            n = last + 1 - gen_;
+            n = last - gen_;
         }
         for (Generation g = 0; g < n; ++g, ++gen_) {
             // Chance that two haplotypes are alike: no mutation in either, and

@@ -121,7 +121,7 @@ done
 |---------|--------|
 | `test_inheritance` | Mendelian and biased transmission, inheritance outside the genome, neutral diversity against theory, selection policies with every mating system, cloning versus selfing |
 | `test_chromosome` | X, Y and mitochondrial DNA along lines of descent and in simulations, drift, fitness, exports |
-| `test_demographics` | Population-size schedules; genotypes, mutation, sexes and drift while the size changes |
+| `test_demographics` | Population-size schedules; genotypes, mutation, sexes and drift while the size changes; size that follows from fitness, mutational meltdown |
 | `test_migration` | Where parents come from, for every mating system; Fst against theory; empty demes, checkpoints |
 | `test_statistics` | Statistics against brute-force calculations and theory |
 | `test_traits` | Variance components and heritability against theory and simulated offspring; trait fitness |
@@ -620,7 +620,7 @@ Selection policies choose a parent index given a vector of fitnesses. `AdvancedS
 
 `make_selector(policy, fitnesses)` returns a callable `(rng) → size_t` for repeated draws from one fitness vector. If the policy has `prepare(fitnesses)`, the work that depends only on the fitnesses (sorting, building a distribution) is done once; all built-in policies except `TournamentSelection`, which needs none, provide it.
 
-`FitnessProportionate` throws `ExtinctionError` if no individual has positive fitness. The population is then left as it was before the step, so a program can catch the error and report the extinction.
+`FitnessProportionate` throws `ExtinctionError` if no individual has positive fitness, when it is called directly. In a simulation that is not an error but the end of the population: see [Extinction](#extinction).
 
 ---
 
@@ -647,7 +647,7 @@ When `parent0 == parent1`, the offspring is selfed (two independent gametes from
 | Policy | Fields | Description |
 |--------|--------|-------------|
 | `RandomMating` | — | Both parents drawn independently by the selection policy. Default for Wright–Fisher. |
-| `SexualMating` | — | Requires Male + Female (else throws `ExtinctionError`). Parent0 = female, Parent1 = male. Applies the selection policy within each sex. |
+| `SexualMating` | — | Requires Male + Female (else throws `ExtinctionError`, which in a simulation means the population dies out). Parent0 = female, Parent1 = male. Applies the selection policy within each sex. |
 | `SelfingMating` | `selfing_rate = 0.0` | With probability σ, offspring from one parent (p0 == p1). Otherwise two random parents. |
 | `MonogamousMating` | — | Random pairs, renewed every generation (female + male if both sexes are present). Selection picks a parent; its partner is the other. Unpaired individuals do not reproduce. |
 | `AssortativeMating` | `trait_index = 0`, `strength = 1.0` | Second parent chosen with fitnesses multiplied by exp(−strength·\|z_i − z_first\|). Requires `Individual::traits` to be filled. |
@@ -1055,6 +1055,9 @@ public:
     void set_fitness(std::vector<Fitness> fitness);  // replaces the computed values
     size_t offspring_size() const;                   // size() unless changed
     void set_offspring_size(size_t new_N, mt19937_64& rng);
+    void set_offspring_records(std::vector<Individual> records);  // one offspring per record, possibly none
+    void die_out();                                  // no offspring: empty from now on
+    bool extinct() const;                            // size() == 0
     void advance();                                  // swap_buffers()
     void prepare_offspring_buffer();                 // clears back buffer (sparse only)
 
@@ -1102,6 +1105,7 @@ public:
              GenerationCallback<PopType> callback = nullptr);
     void step(Generation g);
     Generation generation() const;
+    bool extinct() const;            // nobody is left; run() stops there
 };
 ```
 
@@ -1127,6 +1131,8 @@ public:
     // Fluent configuration
     auto& set_events(SimulationEvents<PopType> ev);
     auto& set_demographics(DemographicSchedule sched);
+    auto& set_dynamics(PopulationDynamics dynamics);      // size follows from fitness
+    auto& clear_dynamics();
     auto& set_trait_selection(TraitModel model, TraitFitness fitness);
     auto& set_migration(MigrationMatrix matrix);          // demes from Individual::deme
     auto& set_migration(const DemeAssignment& demes, MigrationMatrix matrix);
@@ -1136,6 +1142,7 @@ public:
 
     void run(Generation num_generations);
     void step(Generation g);
+    bool extinct() const;            // nobody is left; run() stops there
 
     Generation generation() const;
     SelectionPolicy& selection_policy();
@@ -1153,8 +1160,8 @@ public:
 **Generation loop (advanced):**
 1. `on_generation_start` hook
 2. `compute_fitness()`, then selection on traits if set → `on_post_fitness`
-3. `on_pre_selection_mut` (mutable hook), then the demographic schedule sets the offspring count
-4. With demes, draw each offspring's source deme. For each offspring: mating system → `ParentPair` → `recombine()` each, or `clone()` if clonal → `inherit()`
+3. `on_pre_selection_mut` (mutable hook), then the demographic schedule or the dynamics set the offspring count
+4. With demes, draw each offspring's source deme. If there are no offspring, or nobody can be a parent, the population is extinct and the step ends here. For each offspring: mating system → `ParentPair` → `recombine()` each, or `clone()` if clonal → `inherit()`
 5. `on_post_recombination`
 6. `mutate()` → `on_post_mutation`
 7. `advance()` (swap buffers)
@@ -1278,6 +1285,54 @@ Events are kept sorted by `when`, and each one holds until the next; of two even
 - **Without a schedule**, call `pop.set_offspring_size(n, rng)` from `on_pre_selection_mut`.
 - **Custom storage backends** must satisfy `ResizableOffspringStorage`; otherwise a size change throws `std::logic_error`.
 
+### Size that follows from fitness
+
+A schedule sets the size whatever the individuals are like: fitness only decides who the parents are. `PopulationDynamics` makes fitness absolute instead, as an alternative to a schedule:
+
+```cpp
+struct PopulationDynamics {
+    size_t   capacity   = 1000;   // K: the most individuals there can be
+    double   growth     = 2.0;    // offspring per individual of fitness 1, uncrowded
+    Crowding crowding   = Crowding::BevertonHolt;   // or Crowding::Ceiling
+    bool     hard       = true;   // hard selection; false: soft
+    bool     stochastic = true;   // Poisson number of offspring; false: the expected number
+
+    double expected_size(const std::vector<Fitness>& fitnesses) const;
+    size_t next_size(const std::vector<Fitness>& fitnesses, mt19937_64& rng) const;
+};
+
+sim.set_dynamics({.capacity = 1000, .growth = 2.0});
+```
+
+In each step, n individuals of mean fitness w̄ leave on average
+
+| Crowding | Offspring | Long-term size |
+|----------|-----------|----------------|
+| `Ceiling` | n × growth × w̄, at most K | K, if growth × w̄ > 1 |
+| `BevertonHolt` | n × growth × w̄ / (1 + n (growth − 1) / K), at most K | K (growth × w̄ − 1) / (growth − 1) |
+
+- **Hard selection** (the default): a load lowers the size, and a population with growth × w̄ < 1 shrinks until nobody is left. Harmful mutations that accumulate then end in a mutational meltdown rather than in ever lower relative fitness.
+- **Soft selection** (`hard = false`): w̄ counts as 1, so the size depends on crowding alone.
+- The fitness used is what selection uses: the fitness policy's, times the trait fitness of `set_trait_selection()`.
+- Who the parents are is decided as always, by the selection policy and the mating system.
+- `set_dynamics()` and `set_demographics()` replace each other; `clear_dynamics()` returns to a constant size.
+- With demes, see [section 20](#20-migration--demes).
+
+### Extinction
+
+A population is extinct when a generation has no offspring: because its size reached 0 under `set_dynamics()`, or because nobody could reproduce — no individual with positive fitness, or no mate. That is a state, not an error:
+
+```cpp
+sim.run(10000);
+if (sim.extinct()) std::cout << "extinct in generation " << sim.generation() << "\n";
+```
+
+- The step in which it happens counts as a generation. `pop.size()` is 0 afterwards, and `run()` returns without doing more.
+- The rest of that step is left out, including mutation, GC and the hooks after the choice of parents.
+- `Simulation` does the same when no individual has positive fitness.
+- An extinct population stays extinct. To go on, give it individuals with `pop.restore()`.
+- Selection policies and mating systems still throw `ExtinctionError` when called directly: they have nowhere else to report it.
+
 ### Example: bottleneck + recovery
 
 ```cpp
@@ -1350,7 +1405,8 @@ double gst = nei_gst(pop.storage(), demes);
 
 - **Demes** are stored in `Individual::deme` and belong to slots, like sex. To use demes of unequal size, pass an explicit `DemeAssignment`, or set `Individual::deme` and call `set_migration(matrix)`.
 - **Size changes** keep a random subset of slots or copy random ones, so deme sizes change in proportion on average. A deme that has become empty sends no migrants, and the others take its share.
-- **Extinction:** a step throws `ExtinctionError` if it needs parents from a deme where nobody can reproduce, for example because it has no males.
+- **Extinction:** a deme where nobody can reproduce, for example because it has no males, sends no offspring anywhere, like an empty one. A deme that receives offspring from no other is empty from then on, and the population is smaller by its slots. See [Extinction](#extinction).
+- **Hard selection:** with `set_dynamics()` ([section 19](#19-demographics)) every deme has the capacity and regulates its own size from the fitness of the individuals that live there, so a deme of lower fitness is smaller. Its offspring still come from the demes the matrix says. An empty deme stays empty: it is not colonised again.
 - **Checkpoints** store the demes but not the matrix. Call `set_migration(matrix)` before `resume_checkpoint()`.
 
 The basic `Simulation` driver ignores demes. The web app has its own version (`LiveMating`), whose migration rate can change while running.
@@ -1950,7 +2006,7 @@ for (int t = 0; t < num_threads; ++t)
 | Symptom | Cause | Fix |
 |---------|-------|-----|
 | Memory blowup over time | AlleleTable growing without GC | Enable `sim.set_gc_interval(N)` |
-| `ExtinctionError` from SexualMating | No males or no females in population | Call `pop.assign_sex(0.5, rng)` before simulation |
+| The population is extinct after the first step with SexualMating | No males or no females in population | Call `pop.assign_sex(0.5, rng)` before simulation |
 | Negative fitness values | Large deleterious mutations without clamping | AdditiveFitness/MultiplicativeFitness already clamp to 0; verify DFE parameters |
 | All individuals identical | No mutation (μ=0) or very small population | Check mutation rate; increase N or μ |
 | Tajima's D is exactly 0 | No segregating sites: D is undefined, and reported as 0 | Check `segregating_sites` first |
@@ -2023,7 +2079,7 @@ for (int t = 0; t < num_threads; ++t)
 | `mutation_rate_map.hpp` | `MutationRateMap`, `MutationTypeMap`, `MappedMutation`, `RegionalDFEMutation` |
 | `output_formats.hpp` | VCF, MS, PLINK, EIGENSTRAT, genotype matrix exporters |
 | `population.hpp` | `Population<Storage, Mut, Rec, Fit>` |
-| `demographics.hpp` | `DemographicSchedule`, 2 event types |
+| `demographics.hpp` | `DemographicSchedule`, 2 event types, `PopulationDynamics` |
 | `migration.hpp` | `DemeAssignment`, `MigrationMatrix` |
 | `events.hpp` | `SimulationEvents`, `DataRecorder` |
 | `simulation.hpp` | `Simulation`, `AdvancedSimulation` |

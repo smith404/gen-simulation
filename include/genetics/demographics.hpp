@@ -15,6 +15,10 @@
 //
 // Each event holds until the next one.  size_at(gen, initial_N) is the number
 // of offspring produced in generation step `gen`.
+//
+// Instead of a schedule, PopulationDynamics lets the size follow from the
+// fitness of the individuals, up to a carrying capacity:
+//   sim.set_dynamics({.capacity = 1000, .growth = 2.0});
 // =============================================================================
 #pragma once
 
@@ -23,6 +27,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <numeric>
+#include <random>
 #include <stdexcept>
 #include <variant>
 #include <vector>
@@ -130,6 +136,62 @@ private:
         if (!(n < 1e15))
             throw std::overflow_error("DemographicSchedule: population size overflow");
         return std::max(static_cast<std::size_t>(n), std::size_t{1});
+    }
+};
+
+// ── PopulationDynamics ──────────────────────────────────────────────────────
+/// Population size that follows from fitness.  Fitness is then absolute: an
+/// individual of fitness w leaves `growth` × w offspring on average while the
+/// population is small, and fewer as it nears the carrying capacity.
+///
+/// With hard selection a population of lower mean fitness is smaller, and one
+/// that cannot replace itself (growth × mean fitness < 1) shrinks until nobody
+/// is left.  With soft selection the size does not depend on fitness, which
+/// then only decides who the parents are.
+struct PopulationDynamics {
+    enum class Crowding {
+        Ceiling,        // no effect of density below the capacity
+        BevertonHolt,   // offspring numbers fall smoothly as the population fills up
+    };
+
+    std::size_t capacity   = 1000;   // K: the most individuals there can be
+    double      growth     = 2.0;    // offspring per individual of fitness 1, uncrowded
+    Crowding    crowding   = Crowding::BevertonHolt;
+    bool        hard       = true;   // hard selection; false: soft
+    bool        stochastic = true;   // Poisson number of offspring; false: the expected number
+
+    /// Throws std::invalid_argument unless the values make sense.
+    void check() const {
+        if (capacity == 0) throw std::invalid_argument("PopulationDynamics: the capacity must be at least 1");
+        if (!(growth > 0.0 && std::isfinite(growth)))
+            throw std::invalid_argument("PopulationDynamics: growth must be a positive number");
+    }
+
+    /// Expected number of offspring of a population, or a deme, with these
+    /// fitnesses, before the capacity cuts it off.
+    ///
+    /// Beverton–Holt: n × growth × w̄ / (1 + n (growth − 1) / capacity), which
+    /// for w̄ = 1 settles at the capacity, and for lower mean fitness at
+    /// capacity × (growth × w̄ − 1) / (growth − 1).
+    [[nodiscard]] double expected_size(const std::vector<Fitness>& fitnesses) const {
+        const double n = static_cast<double>(fitnesses.size());
+        const double total = std::accumulate(fitnesses.begin(), fitnesses.end(), 0.0);
+        if (!(total > 0.0)) return 0.0;                 // nobody can reproduce
+        double expected = growth * (hard ? total : n);
+        if (crowding == Crowding::BevertonHolt && growth > 1.0)
+            expected /= 1.0 + n * (growth - 1.0) / static_cast<double>(capacity);
+        return expected;
+    }
+
+    /// Number of offspring to produce: 0 to `capacity`.
+    [[nodiscard]] std::size_t next_size(const std::vector<Fitness>& fitnesses,
+                                        std::mt19937_64& rng) const {
+        const double expected = expected_size(fitnesses);
+        if (!(expected > 0.0)) return 0;
+        const double cap = static_cast<double>(capacity);
+        if (!stochastic) return static_cast<std::size_t>(std::min(std::round(expected), cap));
+        if (expected > 1e9) return capacity;            // far beyond any capacity worth simulating
+        return std::min(std::poisson_distribution<std::size_t>(expected)(rng), capacity);
     }
 };
 

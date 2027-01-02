@@ -351,7 +351,128 @@ static void test_manual_and_unsupported() {
     check(threw && fixed.size() == 10, "unsupported storage reports a size change");
 }
 
+// ── Size that follows from fitness ──────────────────────────────────────────
+// Sizes over `generations`, for a population in which everybody has fitness w.
+template <typename Storage, typename Mating = RandomMating>
+static std::vector<std::size_t> regulated_sizes(PopulationDynamics dynamics, std::size_t N, double w,
+                                                Generation generations, std::uint64_t seed,
+                                                bool* extinct = nullptr, Generation* ended = nullptr) {
+    AlleleTable table;
+    const AlleleID load = table.new_allele({0, w - 1.0, 0.5, {}});
+    using P = Population<Storage, NoMutation, MultiBreakpoint, MultiplicativeFitness>;
+    P pop(N, 4, {}, {1.0}, {}, table);
+    for (std::size_t h = 0; h < 2 * N; ++h) put(pop.storage(), h, 2, load);   // homozygous: 1 + s = w
+    for (std::size_t i = 0; i < N; ++i) pop.individuals()[i].sex = i % 2 ? Sex::Male : Sex::Female;
+    AdvancedSimulation<P, FitnessProportionate, Mating> sim(pop, seed);
+    sim.set_dynamics(dynamics);
+    std::vector<std::size_t> sizes;
+    for (Generation g = 0; g < generations && !sim.extinct(); ++g) {
+        sim.run(1);
+        sizes.push_back(pop.size());
+        if (pop.size() != pop.storage().num_individuals() || pop.fitness().size() != pop.size())
+            sizes.back() = 999999;                           // inconsistent
+    }
+    if (extinct) *extinct = sim.extinct();
+    if (ended) *ended = sim.generation();
+    return sizes;
+}
+static double late_mean(const std::vector<std::size_t>& sizes, std::size_t skip) {
+    double sum = 0;
+    for (std::size_t g = skip; g < sizes.size(); ++g) sum += double(sizes[g]);
+    return sum / double(sizes.size() - skip);
+}
+
+template <typename Storage>
+static void test_dynamics(const std::string& name) {
+    using Crowding = PopulationDynamics::Crowding;
+    const std::size_t K = 400;
+    auto most = [](const std::vector<std::size_t>& v) { return *std::max_element(v.begin(), v.end()); };
+
+    // Without chance: the numbers are those of the formulas.
+    PopulationDynamics exact{.capacity = 100, .growth = 2.0, .crowding = Crowding::Ceiling, .stochastic = false};
+    check(regulated_sizes<Storage>(exact, 10, 1.0, 5, 1) == std::vector<std::size_t>{20, 40, 80, 100, 100}, name + ": ceiling");
+    exact.crowding = Crowding::BevertonHolt;
+    check(regulated_sizes<Storage>(exact, 10, 1.0, 4, 1) == std::vector<std::size_t>{18, 31, 47, 64}, name + ": Beverton-Holt");
+    // Whole numbers stop a step short of the values they approach.
+    check(regulated_sizes<Storage>(exact, 10, 1.0, 60, 1).back() == 99, name + ": settles at the capacity");
+    check(regulated_sizes<Storage>(exact, 100, 0.8, 60, 1).back() == 61, name + ": a load lowers the size");
+    exact.hard = false;
+    check(regulated_sizes<Storage>(exact, 100, 0.8, 60, 1).back() == 100, name + ": but not under soft selection");
+
+    // With chance, around the same values and never above the capacity.
+    PopulationDynamics dyn{.capacity = K, .growth = 2.0};
+    const auto full = regulated_sizes<Storage>(dyn, 20, 1.0, 300, 2);
+    check(full[0] > 20 && most(full) <= K && std::abs(late_mean(full, 50) / double(K) - 1) < 0.05, name + ": growth to the capacity");
+    const auto loaded = regulated_sizes<Storage>(dyn, K, 0.8, 300, 3);
+    check(std::abs(late_mean(loaded, 50) / (0.6 * double(K)) - 1) < 0.05, name + ": hard selection, size with a load");
+    dyn.hard = false;
+    const auto soft = regulated_sizes<Storage>(dyn, K, 0.8, 300, 3);
+    check(std::abs(late_mean(soft, 50) / double(K) - 1) < 0.05, name + ": soft selection, size with a load");
+    dyn = {.capacity = K, .growth = 1.5, .crowding = Crowding::Ceiling};
+    const auto ceiling = regulated_sizes<Storage>(dyn, 20, 1.0, 100, 4);
+    check(most(ceiling) == K && late_mean(ceiling, 30) == double(K), name + ": ceiling, with chance");
+    const auto sexual = regulated_sizes<Storage, SexualMating>({.capacity = K, .growth = 2.0}, 20, 1.0, 100, 5);
+    check(std::abs(late_mean(sexual, 50) / double(K) - 1) < 0.05, name + ": two sexes");
+
+    // A population that cannot replace itself dwindles away.
+    bool extinct = false;
+    Generation ended = 0;
+    const auto doomed = regulated_sizes<Storage>({.capacity = K, .growth = 2.0}, K, 0.4, 1000, 6, &extinct, &ended);
+    check(extinct && doomed.back() == 0 && doomed.size() == ended && ended > 10 && ended < 200 &&
+          doomed[20] < doomed[0] && doomed[doomed.size() - 2] > 0, name + ": decline to extinction");
+    const auto barren = regulated_sizes<Storage>({.capacity = K, .growth = 2.0}, K, 0.0, 10, 7, &extinct, &ended);
+    check(extinct && barren == std::vector<std::size_t>{0} && ended == 1, name + ": nobody can reproduce");
+
+    // Mutational meltdown: harmful mutations accumulate until the population
+    // cannot replace itself.  Without them it persists.
+    for (const double mu : {0.0, 0.004}) {
+        AlleleTable table;
+        using P = Population<Storage, DFEMutation, MultiBreakpoint, MultiplicativeFitness>;
+        P pop(200, 300, DFEMutation{mu, FixedDFE{-0.05}, 0.5}, {1.0}, {}, table);
+        AdvancedSimulation<P> sim(pop, 8);
+        sim.set_dynamics({.capacity = 200, .growth = 1.3}).set_gc_interval(10);
+        sim.run(600);
+        if (mu == 0) check(!sim.extinct() && sim.generation() == 600 && pop.size() > 150, name + ": persistence without mutation");
+        else         check(sim.extinct() && sim.generation() < 600 && pop.size() == 0, name + ": mutational meltdown");
+    }
+
+    // Demes regulate themselves; an empty one stays empty.
+    using P = Population<Storage, NoMutation, MultiBreakpoint, NeutralFitness>;
+    AlleleTable table;
+    P pop(40, 4, {}, {1.0}, {}, table);
+    AdvancedSimulation<P> sim(pop, 9);
+    sim.set_migration(DemeAssignment(40, 2), MigrationMatrix::island_model(2, 0.1)).set_dynamics({.capacity = 150, .growth = 2.0});
+    sim.run(60);
+    const DemeAssignment two(pop.individuals(), 2);
+    check(two.deme_size(0) > 110 && two.deme_size(0) <= 150 && two.deme_size(1) > 110 && two.deme_size(1) <= 150,
+          name + ": every deme has its capacity");
+    bool ordered = true;
+    for (std::size_t i = 0; i < pop.size(); ++i) ordered = ordered && pop.individuals()[i].index == i;
+    check(ordered, name + ": records are numbered");
+    for (Individual& x : pop.individuals()) x.deme = 1;
+    sim.run(30);
+    const DemeAssignment one(pop.individuals(), 2);
+    check(one.deme_size(0) == 0 && one.deme_size(1) > 110 && pop.size() == one.deme_size(1), name + ": an empty deme stays empty");
+
+    // A schedule and dynamics replace each other.
+    DemographicSchedule sched;
+    sched.add_size_change(0, 33);
+    sim.clear_dynamics().set_migration(MigrationMatrix(2)).set_demographics(sched);
+    sim.run(3);
+    check(pop.size() == 33, name + ": a schedule replaces the dynamics");
+    sim.set_dynamics({.capacity = 80, .growth = 3.0, .crowding = Crowding::Ceiling});
+    sim.run(5);
+    check(pop.size() == 80, name + ": dynamics replace the schedule");
+    bool refused = true;
+    for (const PopulationDynamics bad : {PopulationDynamics{.capacity = 0}, PopulationDynamics{.growth = 0.0},
+                                         PopulationDynamics{.growth = -1.0}})
+        try { sim.set_dynamics(bad); refused = false; } catch (const std::invalid_argument&) {}
+    check(refused, name + ": invalid dynamics are refused");
+}
+
 int main() {
+    test_dynamics<DenseHaplotypes>("Dense dynamics");
+    test_dynamics<SparseVariants>("Sparse dynamics");
     test_schedules();
     test_genotypes<DenseHaplotypes>("Dense");
     test_genotypes<SparseVariants>("Sparse");

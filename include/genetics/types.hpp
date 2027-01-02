@@ -65,8 +65,10 @@ struct Position2D {
 };
 
 // ── Extinction ──────────────────────────────────────────────────────────────
-/// Thrown when no individual can reproduce: every candidate parent has fitness
-/// 0, or one sex is missing.  The population is left as it was before the step.
+/// Thrown by selection policies and mating systems when no individual can
+/// reproduce: every candidate parent has fitness 0, or one sex is missing.
+/// The simulation drivers do not pass it on: the population then dies out,
+/// see AdvancedSimulation::extinct().
 struct ExtinctionError : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
