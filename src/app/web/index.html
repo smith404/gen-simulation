@@ -154,6 +154,7 @@ th { position: sticky; top: 0; background: var(--surface); color: var(--ink-2); 
   </fieldset>
   <fieldset><legend>Starting conditions</legend>
     <div class="field"><label for="sites">Sites in the genome</label><input type="number" id="sites"></div>
+    <div class="field"><label for="chromosomes">Chromosomes</label><input type="number" id="chromosomes"></div>
     <div class="field"><label for="demes">Subpopulations</label><input type="number" id="demes"></div>
     <div class="field"><label for="init_sites">Sites variable at start</label><input type="number" id="init_sites"></div>
     <div class="field" data-if="init_sites>0"><label for="init_freq">Starting frequency</label><input type="number" id="init_freq"></div>
@@ -175,15 +176,15 @@ th { position: sticky; top: 0; background: var(--surface); color: var(--ink-2); 
 const $ = id => document.getElementById(id);
 
 // ── Settings shown in the form ──────────────────────────────────────────────
-const DEFAULTS = { sites: 1000, replicates: 5, demes: 1, seed: 1, init_sites: 0, init_freq: 0.5,
+const DEFAULTS = { sites: 1000, chromosomes: 1, replicates: 5, demes: 1, seed: 1, init_sites: 0, init_freq: 0.5,
   N: 200, mu: 1e-5, crossovers: 1, frac_deleterious: 0, mean_deleterious: 0.02, frac_beneficial: 0,
   mean_beneficial: 0.02, dominance: 0.5, selfing_rate: 0.5, migration: 0.01,
   effect_sd: 0.5, optimum: 0, width: 5,
   mating: 'random', fitness: 'multiplicative' };
-const RANGE = { sites: [1, 20000], replicates: [1, 50], demes: [1, 10], seed: [0, 1e9], init_sites: [0, 20000], N: [2, 10000],
+const RANGE = { sites: [1, 20000], chromosomes: [1, 50], replicates: [1, 50], demes: [1, 10], seed: [0, 1e9], init_sites: [0, 20000], N: [2, 10000],
   mu: [0, 0.01], crossovers: [0, 50], effect_sd: [0, 10], optimum: [-1000, 1000], width: [0.01, 1000] };                       // others: 0 to 1
-const WHOLE = ['sites', 'replicates', 'demes', 'seed', 'init_sites', 'N'];
-const ON_RESTART = ['sites', 'replicates', 'demes', 'seed', 'init_sites', 'init_freq'];
+const WHOLE = ['sites', 'chromosomes', 'replicates', 'demes', 'seed', 'init_sites', 'N'];
+const ON_RESTART = ['sites', 'chromosomes', 'replicates', 'demes', 'seed', 'init_sites', 'init_freq'];
 
 const PRESETS = [
   { name: 'Mutation and drift', stop: 2000, settings: { mu: 2e-5, replicates: 10 } },
@@ -666,10 +667,10 @@ const cards = [
       rows: sim.state.sfs.map((v, i, a) => [`${i * 100 / a.length}–${(i + 1) * 100 / a.length}%`, v, sim.state.theory.sfs?.[i]]) }),
   }),
   new Card({
-    title: 'Linkage disequilibrium', text: 'Correlation (r²) between pairs of variable sites by distance, first replicate.', shown: () => sim.state.settings.sites > 1,
+    title: 'Linkage disequilibrium', text: 'Correlation (r²) between pairs of variable sites by distance, within chromosomes of the first replicate.', shown: () => sim.state.settings.sites > sim.state.settings.chromosomes,
     draw(c) {
-      const P = sim.ld.filter(p => p[2] > 0), { x, y } = c.axes(0, sim.state.settings.sites, 0, Math.max(...P.map(p => p[1]), 0.05) * 1.06, 'Distance (sites)');
-      if (!P.length) { add(c.svg, 'text', { x: c.width / 2, y: H / 2, 'text-anchor': 'middle' }, 'Fewer than two variable sites'); return {}; }
+      const P = sim.ld.filter(p => p[2] > 0), { x, y } = c.axes(0, Math.ceil(sim.state.settings.sites / sim.state.settings.chromosomes), 0, Math.max(...P.map(p => p[1]), 0.05) * 1.06, 'Distance (sites)');
+      if (!P.length) { add(c.svg, 'text', { x: c.width / 2, y: H / 2, 'text-anchor': 'middle' }, 'No two variable sites on a chromosome'); return {}; }
       c.path(P.map(p => [x(p[0]), y(p[1])]), { stroke: 'var(--s1)' });
       const stops = P.map(p => x(p[0]));
       return {

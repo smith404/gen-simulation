@@ -6,8 +6,10 @@
 //   Storage          – DenseHaplotypes or SparseVariants (or any type that
 //                      satisfies the HaplotypeStorage concept).
 //   MutationPolicy   – callable (storage, table, gen, rng)
-//   RecombPolicy     – callable (parents, offspring, h0, h1, ohap, rng)
-//   FitnessPolicy    – callable (storage, individual, table) → Fitness
+//   RecombPolicy     – callable (parents, offspring, h0, h1, ohap, rng), or
+//                      with gamete() like ChromosomeRecombination
+//   FitnessPolicy    – callable (storage, individual, table) → Fitness, or
+//                      (storage, individual, table, const Individual&)
 //
 // The Population owns:
 //   • the haplotype storage (with double-buffering),
@@ -21,6 +23,7 @@
 
 #include "allele_table.hpp"
 #include "concepts.hpp"
+#include "recombination_model.hpp"
 #include "selection.hpp"
 #include "types.hpp"
 
@@ -109,7 +112,10 @@ public:
     void compute_fitness() {
         const std::size_t N = individuals_.size();
         for (std::size_t i = 0; i < N; ++i) {
-            fitness_cache_[i] = fit_policy_(storage_, i, allele_table_);
+            if constexpr (requires { fit_policy_(storage_, i, allele_table_, individuals_[i]); })
+                fitness_cache_[i] = fit_policy_(storage_, i, allele_table_, individuals_[i]);
+            else
+                fitness_cache_[i] = fit_policy_(storage_, i, allele_table_);
         }
     }
 
@@ -136,19 +142,28 @@ public:
     /// Recombination policies start copying from the first haplotype they are
     /// given, so the order is randomised here.  Without this, sites left of the
     /// first crossover would always come from haplotype 0 (non-Mendelian).
+    ///
+    /// `segments`, if given, receives where each part was copied from.  This
+    /// does not change the result.
     void recombine(std::size_t parent_ind,
                    std::size_t offspring_hap,
-                   std::mt19937_64& rng) {
-        // The two parental haplotypes.
-        std::size_t h0 = 2 * parent_ind;
-        std::size_t h1 = 2 * parent_ind + 1;
-        if (std::bernoulli_distribution(0.5)(rng)) std::swap(h0, h1);
-        rec_policy_(storage_, storage_, h0, h1, offspring_hap, rng);
+                   std::mt19937_64& rng,
+                   std::vector<InheritedSegment>* segments = nullptr) {
+        if constexpr (requires { rec_policy_.gamete(storage_, parent_ind, Sex{}, offspring_hap,
+                                                    Sex{}, rng, segments); }) {
+            rec_policy_.gamete(storage_, parent_ind, individuals_[parent_ind].sex, offspring_hap,
+                               offspring_individuals()[offspring_hap / 2].sex, rng, segments);
+        } else {
+            recombine_whole(parent_ind, offspring_hap, rng, segments);
+        }
     }
 
     /// Copy both haplotypes of a parent, unrecombined, into offspring
     /// `offspring_ind` (asexual reproduction).
     void clone(std::size_t parent_ind, std::size_t offspring_ind) {
+        if constexpr (requires { rec_policy_.check_clone(Sex{}, Sex{}); })
+            rec_policy_.check_clone(individuals_[parent_ind].sex,
+                                    offspring_individuals()[offspring_ind].sex);
         const std::size_t L = storage_.num_sites();
         storage_.copy_segment(2 * parent_ind,     2 * offspring_ind,     0, L);
         storage_.copy_segment(2 * parent_ind + 1, 2 * offspring_ind + 1, 0, L);
@@ -157,6 +172,8 @@ public:
     /// Apply mutations to all offspring haplotypes in the back buffer.
     void mutate(Generation gen, std::mt19937_64& rng) {
         mut_policy_(storage_, allele_table_, gen, rng);
+        if constexpr (requires { rec_policy_.clear_missing_copies(storage_, offspring_individuals()); })
+            rec_policy_.clear_missing_copies(storage_, offspring_individuals());
     }
 
     /// Number of offspring to produce this generation: size() unless changed
@@ -269,6 +286,27 @@ public:
     }
 
 private:
+    // A gamete when the genome is a single chromosome.
+    void recombine_whole(std::size_t parent_ind, std::size_t offspring_hap,
+                         std::mt19937_64& rng, std::vector<InheritedSegment>* segments)
+    {
+        std::size_t h0 = 2 * parent_ind, h1 = h0 + 1;
+        if (std::bernoulli_distribution(0.5)(rng)) std::swap(h0, h1);
+        if (!segments) {
+            rec_policy_(storage_, storage_, h0, h1, offspring_hap, rng);
+        } else if constexpr (requires { rec_policy_.breakpoints(std::size_t{}, rng); }) {
+            const std::vector<SiteIndex> bps = rec_policy_.breakpoints(storage_.num_sites(), rng);
+            detail::copy_alternating(storage_, storage_, h0, h1, offspring_hap, bps);
+            detail::for_each_segment(bps, 0, storage_.num_sites(), h0, h1,
+                                     [&](SiteIndex begin, SiteIndex end, std::size_t hap) {
+                segments->push_back({begin, end, hap});
+            });
+        } else {
+            throw std::logic_error("This recombination policy has no breakpoints(), so "
+                                   "inherited segments are unknown");
+        }
+    }
+
     Storage                 storage_;
     MutationPolicy          mut_policy_;
     RecombPolicy            rec_policy_;

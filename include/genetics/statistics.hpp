@@ -353,7 +353,7 @@ inline void print_sfs(const std::vector<std::size_t>& sfs, std::size_t max_k = 2
 
 /// Generic SFS — uses element access for any conforming backend.
 template <typename Storage>
-requires ElementAccessStorage<Storage>
+requires HaplotypeSample<Storage>
 [[nodiscard]] std::vector<std::size_t>
 compute_sfs(const Storage& storage) {
     if constexpr (std::same_as<Storage, DenseHaplotypes>) {
@@ -379,7 +379,7 @@ compute_sfs(const Storage& storage) {
 
 /// Generic site heterozygosity.
 template <typename Storage>
-requires ElementAccessStorage<Storage>
+requires HaplotypeSample<Storage>
 [[nodiscard]] double site_heterozygosity(const Storage& storage, SiteIndex site) {
     if constexpr (std::same_as<Storage, DenseHaplotypes>) {
         return site_heterozygosity_dense(storage, site);
@@ -408,7 +408,7 @@ requires ElementAccessStorage<Storage>
 
 /// Generic mean heterozygosity.
 template <typename Storage>
-requires ElementAccessStorage<Storage>
+requires HaplotypeSample<Storage>
 [[nodiscard]] double mean_heterozygosity(const Storage& storage) {
     if constexpr (std::same_as<Storage, DenseHaplotypes>) {
         return mean_heterozygosity_dense(storage);
@@ -427,7 +427,7 @@ requires ElementAccessStorage<Storage>
 
 /// Generic nucleotide diversity.
 template <typename Storage>
-requires ElementAccessStorage<Storage>
+requires HaplotypeSample<Storage>
 [[nodiscard]] double compute_pi(const Storage& storage) {
     return detail::pi_from_heterozygosity(mean_heterozygosity(storage),
                                           storage.num_sites(),
@@ -436,7 +436,7 @@ requires ElementAccessStorage<Storage>
 
 /// Generic summary statistics.
 template <typename Storage>
-requires ElementAccessStorage<Storage>
+requires HaplotypeSample<Storage>
 [[nodiscard]] SummaryStats compute_summary(const Storage& storage) {
     return detail::make_summary(storage, compute_sfs(storage),
                                 mean_heterozygosity(storage));

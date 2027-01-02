@@ -40,6 +40,7 @@ namespace gensim::app {
 struct Settings {
     // Fixed once the simulation has started
     double sites      = 1000;
+    double chromosomes = 1;      // of equal length, sharing the sites
     double replicates = 5;
     double demes      = 1;
     double seed       = 1;
@@ -72,6 +73,7 @@ struct Settings {
     static const std::vector<Field>& fields() {
         static const std::vector<Field> f = {
             {"sites",            &Settings::sites,            1, 20000, true,  false},
+            {"chromosomes",      &Settings::chromosomes,      1, 50,    true,  false},
             {"replicates",       &Settings::replicates,       1, 50,    true,  false},
             {"demes",            &Settings::demes,            1, 10,    true,  false},
             {"seed",             &Settings::seed,             0, 1e9,   true,  false},
@@ -138,6 +140,7 @@ struct Settings {
         one_of("mating", mating, {"random", "sexual", "selfing", "monogamous", "clonal"});
         one_of("fitness", fitness, {"multiplicative", "additive", "trait"});
         if (init_sites > sites) throw std::invalid_argument("init_sites cannot exceed sites");
+        if (chromosomes > sites) throw std::invalid_argument("chromosomes cannot exceed sites");
         if (frac_deleterious + frac_beneficial > 1 + 1e-12)
             throw std::invalid_argument("frac_deleterious and frac_beneficial cannot add up to more than 1");
         check_size(N);
@@ -187,7 +190,37 @@ struct Settings {
     }
 };
 
+/// First site of chromosome c, of K, in a genome of L sites.
+inline std::size_t chromosome_begin(std::size_t c, std::size_t L, std::size_t K) { return c * L / K; }
+
 // ── Policies that can change while running ──────────────────────────────────
+
+/// Crossovers anywhere in the genome, with chromosomes inherited independently.
+struct LiveRecombination {
+    MultiBreakpoint crossovers;
+    std::size_t chromosomes = 1;
+
+    [[nodiscard]] std::vector<SiteIndex> breakpoints(std::size_t L, std::mt19937_64& rng) const {
+        auto bps = crossovers.breakpoints(L, rng);
+        if (chromosomes == 1) return bps;
+        // Between chromosomes, switch copies with probability ½ and not otherwise.
+        std::vector<SiteIndex> all;
+        auto it = bps.begin();
+        for (std::size_t c = 1; c <= chromosomes; ++c) {
+            const SiteIndex end = chromosome_begin(c, L, chromosomes);
+            while (it != bps.end() && *it < end) all.push_back(*it++);
+            if (it != bps.end() && *it == end) ++it;
+            if (c < chromosomes && std::bernoulli_distribution(0.5)(rng)) all.push_back(end);
+        }
+        return all;
+    }
+    void operator()(const DenseHaplotypes& parents, DenseHaplotypes& offspring, std::size_t hap0,
+                    std::size_t hap1, std::size_t offspring_hap, std::mt19937_64& rng) const {
+        detail::copy_alternating(parents, offspring, hap0, hap1, offspring_hap,
+                                 breakpoints(parents.num_sites(), rng));
+    }
+};
+
 struct LiveFitness {
     bool neutral  = true;    // no selected allele exists: skip the work
     bool additive = false;
@@ -420,6 +453,17 @@ public:
         return out;
     }
 
+    /// The chromosomes, for exporting genotypes.
+    [[nodiscard]] GenomeSpec genome() const {
+        const std::size_t L = std::size_t(settings_.sites), K = std::size_t(settings_.chromosomes);
+        GenomeSpec g = GenomeSpec::uniform_autosomes(K, 0);
+        for (std::size_t c = 0; c < K; ++c) {
+            g.chromosomes[c].name = std::to_string(c + 1);
+            g.chromosomes[c].num_sites = chromosome_begin(c + 1, L, K) - chromosome_begin(c, L, K);
+        }
+        return g;
+    }
+
     /// Write a replicate's genotypes as "vcf" or "ms".  Samples are called
     /// ind0, ind1, … or, with several demes, pop1_ind0, ….
     void write_genotypes(std::ostream& os, const std::string& format, std::size_t replicate) const {
@@ -431,7 +475,7 @@ public:
             names.push_back((ind.deme == kNoDeme ? "" : "pop" + std::to_string(ind.deme + 1) + "_") +
                             "ind" + std::to_string(ind.index));
         VCFOptions options;
-        options.contig_name = "1";
+        options.genome = genome();
         write_vcf(os, genotypes(replicate), reps_[replicate]->table, options, names);
     }
 
@@ -443,9 +487,9 @@ public:
         const std::string base = std::filesystem::path(file).replace_extension().string();
         bool ok = true;
         if (type == ".ped") {
-            ok = write_plink(base, genotypes(replicate), individuals(replicate));
+            ok = write_plink(base, genotypes(replicate), individuals(replicate), genome());
         } else if (type == ".geno") {
-            ok = write_eigenstrat(base, genotypes(replicate), individuals(replicate));
+            ok = write_eigenstrat(base, genotypes(replicate), individuals(replicate), genome());
         } else {
             check_genotype_file(file);
             std::ofstream os(file);
@@ -639,19 +683,29 @@ public:
         return o;
     }
 
-    /// Mean r² against distance in the first replicate.
+    /// Mean r² against distance within chromosomes, in the first replicate.
     [[nodiscard]] Json ld_decay() const {
         Json::Array out;
         const auto& r = *reps_.front();
-        const auto bin = std::max<std::size_t>(1, std::size_t(settings_.sites) / 25);
-        if (!r.extinct && settings_.sites > 1)
-            for (const auto& p : compute_ld_decay(r.pop.storage(), bin, 0, 0, 200))
-                out.push_back(Json::Array{p.distance, p.mean_r_sq, p.n_pairs});
+        const std::size_t L = std::size_t(settings_.sites), K = std::size_t(settings_.chromosomes);
+        const auto bin = std::max<std::size_t>(1, L / K / 25);
+        std::map<std::size_t, LDDecayPoint> bins;
+        for (std::size_t c = 0; c < K && !r.extinct; ++c) {
+            const auto begin = chromosome_begin(c, L, K), end = chromosome_begin(c + 1, L, K);
+            if (end - begin < 2) continue;
+            for (const auto& p : compute_ld_decay(r.pop.storage(), bin, begin, end, std::max<std::size_t>(200 / K, 10))) {
+                auto& sum = bins[p.distance];
+                sum.mean_r_sq += p.mean_r_sq * double(p.n_pairs);
+                sum.n_pairs   += p.n_pairs;
+            }
+        }
+        for (const auto& [distance, p] : bins)
+            out.push_back(Json::Array{distance, p.mean_r_sq / double(p.n_pairs), p.n_pairs});
         return out;
     }
 
 private:
-    using Pop = Population<DenseHaplotypes, DFEMutation, MultiBreakpoint, LiveFitness>;
+    using Pop = Population<DenseHaplotypes, DFEMutation, LiveRecombination, LiveFitness>;
     using Sim = AdvancedSimulation<Pop, FitnessProportionate, LiveMating>;
 
     /// A mutation the user has introduced and follows.
@@ -675,7 +729,7 @@ private:
 
         Replicate(Engine& e, std::size_t index)
             : pop(std::size_t(e.settings_.N), std::size_t(e.settings_.sites),
-                  e.settings_.mutation(), MultiBreakpoint{}, LiveFitness{}, table)
+                  e.settings_.mutation(), LiveRecombination{}, LiveFitness{}, table)
             , sim(pop, std::uint64_t(e.settings_.seed) * 1000 + index, {}, LiveMating{&e.settings_, 0})
             , event_rng(std::uint64_t(e.settings_.seed) * 1000 + index + (std::uint64_t{1} << 40))
         {
@@ -707,7 +761,8 @@ private:
 
         void configure(const Settings& s) {
             pop.mutation_policy() = s.mutation();
-            pop.recomb_policy().expected_breakpoints = s.crossovers;
+            pop.recomb_policy().crossovers.expected_breakpoints = s.crossovers;
+            pop.recomb_policy().chromosomes = std::size_t(s.chromosomes);
             pop.fitness_policy().additive = s.fitness == "additive";
             pop.fitness_policy().trait    = s.on_trait();
             pop.fitness_policy().optimum  = s.optimum;

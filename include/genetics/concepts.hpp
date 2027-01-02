@@ -78,6 +78,18 @@ concept ElementAccessStorage = HaplotypeStorage<S> &&
     };
 
 // ─────────────────────────────────────────────────────────────────────────────
+// HaplotypeSample — what statistics need: any number of haplotypes to read.
+// Every ElementAccessStorage is one, and so is ChromosomeCopies.
+// ─────────────────────────────────────────────────────────────────────────────
+template <typename S>
+concept HaplotypeSample = requires(const S cs, std::size_t hap, SiteIndex site) {
+    { cs.num_sites()               } -> std::convertible_to<std::size_t>;
+    { cs.num_haplotypes()          } -> std::convertible_to<std::size_t>;
+    { cs.get(hap, site)            } -> std::convertible_to<AlleleID>;
+    { cs.count_segregating_sites() } -> std::convertible_to<std::size_t>;
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
 // ResizableOffspringStorage — the offspring generation may differ in size from
 // the parents.  Needed only for populations whose size changes.
 //

@@ -43,7 +43,7 @@ namespace detail {
 /// The allele that a site's other alleles are contrasted with: the reference
 /// if any haplotype still has it, otherwise the most common allele.
 template <typename Storage>
-requires ElementAccessStorage<Storage>
+requires HaplotypeSample<Storage>
 [[nodiscard]] AlleleID ld_baseline(const Storage& storage, SiteIndex site)
 {
     std::vector<std::pair<AlleleID, std::size_t>> counts;
@@ -62,7 +62,7 @@ requires ElementAccessStorage<Storage>
 
 /// LD between two sites, given each site's baseline allele.
 template <typename Storage>
-requires ElementAccessStorage<Storage>
+requires HaplotypeSample<Storage>
 [[nodiscard]] PairwiseLD ld_between(const Storage& storage,
                                     SiteIndex site_i, SiteIndex site_j,
                                     AlleleID base_i, AlleleID base_j)
@@ -131,7 +131,7 @@ requires ElementAccessStorage<Storage>
 /// where the reference has been lost, the most common allele vs any other.
 /// All three values are 0 if either site has no variation.
 template <typename Storage>
-requires ElementAccessStorage<Storage>
+requires HaplotypeSample<Storage>
 [[nodiscard]] PairwiseLD compute_ld(const Storage& storage,
                                      SiteIndex site_i, SiteIndex site_j)
 {
@@ -158,7 +158,7 @@ struct LDDecayPoint {
 };
 
 template <typename Storage>
-requires ElementAccessStorage<Storage>
+requires HaplotypeSample<Storage>
 [[nodiscard]] std::vector<LDDecayPoint>
 compute_ld_decay(const Storage& storage,
                   std::size_t bin_size = 10,
@@ -227,7 +227,7 @@ compute_ld_decay(const Storage& storage,
 /// Returns a flat upper-triangle matrix (row-major).
 
 template <typename Storage>
-requires ElementAccessStorage<Storage>
+requires HaplotypeSample<Storage>
 [[nodiscard]] std::vector<PairwiseLD>
 compute_ld_matrix(const Storage& storage,
                    SiteIndex start, SiteIndex end)
