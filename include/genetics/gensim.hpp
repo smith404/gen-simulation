@@ -43,6 +43,7 @@
 #include "selfish.hpp"
 #include "culture.hpp"
 #include "space.hpp"
+#include "niche.hpp"
 #include "quantitative_trait.hpp"
 #include "mutation_rate_map.hpp"
 

@@ -54,6 +54,7 @@ include/genetics/
   selfish.hpp              Meiotic drive, gene drives
   culture.hpp              Learned traits, passed on outside the genome
   space.hpp                Continuous space: dispersal, mating with neighbours
+  niche.hpp                An environment that the individuals change
   fitness_model.hpp        Neutral, additive, multiplicative, stabilizing selection
   selection.hpp            Pluggable parent selection (roulette, tournament, rank, …)
   mating_system.hpp        Mating system policies (sexual, selfing, assortative, …)
@@ -92,6 +93,7 @@ tests/
   check_trees.py           Checks .trees files with tskit and msprime
   test_migration.cpp       Tests for demes and migration
   test_space.cpp           Tests for continuous space
+  test_niche.cpp           Tests for niche construction
   test_core.cpp            Tests for monogamy, extinction, edge cases and checkpoints
   test_parallel.cpp        Tests for simulations on several threads
   test_app.cpp             Tests for the web app and its simulation engine
@@ -466,6 +468,50 @@ int main() {
 ```
 
 `Dispersal` can also let a newborn choose among several places by what its mother is like (`tries`, `habitat`).
+
+### Niche construction (`niche.hpp`)
+
+An `Environment` is a number for every deme, or for every cell of a grid, that lasts from one generation to the next. The individuals change it, and it selects among their descendants. Here an allele uses up the resource that makes it worth having, so it overshoots its balance and swings around it:
+
+```cpp
+#include "genetics/gensim.hpp"
+#include <iostream>
+#include <memory>
+using namespace gensim;
+
+int main() {
+    AlleleTable table;
+    const AlleleID user = table.new_allele({0, 0.0, 0.5, "user"});
+
+    // One deme.  The resource starts at 1 and comes back by a tenth of what is missing in each generation.
+    auto resource = std::make_shared<Environment>(Environment::demes(1, 1.0, 1.0, 0.1));
+    NicheFitness<> fitness;
+    fitness.environment = resource;
+    fitness.site = 50;
+    fitness.allele = user;
+    fitness.slope = 1.0;                  // selection coefficient: resource − 0.5
+    fitness.threshold = 0.5;
+
+    using Pop = Population<DenseHaplotypes, BernoulliInfiniteAlleles, MultiBreakpoint, NicheFitness<>>;
+    Pop pop(5000, 100, BernoulliInfiniteAlleles{0.0}, MultiBreakpoint{1.0}, fitness, table);
+    for (std::size_t h = 0; h < 10000; h += 20) pop.storage().hap_ptr(h)[50] = user;       // 5% to begin with
+
+    AdvancedSimulation<Pop> sim(pop, 42);
+    construct_niche(sim, resource, copies_of(50, user), -0.05);     // every copy uses the resource up
+
+    NicheState expected{0.05, 1.0};
+    for (int g = 0; g <= 60; ++g) {
+        if (g % 10 == 0) {
+            std::size_t copies = 0;
+            for (std::size_t h = 0; h < 10000; ++h) copies += pop.storage().get(h, 50) == user;
+            std::cout << "Generation " << g << ": allele " << copies / 10000.0 << " (expected " << expected.frequency
+                      << "), resource " << resource->state[0] << "\n";
+        }
+        sim.run(1);
+        expected = niche_after(expected, 1.0, 0.5, 0.5, -0.05, 1.0, 0.1);
+    }
+}
+```
 
 ### Demes and migration (`migration.hpp`)
 

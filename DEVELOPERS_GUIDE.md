@@ -123,6 +123,7 @@ done
 | `test_chromosome` | X, Y and mitochondrial DNA along lines of descent and in simulations, drift, fitness, exports |
 | `test_demographics` | Population-size schedules; genotypes, mutation, sexes and drift while the size changes; size that follows from fitness, mutational meltdown |
 | `test_space` | The landscape and its edges, neighbours against a search of everybody, distances between mates and from the mother, habitat choice, clumping with and without competition, isolation by distance |
+| `test_niche` | An environment per deme and per grid cell; frequency and environment against the expected course, with its overshoot; demes and places of their own |
 | `test_migration` | Where parents come from, for every mating system; Fst against theory; empty demes, checkpoints |
 | `test_statistics` | Statistics against brute-force calculations and theory |
 | `test_traits` | Variance components and heritability against theory and simulated offspring; trait fitness |
@@ -710,6 +711,27 @@ Fitness policies evaluate the fitness of a single individual from their genotype
 - Fitness is clamped to [0, ∞)
 
 ---
+
+### Fitness that depends on the environment: niche construction
+
+`niche.hpp` has an `Environment`: a number for every deme (`Environment::demes(count, start, rest, recovery)`) or for every cell of a grid on a `Landscape` (`Environment::grid(land, columns, rows, start, rest, recovery)`). It lasts from one generation to the next.
+
+```cpp
+auto env = std::make_shared<Environment>(Environment::demes(1, 1.0, 1.0, 0.1));
+NicheFitness<> fitness;                  // NicheFitness<Base> multiplies the fitness of Base
+fitness.environment = env;
+fitness.site = 50;  fitness.allele = user;  fitness.slope = 1.0;  fitness.threshold = 0.5;
+// ... population with `fitness`, simulation `sim` ...
+construct_niche(sim, env, copies_of(50, user), -0.05);
+```
+
+- **What a generation does.** `construct_niche(sim, env, effect, gain)` adds to the `on_post_fitness` hook ([section 18](#18-event--hook-system)), keeping what was there. In every generation each cell moves back towards `rest` by the share `recovery` of the gap, and changes by `gain` times the mean of `effect(pop, i)` among those who live in it. `copies_of(site, allele)` is such an effect; any callable will do, for instance one that reads `pop.individuals()[i].traits`.
+- **The order.** Fitness in generation g is evaluated in the environment left by the generations before. Then generation g changes it and reproduces. Selection therefore lags a generation behind what causes it.
+- **What selects.** `NicheFitness` gives an allele the selection coefficient `slope × (E − threshold)` where the environment is E: 1 + s for two copies and 1 + h s for one. For anything else write a fitness policy that keeps the shared pointer and takes the record as a fourth argument, `fitness(storage, i, table, individual)`, and read `environment->at(individual)`.
+- **Expectation.** `niche_after(state, slope, threshold, h, gain, rest, recovery)` is the allele's frequency and the environment a generation later, in one large population that mates at random. An allele that lowers the environment it needs balances at p = (rest − threshold) × recovery / (−2 gain), overshoots it, and swings around it, the environment being at its worst some generations after the allele is at its most. `test_niche` holds simulations against this.
+- **Where.** `Environment::cell_of(individual)` is the deme, or the grid cell of the position; individuals without a deme are in the first. With `space.hpp` the environment changes where the carriers live.
+- Fitness is read on several threads with `set_threads()`; the environment changes on one, between generations.
+- A checkpoint does not hold the environment: save `env->state` with it.
 
 ## 11. Selection Policies
 
@@ -2276,6 +2298,7 @@ Small populations gain nothing: starting the threads costs more than they save.
 | `recombination_model.hpp` | `RecombinationMap`, `SingleCrossover`, `MultiBreakpoint`, `MappedCrossover`, `InheritedSegment`, `Transmission`, `Inversions`, `WithRules` |
 | `selfish.hpp` | `MeioticDrive`, `GeneDrive`, `Driven`, `driver_frequency_after`, `driver_equilibrium`, `gene_drive_after` |
 | `culture.hpp` | `Learning`, `CulturalFitness`, `teach`, `mean_learned`, `learned_share_after` |
+| `niche.hpp` | `Environment`, `NicheFitness`, `construct_niche`, `copies_of`, `niche_after` |
 | `space.hpp` | `Landscape`, `Dispersal`, `NearbyMating`, `LocalCompetition`, `compete`, `scatter`, `differences_by_distance` |
 | `fitness_model.hpp` | `NeutralFitness`, `AdditiveFitness`, `MultiplicativeFitness`, `StabilizingSelectionFitness` |
 | `selection.hpp` | `FitnessProportionate`, `TournamentSelection`, `TruncationSelection`, `RankSelection`, `BoltzmannSelection` |
