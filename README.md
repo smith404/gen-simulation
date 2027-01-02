@@ -61,6 +61,7 @@ include/genetics/
   dfe.hpp                  Distribution of Fitness Effects (fixed, gamma, mixture, …)
   chromosome.hpp           Multi-chromosome genome architecture + sex chromosomes
   quantitative_trait.hpp   Quantitative trait models (additive, dominance, multi-trait)
+  regulatory.hpp           Gene regulatory networks: phenotypes that develop
   mutation_rate_map.hpp    Variable mutation rates & region-specific DFEs
   epigenetics.hpp          Marks that arise often and do not last
   output_formats.hpp       VCF, MS, PLINK, EIGENSTRAT export
@@ -95,6 +96,7 @@ tests/
   test_migration.cpp       Tests for demes and migration
   test_space.cpp           Tests for continuous space
   test_niche.cpp           Tests for niche construction
+  test_regulatory.cpp      Tests for gene regulatory networks
   test_epigenetics.cpp     Tests for epigenetic marks
   test_core.cpp            Tests for monogamy, extinction, edge cases and checkpoints
   test_parallel.cpp        Tests for simulations on several threads
@@ -551,6 +553,40 @@ AdvancedSimulation<Pop> sim(pop, 42);
 sim.set_trait_selection(AdditiveTraitModel{/*env_variance=*/0.5},
                         StabilizingTraitFitness{/*trait=*/0, /*optimum=*/5.0, /*Vs=*/10.0});
 ```
+
+### Gene regulatory networks (`regulatory.hpp`)
+
+Instead of adding up effects, the genome can hold a network in which genes switch each other on and off, after Wagner's model. The phenotype is what the levels of the genes settle at when the network runs; individuals whose network does not settle are unfit. Under selection for a constant phenotype, networks become robust to mutation:
+
+```cpp
+#include "genetics/gensim.hpp"
+#include <iostream>
+using namespace gensim;
+
+int main() {
+    RegulatoryNetwork network;
+    network.genes = 8;                                  // 8 × 8 entries, one site each
+
+    AlleleTable table;
+    using Pop = Population<DenseHaplotypes, DFEMutation, MultiBreakpoint, NeutralFitness>;
+    // A mutation puts a new random number in an entry: one in every tenth gamete.
+    Pop pop(300, network.num_sites(), DFEMutation{0.1 / 64, NormalDFE{0.0, 1.0}, 0.5}, MultiBreakpoint{1.0}, NeutralFitness{}, table);
+
+    std::mt19937_64 rng(2);
+    NetworkFitness fitness;
+    fitness.optimum = found_network(pop, network, 0.75, rng);      // everybody starts with one random network that settles
+
+    AdvancedSimulation<Pop> sim(pop, 12);
+    sim.set_trait_selection(network, fitness);
+    for (int g = 0; g <= 300; g += 100) {
+        const NetworkSummary now = summarize_networks(pop, network, 40, rng);
+        std::cout << "Generation " << g << ": robustness " << now.robustness << ", settled " << now.settled << "\n";
+        if (g < 300) sim.run(100);
+    }
+}
+```
+
+Robustness is the share of random changes of one entry that leave the phenotype as it is.
 
 ### Tree sequences for tskit (`tree_sequence.hpp`)
 

@@ -45,6 +45,7 @@
 #include "space.hpp"
 #include "niche.hpp"
 #include "quantitative_trait.hpp"
+#include "regulatory.hpp"
 #include "mutation_rate_map.hpp"
 #include "epigenetics.hpp"
 
