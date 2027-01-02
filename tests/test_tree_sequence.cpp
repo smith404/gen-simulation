@@ -194,10 +194,12 @@ static void test_errors() {
     AdvancedSimulation<Pop, FitnessProportionate, SexualMating> sim(pop, 1);
     check(fails([&] { (void)sim.tree_sequence(); }), "not enabled");
     sim.enable_tree_sequence();
-    try { sim.run(1); check(false, "extinction"); } catch (const ExtinctionError&) {}
+    sim.run(1);
+    check(sim.extinct() && fails([&] { (void)sim.tree_sequence(); }), "no genealogy of an extinct population");
+    pop.restore(DenseHaplotypes(5, 10), {});
     for (std::size_t i = 0; i < 5; ++i) pop.individuals()[i].sex = i % 2 ? Sex::Male : Sex::Female;
     sim.run(20);
-    check_trees(sim.tree_sequence(), pop, "after a failed step");
+    check_trees(sim.tree_sequence(), pop, "after an extinction");
     pop.restore(DenseHaplotypes(7, 10), {});
     check(fails([&] { (void)sim.tree_sequence(); }), "another population");
     sim.restore(0, std::mt19937_64(1), 7);

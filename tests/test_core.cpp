@@ -79,24 +79,44 @@ static void test_extinction() {
     Pop pop(10, 3, {}, {1.0}, {}, table);
     for (std::size_t h = 0; h < 20; ++h) pop.storage().hap_ptr(h)[1] = lethal;
 
+    // Nobody can reproduce: the next generation is empty, and the run ends.
+    const DenseHaplotypes doomed = pop.storage();
     Simulation<Pop> basic(pop, 1);
-    check(throws<ExtinctionError>([&] { basic.run(1); }), "extinction, basic driver");
+    basic.run(5);
+    check(basic.extinct() && basic.generation() == 1 && pop.size() == 0 && pop.extinct() &&
+          pop.storage().num_individuals() == 0 && pop.fitness().empty(), "extinction, basic driver");
+    basic.step(1);
+    pop.compute_fitness();
+    check(pop.mean_fitness() == 0 && pop.segregating_sites() == 0, "an empty population can be asked");
+    std::mt19937_64 rng(1);
+    check(throws<std::logic_error>([&] { pop.set_offspring_size(5, rng); }), "an extinct population cannot grow");
+
+    int hooks = 0;
+    SimulationEvents<Pop> events;
+    events.on_generation_end = [&](Generation, const Pop&) { ++hooks; };
+    pop.restore(doomed, {});
     AdvancedSimulation<Pop> adv(pop, 1);
-    check(throws<ExtinctionError>([&] { adv.run(1); }), "extinction, advanced driver");
-    check(adv.generation() == 0 && pop.storage().get(0, 1) == lethal,
-          "the population is left intact");
+    adv.set_events(events).enable_ancestry().set_gc_interval(1);
+    adv.run(5);
+    check(adv.extinct() && adv.generation() == 1 && pop.size() == 0 && hooks == 0 &&
+          adv.ancestry()->size() == 0, "extinction, advanced driver");
+    adv.run(5);
+    check(adv.generation() == 1, "an extinct population does not run on");
 
     // A single viable individual is the parent of everyone.
+    pop.restore(doomed, {});
     pop.storage().hap_ptr(14)[1] = pop.storage().hap_ptr(15)[1] = kRefAllele;
-    adv.enable_ancestry();
-    adv.run(1);
+    AdvancedSimulation<Pop> one(pop, 1);
+    one.enable_ancestry();
+    one.run(1);
     bool only7 = true;
-    for (const auto& r : adv.ancestry()->records())
+    for (const auto& r : one.ancestry()->records())
         only7 = only7 && r.parent0.index == 7 && r.parent1.index == 7;
-    check(only7, "only the viable individual reproduces");
+    check(only7 && !one.extinct() && pop.size() == 10, "only the viable individual reproduces");
 
     AdvancedSimulation<Pop, FitnessProportionate, SexualMating> sexual(pop, 1);
-    check(throws<ExtinctionError>([&] { sexual.run(1); }), "sexual mating without sexes");
+    sexual.run(3);
+    check(sexual.extinct() && sexual.generation() == 1, "sexual mating without sexes");
 }
 
 // ── Multiplicative fitness ──────────────────────────────────────────────────

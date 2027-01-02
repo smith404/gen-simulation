@@ -42,6 +42,32 @@
 
 namespace gensim {
 
+namespace detail {
+
+/// `n` records for the next generation, taken from those of `from` (not
+/// empty): a random subset when there are fewer, and copies of random ones in
+/// addition when there are more.  Each sex that is present is kept if n >= 2,
+/// so that sexual mating remains possible.
+inline std::vector<Individual> resample_records(const std::vector<Individual>& from,
+                                                std::size_t n, std::mt19937_64& rng)
+{
+    std::vector<Individual> next;
+    std::sample(from.begin(), from.end(), std::back_inserter(next), n, rng);
+    std::uniform_int_distribution<std::size_t> pick(0, from.size() - 1);
+    while (next.size() < n) next.push_back(from[pick(rng)]);
+
+    auto has = [](const std::vector<Individual>& v, Sex s) {
+        return std::any_of(v.begin(), v.end(), [s](const Individual& x) { return x.sex == s; });
+    };
+    if (n >= 2) {
+        if (has(from, Sex::Female) && !has(next, Sex::Female)) next[0].sex = Sex::Female;
+        if (has(from, Sex::Male) && !has(next, Sex::Male))     next[1].sex = Sex::Male;
+    }
+    return next;
+}
+
+}  // namespace detail
+
 // ── Population ──────────────────────────────────────────────────────────────
 template <typename Storage,
           typename MutationPolicy,
@@ -79,13 +105,17 @@ public:
     [[nodiscard]]       std::vector<Individual>& individuals()       noexcept { return individuals_; }
 
     /// Records of the offspring being produced: individuals(), unless the
-    /// population size is changing (see set_offspring_size()).
+    /// offspring have records of their own (see set_offspring_size(),
+    /// set_offspring_records() and inherit()).
     [[nodiscard]] const std::vector<Individual>& offspring_individuals() const noexcept {
-        return next_individuals_.empty() ? individuals_ : next_individuals_;
+        return own_records_ ? next_individuals_ : individuals_;
     }
     [[nodiscard]] std::vector<Individual>& offspring_individuals() noexcept {
-        return next_individuals_.empty() ? individuals_ : next_individuals_;
+        return own_records_ ? next_individuals_ : individuals_;
     }
+
+    /// Nobody is left.  An extinct population stays so: it has no parents.
+    [[nodiscard]] bool extinct() const noexcept { return individuals_.empty(); }
 
     // ── Policy access (for inspection / hot-swap) ───────────────────────────
     [[nodiscard]] const MutationPolicy& mutation_policy() const noexcept { return mut_policy_; }
@@ -107,6 +137,7 @@ public:
         else if (individuals_.size() != N) individuals_.assign(N, Individual{});
         for (std::size_t i = 0; i < N; ++i) individuals_[i].index = i;
         next_individuals_.clear();
+        own_records_ = false;
         fitness_cache_.assign(N, 1.0);
         compute_fitness();
     }
@@ -194,7 +225,10 @@ public:
         if constexpr (kInherits) {
             // Parents and offspring share the slots: the offspring need records
             // of their own, which replace those of the parents at advance().
-            if (next_individuals_.empty()) next_individuals_ = individuals_;
+            if (!own_records_) {
+                next_individuals_ = individuals_;
+                own_records_ = true;
+            }
             rec_policy_.inherit(next_individuals_[child], std::as_const(individuals_[mother]),
                                 std::as_const(individuals_[father]), rng);
             next_individuals_[child].index = child;
@@ -230,42 +264,54 @@ public:
         if (new_N == offspring_size()) return;
         if (new_N == 0)
             throw std::invalid_argument("Population size must be at least 1");
+        if (extinct())
+            throw std::logic_error("An extinct population cannot grow");
 
         if constexpr (ResizableOffspringStorage<Storage>) {
             storage_.resize_offspring(new_N);
             next_individuals_.clear();
+            own_records_ = false;
             if (new_N == size()) return;
 
-            std::sample(individuals_.begin(), individuals_.end(),
-                        std::back_inserter(next_individuals_), new_N, rng);
-            std::uniform_int_distribution<std::size_t> pick(0, size() - 1);
-            while (next_individuals_.size() < new_N)
-                next_individuals_.push_back(individuals_[pick(rng)]);
+            next_individuals_ = detail::resample_records(individuals_, new_N, rng);
             for (std::size_t i = 0; i < new_N; ++i) next_individuals_[i].index = i;
-
-            auto has = [](const std::vector<Individual>& v, Sex s) {
-                return std::any_of(v.begin(), v.end(),
-                                   [s](const Individual& x) { return x.sex == s; });
-            };
-            if (new_N >= 2) {
-                if (has(individuals_, Sex::Female) && !has(next_individuals_, Sex::Female))
-                    next_individuals_[0].sex = Sex::Female;
-                if (has(individuals_, Sex::Male) && !has(next_individuals_, Sex::Male))
-                    next_individuals_[1].sex = Sex::Male;
-            }
+            own_records_ = true;
         } else {
             throw std::logic_error("This storage backend does not support "
                                    "changing the population size");
         }
     }
 
+    /// Make the next generation these individuals: as many as there are
+    /// records, possibly none.  Like set_offspring_size(), but the caller
+    /// decides which records the offspring start with.
+    void set_offspring_records(std::vector<Individual> records) {
+        if constexpr (ResizableOffspringStorage<Storage>) {
+            storage_.resize_offspring(records.size());
+            next_individuals_ = std::move(records);
+            for (std::size_t i = 0; i < next_individuals_.size(); ++i) next_individuals_[i].index = i;
+            own_records_ = true;
+        } else {
+            throw std::logic_error("This storage backend does not support "
+                                   "changing the population size");
+        }
+    }
+
+    /// The population leaves no offspring: nobody is left from now on.
+    void die_out() {
+        set_offspring_records({});
+        prepare_offspring_buffer();
+        advance();
+    }
+
     /// Swap the offspring buffer to become the current generation.
     void advance() {
         const std::size_t new_N = offspring_size(), old_N = size();
         storage_.swap_buffers();
-        if (!next_individuals_.empty()) {      // the size changed, or inherit() was used
+        if (own_records_) {                    // the size changed, or inherit() was used
             individuals_ = std::move(next_individuals_);
             next_individuals_.clear();
+            own_records_ = false;
         }
         // The cache still describes the parents, as it always does until
         // compute_fitness(); keep its mean but match the new size.
@@ -363,7 +409,8 @@ private:
     AlleleTable&            allele_table_;
     std::shared_ptr<const int> table_usage_;  // lets GC detect shared tables
     std::vector<Individual> individuals_;
-    std::vector<Individual> next_individuals_;  // used only while N changes
+    std::vector<Individual> next_individuals_;  // of the offspring, if own_records_
+    bool                    own_records_ = false;
     std::vector<Fitness>    fitness_cache_;
 };
 

@@ -150,15 +150,34 @@ static void test_changes() {
     sim2.set_migration(MigrationMatrix::island_model(2, 1));
     sim2.run(1);
     half.individuals()[0].deme = 1;
-    check(throws<ExtinctionError>([&] { sim2.run(1); }), "no possible source");
+    sim2.run(3);
+    check(sim2.extinct() && sim2.generation() == 5 && half.size() == 0, "no possible source");
 
-    // A deme without males cannot reproduce; nothing has changed afterwards.
+    // A deme without males cannot reproduce: it is empty afterwards, and the
+    // other carries on.
+    auto without_males = [&](Pop& sexes) {
+        for (std::size_t i = 0; i < 20; ++i) sexes.individuals()[i].sex = i < 10 || i % 2 ? Sex::Female : Sex::Male;
+    };
     Pop sexes(20, 1, {}, {}, {}, t);
-    for (std::size_t i = 0; i < 20; ++i) sexes.individuals()[i].sex = i < 10 || i % 2 ? Sex::Female : Sex::Male;
+    without_males(sexes);
     AdvancedSimulation<Pop, FitnessProportionate, SexualMating> sim3(sexes, 4);
     sim3.set_migration(DemeAssignment(20, 2), MigrationMatrix(2)).enable_ancestry();
-    check(throws<ExtinctionError>([&] { sim3.run(1); }) && sim3.ancestry()->size() == 0 &&
-          sim3.generation() == 0, "a deme without males");
+    sim3.run(5);
+    bool second = true;
+    for (const Individual& x : sexes.individuals()) second = second && x.deme == 1 && x.index < 10;
+    check(!sim3.extinct() && sim3.generation() == 5 && sexes.size() == 10 && second &&
+          sim3.ancestry()->size() == 50, "a deme without males dies out");
+
+    // With migration its offspring come from the other deme instead.
+    Pop mixed(20, 1, {}, {}, {}, t);
+    without_males(mixed);
+    AdvancedSimulation<Pop, FitnessProportionate, SexualMating> sim4(mixed, 4);
+    sim4.set_migration(DemeAssignment(20, 2), MigrationMatrix::island_model(2, 0.2)).enable_ancestry();
+    sim4.run(1);
+    bool from_second = true;
+    for (const auto& r : sim4.ancestry()->records())
+        from_second = from_second && r.parent0.index >= 10 && r.parent1.index >= 10;
+    check(mixed.size() == 20 && from_second, "a deme without males receives its offspring from the other");
 }
 
 static void test_checkpoint() {
