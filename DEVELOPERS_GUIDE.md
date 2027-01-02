@@ -125,6 +125,7 @@ done
 | `test_space` | The landscape and its edges, neighbours against a search of everybody, distances between mates and from the mother, habitat choice, clumping with and without competition, isolation by distance |
 | `test_niche` | An environment per deme and per grid cell; frequency and environment against the expected course, with its overshoot; demes and places of their own |
 | `test_epigenetics` | Share and age of marks against the expectation; marks at their sites only; two kinds at once; a trait that follows a swinging optimum; marks first and mutations later when the optimum stays |
+| `test_regulatory` | Development by hand, pleiotropy and epistasis in a small network, the matrix in the genome, founders, robustness rising under selection and not without |
 | `test_migration` | Where parents come from, for every mating system; Fst against theory; empty demes, checkpoints |
 | `test_statistics` | Statistics against brute-force calculations and theory |
 | `test_traits` | Variance components and heritability against theory and simulated offspring; trait fitness |
@@ -1136,6 +1137,34 @@ In every generation, `set_trait_selection(model, fitness)` computes all traits a
 Use `NeutralFitness` in the population: the trait models read effects from `sel_coeff`, which the other fitness policies would count a second time. After a step, `Individual::traits` still holds the values of the parents that were in the same slots; call `compute_traits()` for the current ones. The settings are not part of a checkpoint.
 
 ---
+
+### Gene regulatory networks (`regulatory.hpp`)
+
+`RegulatoryNetwork` is a trait model in which the phenotype develops, after Wagner's model. With n `genes`, the matrix W takes n² sites from `first_site`: entry (i, j), at site `first_site + i n + j`, is how much gene j switches gene i on or off. The value of an entry is the `sel_coeff` of the allele there, 0 for the reference allele, and an individual's matrix is the mean of its two copies. A row, the regulatory region of one gene, is a stretch of neighbouring sites, so recombination mostly keeps rows together.
+
+Development starts from the levels `initial` (all 1 if empty) and repeats s ← f(W s), with f(x) = 2 / (1 + exp(−`steepness` x)) − 1, until no level changes by more than `tolerance`. The levels reached are the traits, one per gene, between −1 and 1. If that takes more than `steps` updates the traits are NaN, and `settled(individual)` is false.
+
+```cpp
+RegulatoryNetwork network;
+network.genes = 8;
+NetworkFitness fitness;
+fitness.optimum = found_network(pop, network, 0.75, rng);
+sim.set_trait_selection(network, fitness);
+```
+
+| Function | What it does |
+|---|---|
+| `network.matrix(storage, table, i)` | The matrix of individual i |
+| `network.develop(matrix)` | The levels it settles at, or `std::nullopt` |
+| `found_network(pop, network, density, rng)` | Draws random matrices, a share `density` of the entries not 0, until one settles; writes it into everybody as permanent alleles; returns its levels |
+| `robustness(network, matrix, trials, rng)` | Share of random changes of one non-zero entry after which development settles at the same levels, within 0.1 |
+| `summarize_networks(pop, network, trials, rng)` | Mean robustness of those that settle, and the share that settle |
+
+- **Fitness.** `NetworkFitness{optimum, strength, unsettled}` is exp(−d / strength), with d the mean squared difference between levels and optimum divided by 4. Without a settled state the fitness is `unsettled`, 0 by default. With an empty optimum only settling counts.
+- **Mutation.** `DFEMutation{mu, NormalDFE{0, 1}}` puts a new random number in an entry. Entries that are 0 can mutate as well, so networks become denser than in Wagner's model, where only existing connections change.
+- **What emerges.** One change can alter several traits, and what it does depends on the rest of the matrix; `test_regulatory` has a small example of each. In a population of 300 with eight genes, robustness rises from about 0.55 to 0.85 in 300 generations of selection towards the founder's phenotype, and also, less, under selection for settling alone. Without selection it does not rise and most networks stop settling.
+- `additive_genetic_variance()` does not apply: the model has no `site_value()`, because effects are not per site.
+- Cost: n² reads and up to `steps` × n² multiplications per individual and generation, on one thread.
 
 ## 15. Variable Mutation Rate Maps
 
@@ -2336,6 +2365,7 @@ Small populations gain nothing: starting the threads costs more than they save.
 | `selection.hpp` | `FitnessProportionate`, `TournamentSelection`, `TruncationSelection`, `RankSelection`, `BoltzmannSelection` |
 | `mating_system.hpp` | 7 mating policies, `ParentPair`, `MatingSystemConcept` |
 | `chromosome.hpp` | `ChromosomeSpec`, `GenomeSpec`, `ChromosomeRecombination`, `BasicChromosomeRecombination`, `ChromosomeFitness`, `ChromosomeCopies`, `MultiChromGenome` |
+| `regulatory.hpp` | `RegulatoryNetwork`, `NetworkFitness`, `found_network`, `robustness`, `summarize_networks`, `settled` |
 | `quantitative_trait.hpp` | 3 trait models, 3 trait fitness functions, `compute_trait_statistics`, `additive_genetic_variance`, `MovingOptimumSchedule`, `FrequencyDependentFitness` |
 | `epigenetics.hpp` | `Epimutation`, `mark_share_expected` |
 | `mutation_rate_map.hpp` | `MutationRateMap`, `MutationTypeMap`, `MappedMutation`, `RegionalDFEMutation` |
