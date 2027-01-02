@@ -239,6 +239,11 @@ int main() {
     test_run<DenseHaplotypes, SexualMating>("dense, finite alleles", finite, SingleCrossover{});
     test_run<SparseVariants, SexualMating>("sparse, finite alleles", finite, SingleCrossover{});
     test_run<DenseHaplotypes, ClonalMating>("clonal", infinite, MultiBreakpoint{1.0});
+    // Conversion by a gene drive is recorded as a mutation.  The drive is the allele test_run puts at site 7;
+    // no allele becomes resistant.
+    const Driven<MultiBreakpoint, GeneDrive> driven{{2.0}, GeneDrive{}.add(7, 1, 1000000, 0.8, 0.0)};
+    test_run<DenseHaplotypes, RandomMating>("dense, gene drive", infinite, driven);
+    test_run<SparseVariants, RandomMating>("sparse, gene drive", infinite, driven);
     test_run<DenseHaplotypes, SelfingMating>("selfing", infinite, MappedCrossover{RecombinationMap::uniform(40, 0.02)}, {0.7});
     test_run<OtherStorage, RandomMating>("other storage", infinite, MultiBreakpoint{2.0});
     test_replaced();

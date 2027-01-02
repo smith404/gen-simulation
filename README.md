@@ -50,7 +50,7 @@ include/genetics/
   sparse_variants.hpp      Sparse variant-list haplotype storage
   mutation_model.hpp       Bernoulli infinite-alleles, finite-alleles, DFE-based
   recombination_model.hpp  Single-crossover, multi-breakpoint, mapped (hotspots)
-  selfish.hpp              Meiotic drive
+  selfish.hpp              Meiotic drive, gene drives
   fitness_model.hpp        Neutral, additive, multiplicative, stabilizing selection
   selection.hpp            Pluggable parent selection (roulette, tournament, rank, …)
   mating_system.hpp        Mating system policies (sexual, selfing, assortative, …)
@@ -363,6 +363,18 @@ int main() {
 ```
 
 `driver_frequency_after()` gives the frequency a generation later in a large population, for checking a simulation against. With several chromosomes, use `BasicChromosomeRecombination<MeioticDrive>{genome, drive}`.
+
+A `GeneDrive` copies itself onto the other chromosome in the germline of a heterozygote, as a CRISPR homing drive does. Faulty repair of the cut makes a resistant allele instead, which the drive cannot cut, so a costly drive spreads and is then replaced:
+
+```cpp
+const AlleleID drive     = table.new_allele({0, -0.4, 0.5, "drive"});
+const AlleleID resistant = table.new_allele({0, 0.0, 0.5, "resistant"});
+GeneDrive homing;
+homing.add(50, drive, resistant, 0.9, 0.2);     // site; 90% are cut, 20% of the cuts end as resistance
+Driven<MultiBreakpoint, GeneDrive> rec{{1.0}, homing};
+
+auto next = gene_drive_after({0.05, 0.0}, 0.9, 0.2, {-0.4, 0.5});    // expected frequencies a generation later
+```
 
 ### Demes and migration (`migration.hpp`)
 

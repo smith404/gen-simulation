@@ -119,7 +119,7 @@ done
 
 | Program | Checks |
 |---------|--------|
-| `test_inheritance` | Mendelian and biased transmission, meiotic drive against its expectation, inheritance outside the genome, neutral diversity against theory, selection policies with every mating system, cloning versus selfing |
+| `test_inheritance` | Mendelian and biased transmission, meiotic drive and gene drives against their expectations, inheritance outside the genome, neutral diversity against theory, selection policies with every mating system, cloning versus selfing |
 | `test_chromosome` | X, Y and mitochondrial DNA along lines of descent and in simulations, drift, fitness, exports |
 | `test_demographics` | Population-size schedules; genotypes, mutation, sexes and drift while the size changes; size that follows from fitness, mutational meltdown |
 | `test_migration` | Where parents come from, for every mating system; Fst against theory; empty demes, checkpoints |
@@ -557,6 +557,36 @@ BasicChromosomeRecombination<MeioticDrive> rec2{genome, drive.add(1200, other, 0
 - **Cost.** Give the driver a negative `sel_coeff` in the `AlleleTable`; the fitness policy does the rest. With a cost for two copies only (`dominance_h` 0) that is large enough, −s > 2 (1 − share), the driver stops at the frequency (2 share − 1) / −s.
 - **Expectation.** `driver_frequency_after(p, share, s, h)` is the frequency a generation later in a large population with random mating, and `driver_equilibrium(share, s, h)` where it ends. `test_inheritance` holds simulations against both.
 - **Two drivers in one parent.** At the same site they share the gametes by their odds, share / (1 − share). At different sites of a chromosome only the stronger one acts, since a gamete is decided at one site.
+
+### Conversion: gene drives
+
+A policy with the member
+
+```cpp
+void convert(Storage& storage, size_t parent, size_t offspring_hap, mt19937_64& rng) const;
+```
+
+may change alleles of a gamete once it is made, before mutation. `Population::recombine()` calls it. It may read the parent and write the offspring haplotype with `offspring_set()`, at sites where the parent carries a non-reference allele only: then it also works on several threads. Tree sequences record the change as a mutation. A policy without the member draws no random numbers for it.
+
+`GeneDrive` in `selfish.hpp` uses it for homing drives:
+
+```cpp
+GeneDrive homing;
+homing.add(500, drive, resistant, 0.9, 0.2);               // site, alleles, cleavage, resistance
+Driven<MultiBreakpoint, GeneDrive> rec{{1.0}, homing};
+```
+
+| A parent with | passes on |
+|---|---|
+| drive and wild type | the drive in ½ + ½ cleavage (1 − resistance) of its gametes, the resistant allele in ½ cleavage resistance, the wild type in the rest |
+| drive and the resistant allele | each in half |
+| two drives, or none | what it has |
+
+- Every allele but the drive and the resistant one counts as wild type and can be cut.
+- Make the two alleles with `AlleleTable::new_allele()`, whose IDs are never reused. Their costs are their selection coefficients.
+- Only the site itself is converted. Sites on sex chromosomes are not supported.
+- `gene_drive_after(frequencies, cleavage, resistance, drive_cost, resistant_cost)` gives the frequencies of the drive and of the resistant allele a generation later in a large population. Without resistance it agrees with `driver_frequency_after()` for a share of (1 + cleavage) / 2.
+- For both kinds of drive at once, give a type that inherits from `MeioticDrive` and `GeneDrive`.
 
 A bias at a site other than 0 needs the policy's `breakpoints()`. With several chromosomes, pass the rules to `BasicChromosomeRecombination<Rules>` ([section 13](#13-multi-chromosome-genomes)).
 
@@ -1967,6 +1997,7 @@ They are *not* the results of a simulation without `set_threads()`, or with `set
 |--------|-----------------------------|-------------|
 | Fitness | Yes, for different individuals | Must not change anything shared |
 | Recombination, `transmission()` | Yes, for different offspring | Must not change anything shared |
+| Recombination, `convert()` | Yes, for different offspring | May write its own offspring haplotype, at sites where the parent has a non-reference allele |
 | Selection, mating system | No | — |
 | `inherit()` | No | — |
 | Mutation | No | — |
@@ -2146,7 +2177,7 @@ Small populations gain nothing: starting the threads costs more than they save.
 | `dfe.hpp` | 6 DFE types, `DFEVariant`, `MixtureDFE` |
 | `mutation_model.hpp` | `BernoulliInfiniteAlleles`, `BernoulliFiniteAlleles`, `DFEMutation` |
 | `recombination_model.hpp` | `RecombinationMap`, `SingleCrossover`, `MultiBreakpoint`, `MappedCrossover`, `InheritedSegment`, `Transmission` |
-| `selfish.hpp` | `MeioticDrive`, `Driven`, `driver_frequency_after`, `driver_equilibrium` |
+| `selfish.hpp` | `MeioticDrive`, `GeneDrive`, `Driven`, `driver_frequency_after`, `driver_equilibrium`, `gene_drive_after` |
 | `fitness_model.hpp` | `NeutralFitness`, `AdditiveFitness`, `MultiplicativeFitness`, `StabilizingSelectionFitness` |
 | `selection.hpp` | `FitnessProportionate`, `TournamentSelection`, `TruncationSelection`, `RankSelection`, `BoltzmannSelection` |
 | `mating_system.hpp` | 7 mating policies, `ParentPair`, `MatingSystemConcept` |

@@ -11,6 +11,7 @@
 #include "genetics/gensim.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <set>
@@ -466,6 +467,125 @@ static void test_meiotic_drive(const std::string& backend) {
     }
 }
 
+// ── Gene drive ──────────────────────────────────────────────────────────────
+template <typename Storage>
+static void test_gene_drive(const std::string& backend) {
+    const std::size_t L = 30, site = 12;
+    using Rec = Driven<MultiBreakpoint, GeneDrive>;
+
+    // Gametes of one parent: shares with the drive, the resistant allele and a neighbour of the second haplotype.
+    {
+        AlleleTable table;
+        const AlleleID drive = table.new_allele({}), resistant = table.new_allele({}), wild = table.new_allele({}),
+                       mark = table.new_allele({});
+        struct Shares { double drive, resistant, neighbour; };
+        auto gametes = [&](AlleleID first, AlleleID second, double cleavage, double resistance) {
+            Population<Storage, NoMutation, Rec, NeutralFitness> pop(1, L, {}, Rec{{0.0}, GeneDrive{}.add(site, drive, resistant, cleavage, resistance)}, {}, table);
+            put(pop.storage(), 0, site, first);
+            put(pop.storage(), 1, site, second);
+            put(pop.storage(), 1, site + 1, mark);
+            std::mt19937_64 rng(5);
+            Shares n{0, 0, 0};
+            const int trials = 40000;
+            for (int t = 0; t < trials; ++t) {
+                pop.prepare_offspring_buffer();
+                pop.recombine(0, 0, rng);
+                const AlleleID got = pop.storage().offspring_get(0, site);
+                n.drive += got == drive;
+                n.resistant += got == resistant;
+                n.neighbour += pop.storage().offspring_get(0, site + 1) == mark;
+            }
+            return Shares{n.drive / trials, n.resistant / trials, n.neighbour / trials};
+        };
+        const Shares homing = gametes(drive, wild, 0.8, 0.25);
+        check_near(homing.drive, 0.5 + 0.5 * 0.8 * 0.75, 0.01, backend + ": the drive converts the wild type");
+        check_near(homing.resistant, 0.5 * 0.8 * 0.25, 0.01, backend + ": some cuts end as resistance");
+        check_near(homing.neighbour, 0.5, 0.01, backend + ": neighbours are not converted");
+        const Shares other = gametes(kRefAllele, drive, 1.0, 0.0);
+        check(other.drive == 1.0 && other.resistant == 0.0, backend + ": full conversion of the reference allele, drive on the second haplotype");
+        const Shares immune = gametes(drive, resistant, 1.0, 0.5);
+        check_near(immune.drive, 0.5, 0.01, backend + ": the resistant allele is not cut");
+        check_near(immune.resistant, 0.5, 0.01, backend + ": and is passed on as it is");
+        check(gametes(drive, drive, 1.0, 0.5).drive == 1.0 && gametes(wild, resistant, 1.0, 0.5).drive == 0.0,
+              backend + ": nothing happens without one copy of the drive");
+        check_near(gametes(drive, wild, 0.0, 0.5).drive, 0.5, 0.01, backend + ": no cleavage, no drive");
+        int refused = 0;
+        for (const auto& bad : {std::array<double, 2>{1.5, 0.0}, std::array<double, 2>{0.5, -0.1}})
+            try { GeneDrive{}.add(0, drive, resistant, bad[0], bad[1]); } catch (const std::invalid_argument&) { ++refused; }
+        try { GeneDrive{}.add(0, drive, drive); } catch (const std::invalid_argument&) { ++refused; }
+        try { GeneDrive{}.add(0, kRefAllele, drive); } catch (const std::invalid_argument&) { ++refused; }
+        check(refused == 4, backend + ": invalid drives are refused");
+    }
+
+    // In a population, against what is expected without chance.
+    struct Case { double cleavage, resistance; DriveCost drive, resistant; const char* what; };
+    for (const Case& c : {Case{0.95, 0.0, {}, {}, "a drive without resistance takes over"},
+                          Case{0.9, 0.2, {-0.4, 0.5}, {}, "resistance stops a costly drive"},
+                          Case{0.9, 0.05, {-0.9, 0.0}, {-0.9, 0.0}, "a suppression drive with costly resistance"}}) {
+        const std::size_t N = 5000;
+        AlleleTable table;
+        const AlleleID drive = table.new_allele({0, c.drive.s, c.drive.h, "drive"});
+        const AlleleID resistant = table.new_allele({0, c.resistant.s, c.resistant.h, "resistant"});
+        using Pop = Population<Storage, NoMutation, Rec, MultiplicativeFitness>;
+        Pop pop(N, L, {}, Rec{{1.0}, GeneDrive{}.add(site, drive, resistant, c.cleavage, c.resistance)}, {}, table);
+        for (std::size_t h = 0; h < 2 * N; h += 20) put(pop.storage(), h, site, drive);       // frequency 0.05
+        AdvancedSimulation<Pop> sim(pop, 11);
+        DriveFrequencies expected{0.05, 0.0};
+        double worst = 0, peak = 0, last = 0, last_resistant = 0;
+        for (int g = 0; g < 60; ++g) {
+            sim.run(1);
+            expected = gene_drive_after(expected, c.cleavage, c.resistance, c.drive, c.resistant);
+            double d = 0, r = 0;
+            for (std::size_t h = 0; h < 2 * N; ++h) {
+                d += pop.storage().get(h, site) == drive;
+                r += pop.storage().get(h, site) == resistant;
+            }
+            last = d / double(2 * N);
+            last_resistant = r / double(2 * N);
+            peak = std::max(peak, last);
+            worst = std::max({worst, std::abs(last - expected.drive), std::abs(last_resistant - expected.resistant)});
+        }
+        check(worst < 0.05, backend + ": " + c.what + ", as expected to within " + std::to_string(worst));
+        if (c.resistance == 0) check(last > 0.999, backend + ": " + c.what + ": fixed");
+        else if (c.resistant.s == 0)
+            check(peak > 0.5 && last < peak - 0.2 && last_resistant > 0.5,
+                  backend + ": " + c.what + ": the drive rises to " + std::to_string(peak) + " and falls back to " + std::to_string(last));
+        else check(peak > 0.5 && last_resistant > 0.02 && last_resistant < 0.5, backend + ": " + c.what + ": the drive stays");
+    }
+    const DriveFrequencies same = gene_drive_after({0.2, 0.3}, 0.0, 0.5);
+    check_near(same.drive, 0.2, 1e-12, "gene_drive_after: nothing changes without cleavage and cost");
+    check_near(same.resistant, 0.3, 1e-12, "gene_drive_after: nor for the resistant allele");
+    // Without resistance it is meiotic drive with share (1 + cleavage) / 2.
+    check_near(gene_drive_after({0.3, 0.0}, 0.6, 0.0, {-0.2, 0.3}).drive, driver_frequency_after(0.3, 0.8, -0.2, 0.3), 1e-12,
+               "gene_drive_after: agrees with driver_frequency_after");
+
+    // Several chromosomes, and together with meiotic drive
+    {
+        AlleleTable table;
+        const AlleleID drive = table.new_allele({}), resistant = table.new_allele({}), driver = table.new_allele({});
+        struct Both : MeioticDrive, GeneDrive {};
+        GenomeSpec genome = GenomeSpec::uniform_autosomes(2, 15);
+        for (auto& c : genome.chromosomes) c.recomb_map = RecombinationMap::uniform(15, 0.05);
+        using Chromosomes = BasicChromosomeRecombination<Both>;
+        Both both;
+        both.MeioticDrive::add(3, driver, 0.8);
+        both.GeneDrive::add(20, drive, resistant, 1.0, 0.0);
+        Population<Storage, NoMutation, Chromosomes, NeutralFitness> pop(1, L, {}, Chromosomes{genome, both}, {}, table);
+        put(pop.storage(), 1, 20, drive);
+        put(pop.storage(), 0, 3, driver);
+        std::mt19937_64 rng(5);
+        double at20 = 0, at3 = 0;
+        for (int t = 0; t < 20000; ++t) {
+            pop.prepare_offspring_buffer();
+            pop.recombine(0, 1, rng);
+            at20 += pop.storage().offspring_get(1, 20) == drive;
+            at3  += pop.storage().offspring_get(1, 3) == driver;
+        }
+        check(at20 == 20000, backend + ": a gene drive on the second chromosome");
+        check_near(at3 / 20000, 0.8, 0.01, backend + ": with meiotic drive on the first");
+    }
+}
+
 // ── What is passed on outside the genome ────────────────────────────────────
 // Offspring record who their parents were, and live where their mother did.
 struct Upbringing {
@@ -574,6 +694,8 @@ int main() {
     test_drive<SparseVariants>("Sparse drive");
     test_meiotic_drive<DenseHaplotypes>("Dense meiotic drive");
     test_meiotic_drive<SparseVariants>("Sparse meiotic drive");
+    test_gene_drive<DenseHaplotypes>("Dense gene drive");
+    test_gene_drive<SparseVariants>("Sparse gene drive");
     test_inherit<DenseHaplotypes>("Dense inherit");
     test_inherit<SparseVariants>("Sparse inherit");
     test_transmission_all<DenseHaplotypes>("Dense");
