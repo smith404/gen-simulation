@@ -179,6 +179,8 @@ dialog h2 { margin: 0 0 12px; font-size: 18px; }
     <div class="field"><label for="mu">Mutation rate per site</label><input type="number" id="mu"></div>
     <div class="field"><label for="crossovers">Crossovers per genome</label><input type="number" id="crossovers"></div>
     <div class="field" data-if="hotspots>0"><label for="hotspot_share">Share in hotspots (0–1)</label><input type="number" id="hotspot_share"></div>
+    <div class="field" data-if="sex_locus=1"><label for="arrest">Share of the sex chromosomes without crossovers in males (0–1)</label><input type="number" id="arrest"></div>
+    <p class="note" data-if="sex_locus=1">Around the site that decides the sex. There a male’s X and Y stay as they are; the rest is passed on like any chromosome.</p>
   </details>
   <details class="group" id="g-selection"><summary>Selection</summary>
     <div class="field wide"><label for="fitness">Fitness</label><select id="fitness">
@@ -210,6 +212,8 @@ dialog h2 { margin: 0 0 12px; font-size: 18px; }
     <div class="field" data-if="event=sweep"><label for="sweep-s">Selection coefficient, s</label><input type="number" id="sweep-s" min="-1" max="1" step="any" value="0.1"></div>
     <div class="field" data-if="event=sweep&trait=0"><label for="sweep-h">Dominance, h</label><input type="number" id="sweep-h" min="-10" max="10" step="any" value="0.5"></div>
     <div class="field" data-if="event=sweep"><label for="sweep-copies">Starting copies</label><input type="number" id="sweep-copies" min="1" max="20000" value="1"></div>
+    <div class="field" data-if="event=sweep&sex_locus=1"><label for="sweep-near">Distance from the site that decides the sex (0–1)</label><input type="number" id="sweep-near" min="0" max="1" step="any" placeholder="Elsewhere"></div>
+    <label class="check" data-if="event=sweep&sexes=1&trait=0"><input type="checkbox" id="sweep-sa"> Good for males, as bad for females</label>
     <label class="check" data-if="event=sweep"><input type="checkbox" id="sweep-again" checked> Introduce it again whenever it is lost</label>
     <p class="note" data-if="event=sweep&trait=0">Fitness is 1 + hs with one copy and 1 + s with two. With h above 1, carriers of one copy are the fittest.</p>
     <div class="field" data-if="event=bottleneck"><label for="bn-size">Reduced size</label><input type="number" id="bn-size" min="2" max="10000" value="10"></div>
@@ -228,6 +232,7 @@ dialog h2 { margin: 0 0 12px; font-size: 18px; }
     <div class="field"><label for="sites">Sites in the genome</label><input type="number" id="sites"></div>
     <div class="field"><label for="chromosomes">Chromosomes</label><input type="number" id="chromosomes"></div>
     <label class="check" data-label="Sex chromosomes"><input type="checkbox" id="sex_chromosomes"> Sex chromosomes: the last two chromosomes are an X and a Y</label>
+    <label class="check" data-label="Young sex chromosomes"><input type="checkbox" id="sex_locus"> Young sex chromosomes: a site on the last chromosome decides the sex, which is inherited from the father</label>
     <div class="field"><label for="hotspots">Recombination hotspots</label><input type="number" id="hotspots"></div>
     <div class="field"><label for="demes">Subpopulations</label><input type="number" id="demes"></div>
     <div class="field"><label for="init_sites">Sites variable at start</label><input type="number" id="init_sites"></div>
@@ -299,7 +304,7 @@ const $ = id => document.getElementById(id);
 
 // ── Settings shown in the form ──────────────────────────────────────────────
 const DEFAULTS = { sites: 1000, chromosomes: 1, replicates: 5, demes: 1, seed: 1, init_sites: 0, init_freq: 0.5, large: 0,
-  sex_chromosomes: 0, hotspots: 0,
+  sex_chromosomes: 0, hotspots: 0, sex_locus: 0, arrest: 0,
   N: 200, mu: 1e-5, crossovers: 1, frac_deleterious: 0, mean_deleterious: 0.02, frac_beneficial: 0,
   mean_beneficial: 0.02, dominance: 0.5, selfing_rate: 0.5, migration: 0.01,
   effect_sd: 0.5, optimum: 0, width: 5, env_sd: 0, hotspot_share: 0.9, breeding_share: 0.2, tournament_size: 3,
@@ -308,7 +313,7 @@ const RANGE = { sites: [1, 20000], chromosomes: [1, 50], replicates: [1, 50], de
   mu: [0, 0.01], crossovers: [0, 50], effect_sd: [0, 10], optimum: [-1000, 1000], width: [0.01, 1000], hotspots: [0, 50],
   env_sd: [0, 100], breeding_share: [0.01, 1], tournament_size: [2, 50] };                                                     // others: 0 to 1
 const WHOLE = ['sites', 'chromosomes', 'replicates', 'demes', 'seed', 'init_sites', 'N', 'hotspots', 'tournament_size'];
-const ON_RESTART = ['sites', 'chromosomes', 'replicates', 'demes', 'seed', 'init_sites', 'init_freq', 'large', 'sex_chromosomes', 'hotspots'];
+const ON_RESTART = ['sites', 'chromosomes', 'replicates', 'demes', 'seed', 'init_sites', 'init_freq', 'large', 'sex_chromosomes', 'hotspots', 'sex_locus'];
 
 // What to ask.  Each: the question, what to watch, the setup, and the settings
 // (`keys`) and groups (`open`) to have at hand.
@@ -364,6 +369,13 @@ const QUESTIONS = [
     { q: 'Why do the sex chromosomes vary less?', tab: 'Variation', stop: 3000, keys: ['N', 'mu'],
       watch: 'For every four copies of an autosome there are three X chromosomes and one Y. Fewer copies drift faster: diversity on the X settles near ¾, and on the Y near ¼, of that on the autosomes.',
       settings: { N: 200, mating: 'sexual', chromosomes: 3, sex_chromosomes: 1, sites: 1500, mu: 5e-5, replicates: 10 } },
+    { q: 'Why does a Y chromosome decay?', tab: 'Variation', stop: 1500, keys: ['arrest', 'N', 'frac_deleterious'],
+      watch: 'A site on one chromosome decides the sex; the copies that carry it are the Y. Around it, over four fifths of the chromosome, a male’s X and Y do not cross over. There the Y gathers harmful mutations and loses diversity, while the X stays as it was. Set the share to 0 and restart: the Y is then like the X.',
+      settings: { N: 200, mating: 'sexual', chromosomes: 2, sex_locus: 1, arrest: 0.8, sites: 800, mu: 1e-4, crossovers: 2, frac_deleterious: 0.7, mean_deleterious: 0.01, replicates: 6 } },
+    { q: 'Why would an X and a Y stop recombining?', tab: 'Selection', stop: 400, keys: ['arrest', 'N'],
+      watch: 'In generation 20 a mutation appears that helps males and harms females, a quarter of a chromosome from the site that decides the sex. Without crossovers between the two, it ends on every Y and no X, a quarter of all copies, and males are the fitter for it. Set the share to 0 and restart: crossovers then keep moving it to the X, where it harms daughters.',
+      settings: { N: 400, mating: 'sexual', chromosomes: 2, sex_locus: 1, arrest: 1, sites: 400, mu: 0, crossovers: 2, replicates: 6 },
+      events: [{ gen: 20, type: 'sweep', s: 0.3, h: 0.5, copies: 20, near_sex: 0.5, antagonistic: true, reintroduce: true }] },
     { q: 'What do recombination hotspots do?', tab: 'Linkage', stop: 400, keys: ['hotspot_share', 'crossovers', 'N'],
       watch: 'Nine in ten crossovers fall into three hotspots. Between them variants are inherited together, in blocks; across a hotspot the association breaks down.',
       settings: { N: 300, sites: 1200, init_sites: 400, mu: 1e-5, crossovers: 3, hotspots: 3, hotspot_share: 0.9, replicates: 3 } },
@@ -433,7 +445,8 @@ function showFields() {
   document.querySelectorAll('[data-if]').forEach(el => {
     el.hidden = !el.dataset.if.split('&').every(test => {
       const [, key, op, value] = test.match(/(\w+)([=>!])(.*)/);
-      const now = String(key === 'structured' ? structured() : key === 'trait' ? Number($('fitness').value.startsWith('trait')) : $(key).value);
+      const now = String(key === 'structured' ? structured() : key === 'trait' ? Number($('fitness').value.startsWith('trait'))
+        : key === 'sexes' ? Number(['sexual', 'monogamous'].includes($('mating').value)) : $(key).type === 'checkbox' ? Number($(key).checked) : $(key).value);
       return op === '=' ? now === value : op === '!' ? now !== value : Number(now) > Number(value);
     });
   });
@@ -718,7 +731,7 @@ const H = 212, M = { l: 50, r: 12, t: 8, b: 34 };
 function describe(e) {
   const option = (k, v) => [...$(k).options].find(o => o.value === v)?.text;
   return e.type === 'set' ? Object.entries(e.values).map(([k, v]) => `${LABELS[k]} → ${$(k).tagName === 'SELECT' ? option(k, v) : fmt(v)}`).join(', ')
-    : e.type === 'sweep' ? `new mutation, ${onTrait() ? 'effect' : 's'} = ${fmt(e.s)}`
+    : e.type === 'sweep' ? `new mutation, ${onTrait() ? 'effect' : 's'} = ${fmt(e.s)}${e.antagonistic ? ' in males and the opposite in females' : ''}`
     : e.type === 'bottleneck' ? `${fmt(e.size)} individuals for ${fmt(e.duration)} generations`
     : e.type === 'split' ? (e.demes === 1 ? 'subpopulations merge into one' : `${e.demes} subpopulations`)
     : `growth to ${fmt(e.max)}`;
@@ -1068,10 +1081,18 @@ const cards = [
     field: 'track', expected: 'track_theory', floor: 0, ceiling: 1, shown: () => !!sim.state.sweep && sim.samples.some(s => s.track) }),
   timeCard({ title: 'Genetic diversity (π)', text: 'Chance that two gene copies differ at a site.', expectation: 'if all mutations were neutral.', field: 'pi', expected: 'pi_theory', floor: 0 }),
   seriesCard({ title: 'Diversity by chromosome', text: 'Chance that two copies differ at a site, among the copies there are of each kind of chromosome.',
-    expectation: '¾ of the autosomes’ diversity for the X and ¼ for the Y, as for the numbers of copies.', floor: 0, shown: () => sim.samples.some(s => s.pi_x),
+    expectation: '¾ of the autosomes’ diversity for the X and ¼ for the Y, as for the numbers of copies.', floor: 0, shown: () => sim.samples.some(s => s.pi_auto),
     series: [{ field: 'pi_auto', label: 'Autosomes', color: 'var(--s1)' },
              { field: 'pi_x', label: 'X', color: 'var(--s2)', expected: s => s.pi_auto && 0.75 * stats(s.pi_auto).mean },
              { field: 'pi_y', label: 'Y', color: 'var(--s3)', expected: s => s.pi_auto && 0.25 * stats(s.pi_auto).mean }] }),
+  seriesCard({ title: 'Diversity of the X and the Y', text: 'Chance that two copies differ at a site, among the copies with the site that makes a male (Y) and among the others (X): on the part without crossovers in males, or on the whole pair if there is none.',
+    floor: 0, shown: () => sim.samples.some(s => s.load_x),
+    series: [{ field: 'pi_x', label: 'X', color: 'var(--s2)' }, { field: 'pi_y', label: 'Y', color: 'var(--s3)' }] }),
+  seriesCard({ title: 'Harmful mutations on the X and the Y', text: 'Mean number on a copy, on the same part. Without crossovers the Y cannot shed them: its best copies are lost by chance, one after the other.',
+    floor: 0, shown: () => sim.samples.some(s => s.load_x) && sim.samples.some(s => stats(s.load_x)?.mean > 0 || stats(s.load_y)?.mean > 0),
+    series: [{ field: 'load_x', label: 'X', color: 'var(--s2)' }, { field: 'load_y', label: 'Y', color: 'var(--s3)' }] }),
+  timeCard({ title: 'Males', text: 'Share of the individuals. A father passes on his Y to half of his offspring, so it varies by chance.', field: 'males', baseline: 0.5,
+    shown: () => sim.samples.some(s => s.males) }),
   timeCard({ title: 'Variable sites', text: 'Sites at which the individuals differ.', field: 'seg', floor: 0 }),
   timeCard({ title: 'Tajima’s D', text: 'Compares the diversity with the number of variable sites. Negative: many rare variants, as after growth or a sweep. Positive: few, as after a bottleneck or with subpopulations.',
     reference: 'Constant size, no selection', field: 'tajd', baseline: 0, shown: () => sim.samples.some(s => s.tajd?.some(v => v !== null)) }),
@@ -1143,6 +1164,12 @@ const cards = [
       c.path(P.map(p => [x(p[0]), y(p[1])]), { stroke: 'var(--s1)' });
       const stops = P.map(p => x(p[0])), keys = [];
       if (T.hotspots > 0) keys.push(['Hotspot', 'expected', 'var(--s2)']);
+      if (T.sex_locus && T.arrest > 0) {               // as Karyotype::arrested() in engine.hpp
+        const pair = Math.floor((K - 1) * L / K), sdr = Math.floor((pair + L) / 2), half = Math.ceil(T.arrest * (L - pair) / 2);
+        const ends = [sdr - Math.min(half, sdr - pair), Math.min(L, sdr + 1 + half)];
+        places(2, k => ends[k], { stroke: 'var(--s3)', 'stroke-dasharray': '3 3' });
+        keys.push(['No crossovers in males between these', 'expected', 'var(--s3)']);
+      }
       if (K > 1) keys.push(['Between chromosomes', 'one', 'var(--ink-2)']);
       return {
         stops, keys,
@@ -1408,7 +1435,8 @@ async function compareKept(r) {
 // something to show.
 const TABS = [
   ['Population', ['Population history', 'Allele frequencies', 'Genetic diversity (π)']],
-  ['Variation', ['Variable sites', 'Tajima’s D', 'Frequency spectrum', 'Inbreeding (Fis)', 'Diversity by chromosome']],
+  ['Variation', ['Harmful mutations on the X and the Y', 'Diversity of the X and the Y', 'Variable sites', 'Tajima’s D', 'Frequency spectrum', 'Inbreeding (Fis)',
+    'Diversity by chromosome', 'Males']],
   ['Selection', ['Introduced mutation', 'Mean fitness', 'Trait mean', 'Genetic variance of the trait', 'Heritability']],
   ['Structure', ['Differentiation (Fst)', 'Fst between pairs', 'Principal components']],
   ['Linkage', ['Linkage disequilibrium', 'Linkage along the genome']],
@@ -1577,7 +1605,9 @@ $('event').onchange = showFields;
 $('ev-gen').oninput = showPlanning;
 $('ev-add').onclick = async () => {
   const type = $('event').value, gen = num('ev-gen');
-  const event = type === 'sweep' ? { type, s: num('sweep-s'), h: num('sweep-h'), copies: num('sweep-copies'), reintroduce: $('sweep-again').checked }
+  const event = type === 'sweep' ? { type, s: num('sweep-s'), h: num('sweep-h'), copies: num('sweep-copies'), reintroduce: $('sweep-again').checked,
+      ...($('sweep-sa').closest('label').hidden || !$('sweep-sa').checked ? {} : { antagonistic: true }),
+      ...($('sweep-near').closest('.field').hidden || num('sweep-near') === null ? {} : { near_sex: num('sweep-near') }) }
     : type === 'bottleneck' ? { type, size: num('bn-size'), duration: num('bn-duration') }
     : type === 'growth' ? { type, rate: num('gr-rate'), max: num('gr-max') }
     : type === 'split' ? { type, demes: num('ev-demes') }
@@ -1595,8 +1625,8 @@ $('save-settings').onclick = () => {
 };
 // ── Export ──────────────────────────────────────────────────────────────────
 function resultsTable() {
-  const rows = ['generation,replicate,individuals,pi,segregating_sites,mean_fitness,fis,fst,tracked_frequency,trait_mean,trait_variance,tajimas_d,heritability,pi_autosomes,pi_x,pi_y'];
-  for (const s of sim.samples) s.pi.forEach((_, r) => rows.push([s.g, r + 1, s.n, ...['pi', 'seg', 'w', 'fis', 'fst', 'track', 'trait_mean', 'trait_var', 'tajd', 'h2', 'pi_auto', 'pi_x', 'pi_y'].map(f => s[f]?.[r] ?? '')].join(',')));
+  const rows = ['generation,replicate,individuals,pi,segregating_sites,mean_fitness,fis,fst,tracked_frequency,trait_mean,trait_variance,tajimas_d,heritability,pi_autosomes,pi_x,pi_y,harmful_x,harmful_y,males'];
+  for (const s of sim.samples) s.pi.forEach((_, r) => rows.push([s.g, r + 1, s.n, ...['pi', 'seg', 'w', 'fis', 'fst', 'track', 'trait_mean', 'trait_var', 'tajd', 'h2', 'pi_auto', 'pi_x', 'pi_y', 'load_x', 'load_y', 'males'].map(f => s[f]?.[r] ?? '')].join(',')));
   return rows.join('\n') + '\n';
 }
 /// A chart as an SVG file: title and legend included, always in light colours.

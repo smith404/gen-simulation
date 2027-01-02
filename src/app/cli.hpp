@@ -87,7 +87,7 @@ inline void write_csv(std::ostream& os, const Json& sample, const std::string& p
         os << prefix << sample["g"].dump() << ',' << r + 1;
         cell(sample["n"]);
         for (const char* key : {"pi", "seg", "w", "fis", "fst", "track", "trait_mean", "trait_var",
-                                "tajd", "h2", "pi_auto", "pi_x", "pi_y"})
+                                "tajd", "h2", "pi_auto", "pi_x", "pi_y", "load_x", "load_y", "males"})
             cell(sample[key].is_null() ? Json{} : sample[key].array(key)[r]);
         os << '\n';
     }
@@ -146,7 +146,7 @@ inline int run_settings(const std::string& file, double generations, double ever
 
     std::cout << header
               << "generation,replicate,individuals,pi,segregating_sites,mean_fitness,fis,fst,tracked_frequency,trait_mean,trait_variance,"
-                 "tajimas_d,heritability,pi_autosomes,pi_x,pi_y\n";
+                 "tajimas_d,heritability,pi_autosomes,pi_x,pi_y,harmful_x,harmful_y,males\n";
     std::unique_ptr<Engine> last;
     for (std::size_t k = 0; k < cases.size(); ++k) {
         const Case& c = cases[k];

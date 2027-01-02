@@ -53,8 +53,10 @@ struct Settings {
     double large      = 0;       // 1: ten times the size, on several processor cores
     double sex_chromosomes = 0;  // 1: the last two chromosomes are an X and a Y
     double hotspots   = 0;       // evenly spaced places where crossovers gather
+    double sex_locus  = 0;       // 1: the last chromosome has a site that makes its carriers male
 
     // Adjustable while running
+    double arrest           = 0;      // with sex_locus: share of that chromosome, around the site, without crossovers in males
     double N                = 200;    // total individuals, over all demes
     double mu               = 1e-5;   // per site and generation
     double crossovers       = 1;      // per genome and generation
@@ -115,6 +117,8 @@ struct Settings {
             {"large",            &Settings::large,            0, 1,     true,  false},
             {"sex_chromosomes",  &Settings::sex_chromosomes,  0, 1,     true,  false},
             {"hotspots",         &Settings::hotspots,         0, 50,    true,  false},
+            {"sex_locus",        &Settings::sex_locus,        0, 1,     true,  false},
+            {"arrest",           &Settings::arrest,           0, 1,     false, true},
             {"N",                &Settings::N,                2, 10000, true,  true},
             {"mu",               &Settings::mu,               0, 0.01,  false, true},
             {"crossovers",       &Settings::crossovers,       0, 50,    false, true},
@@ -187,6 +191,12 @@ struct Settings {
             throw std::invalid_argument("sex_chromosomes needs at least 3 chromosomes: the last two are the X and the Y");
         if (sex_chromosomes && mating != "sexual" && mating != "monogamous")
             throw std::invalid_argument("sex_chromosomes needs two sexes: mating must be sexual or monogamous");
+        if (sex_locus && sex_chromosomes)
+            throw std::invalid_argument("sex_locus cannot be combined with an X and a Y: choose one kind of sex chromosomes");
+        if (sex_locus && mating != "sexual" && mating != "monogamous")
+            throw std::invalid_argument("sex_locus needs two sexes: mating must be sexual or monogamous");
+        if (sex_locus && sites < 3 * chromosomes)
+            throw std::invalid_argument("sex_locus needs at least 3 sites per chromosome");
         if (frac_deleterious + frac_beneficial > 1 + 1e-12)
             throw std::invalid_argument("frac_deleterious and frac_beneficial cannot add up to more than 1");
         check_size(N);
@@ -252,17 +262,42 @@ inline std::size_t hotspot_site(std::size_t h, std::size_t L, std::size_t H) {
 /// chromosomes are the X and the Y, and individual i is male if i is odd: he has
 /// his X in haplotype 2i and his Y in 2i + 1.  Females have two X.  Copies that
 /// do not exist hold the reference allele everywhere.
+///
+/// Or, with sex_locus, the last chromosome is a pair that is only becoming an
+/// X and a Y: everybody has two copies of it, and one site, in its middle,
+/// decides the sex.  Males carry the allele `male` there on the haplotype from
+/// their father, which makes that copy a Y; all other copies are X.  Fathers
+/// pass it to half of their offspring: sex is inherited.
 struct Karyotype {
     std::size_t sites = 0, x = 0, y = 0;       // X: sites [x, y), Y: [y, sites)
+    std::size_t pair = 0, sdr = 0;             // with sex_locus: the pair is [pair, sites), the deciding site is sdr
+    AlleleID male = kRefAllele;                // the allele there that makes a male
 
     Karyotype() = default;
-    explicit Karyotype(const Settings& s) : sites(std::size_t(s.sites)), x(sites), y(sites) {
+    explicit Karyotype(const Settings& s)
+        : sites(std::size_t(s.sites)), x(sites), y(sites), pair(sites), sdr(sites)
+    {
+        if (s.sex_locus) {
+            pair = chromosome_begin(std::size_t(s.chromosomes) - 1, sites, std::size_t(s.chromosomes));
+            sdr  = (pair + sites) / 2;
+        }
         if (!s.sex_chromosomes) return;
         const auto K = std::size_t(s.chromosomes);
         x = chromosome_begin(K - 2, sites, K);
         y = chromosome_begin(K - 1, sites, K);
     }
     [[nodiscard]] bool sexed() const { return x < sites; }
+    [[nodiscard]] bool young() const { return sdr < sites; }
+    /// Is haplotype `hap` a Y of the young pair?
+    [[nodiscard]] bool is_y(const DenseHaplotypes& g, std::size_t hap) const {
+        return hap % 2 == 1 && g.hap_ptr(hap)[sdr] == male;
+    }
+    /// The sites [first, second) around the deciding site without crossovers
+    /// in males, for a share `arrest` of the pair.
+    [[nodiscard]] std::pair<std::size_t, std::size_t> arrested(double arrest) const {
+        const auto half = std::size_t(std::ceil(arrest * double(sites - pair) / 2));
+        return {sdr - std::min(half, sdr - pair), std::min(sites, sdr + 1 + half)};
+    }
     /// 0: autosomes, 1: X, 2: Y.
     [[nodiscard]] std::size_t region(std::size_t site) const { return site < x ? 0 : site < y ? 1 : 2; }
     [[nodiscard]] std::size_t length(std::size_t region) const {
@@ -287,6 +322,8 @@ struct LiveRecombination {
     std::size_t hotspots = 0;
     double hotspot_share = 0;              // of the crossovers
     Karyotype karyotype;
+    double arrest = 0;                     // see Karyotype::arrested()
+    std::vector<std::uint8_t>* sons = nullptr;   // with a young pair: which offspring got a Y
 
     /// Crossovers of which a share falls into the hotspots.
     [[nodiscard]] std::vector<SiteIndex> gathered(std::size_t L, std::mt19937_64& rng) const {
@@ -334,6 +371,25 @@ struct LiveRecombination {
         std::size_t h0 = 2 * parent, h1 = h0 + 1;
         if (std::bernoulli_distribution(0.5)(rng)) std::swap(h0, h1);
         std::vector<SiteIndex> bps = breakpoints(L, rng);
+        if (karyotype.young()) {
+            // A father's X and Y do not cross over near the site that sets them apart.
+            if (arrest > 0 && karyotype.is_y(g, 2 * parent + 1)) {
+                const auto [from, to] = karyotype.arrested(arrest);
+                std::erase_if(bps, [&](SiteIndex bp) { return bp > from && bp < to; });
+            }
+            if (segments) {
+                detail::for_each_segment(bps, 0, L, h0, h1, [&](SiteIndex begin, SiteIndex end, std::size_t hap) {
+                    g.copy_segment(hap, offspring_hap, begin, end);
+                    if (begin < end) segments->push_back({begin, end, hap});
+                });
+            } else {
+                detail::copy_alternating(g, g, h0, h1, offspring_hap, bps);
+            }
+            // The sperm decides: with the male allele it makes a son.
+            if (offspring_hap % 2 == 1)
+                (*sons)[offspring_hap / 2] = g.offspring_hap_ptr(offspring_hap)[karyotype.sdr] == karyotype.male;
+            return;
+        }
         if (!segments && !karyotype.sexed()) return detail::copy_alternating(g, g, h0, h1, offspring_hap, bps);
 
         auto copy = [&](SiteIndex begin, SiteIndex end, std::size_t hap) {
@@ -361,6 +417,13 @@ struct LiveRecombination {
 
     /// Undo mutations in copies that do not exist.
     void clear_missing_copies(DenseHaplotypes& g, const std::vector<Individual>& offspring) const {
+        if (karyotype.young()) {
+            // The site that decides the sex does not mutate.
+            for (std::size_t i = 0; i < offspring.size(); ++i) {
+                g.offspring_hap_ptr(2 * i)[karyotype.sdr] = kRefAllele;
+                g.offspring_hap_ptr(2 * i + 1)[karyotype.sdr] = (*sons)[i] ? karyotype.male : kRefAllele;
+            }
+        }
         if (!karyotype.sexed()) return;
         for (std::size_t h = 0; h < 2 * offspring.size(); ++h) {
             AlleleID* out = g.offspring_hap_ptr(h);
@@ -379,9 +442,26 @@ struct LiveFitness {
     double env_sd = 0;                          // of the environment's effect on the trait
     const std::vector<double>* env = nullptr;   // that effect for each individual, in SD
     std::optional<ChromosomeFitness> sexed;     // with sex chromosomes
+    /// Introduced mutations that are good for males and as bad for females:
+    /// fitness is 1 + s with two copies and 1 + hs with one in males, and the
+    /// same with -s in females.  In the AlleleTable they are neutral.
+    struct Antagonistic { SiteIndex site; AlleleID id; double s, h; };
+    std::vector<Antagonistic> antagonistic;
 
     Fitness operator()(const DenseHaplotypes& s, std::size_t i, const AlleleTable& t,
                        const Individual& who) const {
+        Fitness w = without_antagonism(s, i, t, who);
+        for (const Antagonistic& a : antagonistic) {
+            const int copies = (s.hap_ptr(2 * i)[a.site] == a.id) + (s.hap_ptr(2 * i + 1)[a.site] == a.id);
+            if (copies == 0) continue;
+            const double effect = who.sex == Sex::Male ? a.s : -a.s;
+            w *= std::max(0.0, 1 + (copies == 2 ? 1 : a.h) * effect);
+        }
+        return w;
+    }
+
+    Fitness without_antagonism(const DenseHaplotypes& s, std::size_t i, const AlleleTable& t,
+                               const Individual& who) const {
         if (trait == Optimum && env_sd == 0) return StabilizingSelectionFitness{optimum, width * width}(s, i, t);
         if (trait != None) return of_trait(phenotype(s, i, t));
         if (neutral) return 1.0;
@@ -574,6 +654,7 @@ struct Census {
                 for (std::size_t s = begin; s < end; ++s) any |= a[s] | b[s];
                 if (any == kRefAllele) continue;
                 for (std::size_t s = begin; s < end; ++s) {
+                    if (s == karyotype.sdr) continue;          // not a site like the others
                     het += a[s] != b[s] && s < autosomal;
                     for (AlleleID x : {a[s], b[s]})
                         if (x != kRefAllele) {
@@ -720,7 +801,17 @@ struct Course {
             within("h", -10, 10, false, true);      // outside 0 to 1: heterozygotes beyond both
             within("copies", 1, 20000, true, true);
             within("site", 0, settings.sites - 1, true, true);
+            within("near_sex", 0, 1, false, true);
             if (!e["reintroduce"].is_null()) (void)e["reintroduce"].boolean("reintroduce");
+            if (!e["near_sex"].is_null() && !settings.sex_locus)
+                throw std::invalid_argument("near_sex needs a sex-determining site (sex_locus)");
+            if (!e["antagonistic"].is_null() && e["antagonistic"].boolean("antagonistic")) {
+                if (settings.mating != "sexual" && settings.mating != "monogamous")
+                    throw std::invalid_argument("A mutation can differ between the sexes only with two sexes: "
+                                                "mating must be sexual or monogamous");
+                if (settings.on_trait())
+                    throw std::invalid_argument("A mutation that differs between the sexes acts on fitness, not on a trait");
+            }
         } else {
             throw std::invalid_argument("Unknown event type: " + type);
         }
@@ -1024,7 +1115,7 @@ public:
     /// Current values for the time charts.  Per-replicate lists hold null for
     /// replicates that have died out.
     Json sample() {
-        Json::Array pi, seg, w, fst, fis, track, trait_mean, trait_var, h2, pi_auto, pi_x, pi_y, tajd;
+        Json::Array pi, seg, w, fst, fis, track, trait_mean, trait_var, h2, pi_auto, pi_x, pi_y, tajd, load_x, load_y, males;
         bool tracking = false;
         const std::size_t D = std::size_t(settings_.demes);
         std::vector<double> pairs(D > 1 ? D * D : 0, 0);
@@ -1033,9 +1124,11 @@ public:
         std::vector<std::optional<Census>> census(reps_.size());
         std::vector<TraitStatistics> traits(reps_.size());
         std::vector<double> phenotypic(reps_.size(), 0);   // variance of the trait with the environment's effects
+        std::vector<Replicate::Pair> young(reps_.size());  // the X and Y copies of a young pair
         for_each_replicate([&](std::size_t k) {
             if (reps_[k]->extinct) return;
             census[k].emplace(reps_[k]->census(*this));
+            if (settings_.sex_locus) young[k] = reps_[k]->pair_figures(settings_.arrest);
             auto& pop = reps_[k]->pop;
             pop.compute_fitness(threads_inside());
             if (!settings_.on_trait()) return;
@@ -1066,8 +1159,11 @@ public:
             trait_var.emplace_back(traits[k].variance);
             h2.emplace_back(phenotypic[k] > 0 ? Json(traits[k].variance / phenotypic[k]) : Json());
             pi_auto.emplace_back(c.pi_of[0]);
-            pi_x.emplace_back(c.pi_of[1]);
-            pi_y.emplace_back(c.pi_of[2]);
+            pi_x.emplace_back(settings_.sex_locus ? young[k].pi_x : c.pi_of[1]);
+            pi_y.emplace_back(settings_.sex_locus ? young[k].pi_y : c.pi_of[2]);
+            load_x.emplace_back(young[k].load_x);
+            load_y.emplace_back(young[k].load_y);
+            males.emplace_back(young[k].males);
             // Tajima's D, for the autosomes: diversity against the number of variable sites.
             const std::size_t S = c.segregating_of[0], n = c.copies_of[0];
             tajd.emplace_back(S == 0 ? Json() : Json(compute_tajimas_d(
@@ -1103,9 +1199,17 @@ public:
             o["pi_x"]    = pi_x;
             o["pi_y"]    = pi_y;
         }
+        if (settings_.sex_locus) {         // for the part of the pair without crossovers in males, or all of it
+            o["pi_x"]   = pi_x;
+            o["pi_y"]   = pi_y;
+            o["load_x"] = load_x;
+            o["load_y"] = load_y;
+            o["males"]  = males;
+        }
         if (has_neutral_theory()) o["pi_theory"] = expected_pi_;
         const auto& t = reps_.front()->tracked;
-        if (t && standard_ancestry() && !settings_.on_trait() && !reps_.front()->extinct) o["track_theory"] = t->expected;
+        if (t && !t->antagonistic && standard_ancestry() && !settings_.on_trait() && !reps_.front()->extinct)
+            o["track_theory"] = t->expected;
         return o;
     }
 
@@ -1162,9 +1266,9 @@ public:
                     fixed += r->tracked->fixed;
                 }
             o["sweep"] = Json::Object{{"s", first.s}, {"h", first.h}, {"site", first.site},
-                                      {"introductions", introductions},
+                                      {"introductions", introductions}, {"antagonistic", first.antagonistic},
                                       {"lost", lost}, {"fixed", fixed}};
-            if (standard_ancestry() && !settings_.on_trait())
+            if (standard_ancestry() && !settings_.on_trait() && !first.antagonistic)
                 theory["fixation"] = fixation_probability(N, first.s, first.h,
                                                           std::min(1.0, double(first.copies) / (2 * N)));
         }
@@ -1403,6 +1507,7 @@ private:
         std::size_t site, copies;
         double s, h;
         bool reintroduce;
+        bool antagonistic = false;         // s in males, -s in females
         double freq = 0, expected = 0;     // expected: deterministic selection
         std::size_t introductions = 0, losses = 0;
         bool fixed = false, lost = false;
@@ -1416,6 +1521,7 @@ private:
         std::mt19937_64 env_rng;           // nor does the environment
         std::vector<double> env;           // its effect on each individual's trait, in SD
         Karyotype karyotype;
+        std::vector<std::uint8_t> sons;    // with a young pair of sex chromosomes: see LiveRecombination
         std::optional<Tracked> tracked;
         bool extinct = false;              // sim.generation() is then the first without anybody
 
@@ -1428,8 +1534,13 @@ private:
             , karyotype(e.settings_)
         {
             pop.fitness_policy().env = &env;
+            if (karyotype.young()) {
+                karyotype.male = table.new_allele({0, 0.0, 0.5, "male"});
+                sons.assign(pop.size(), 0);
+                pop.recomb_policy().sons = &sons;
+            }
             configure(e.settings_);
-            label(e, pop.individuals());
+            label(e, pop.individuals(), true);
             sim.set_gc_interval(20);
             // Offspring in blocks with their own random numbers: other results
             // than without, but the same on every computer.
@@ -1439,8 +1550,9 @@ private:
                 const std::size_t next = e.size_at(g);
                 p.set_offspring_size(next, sim.rng());
                 sim.mating_system().offspring = next;
-                label(e, p.individuals());
-                label(e, p.offspring_individuals());
+                if (karyotype.young()) sons.assign(next, 0);
+                label(e, p.individuals(), !karyotype.young());
+                label(e, p.offspring_individuals(), !karyotype.young());
             };
             sim.set_events(std::move(hooks));
 
@@ -1457,15 +1569,65 @@ private:
                 put(table.new_allele({0, effect, 0.5, {}}), site,
                     std::size_t(std::round(e.settings_.init_freq * there)), 0, n);
             }
+            // The first males: every second individual, as labelled.
+            if (karyotype.young())
+                for (std::size_t h = 0; h < n; ++h)
+                    pop.storage().hap_ptr(h)[karyotype.sdr] = h % 4 == 3 ? karyotype.male : kRefAllele;
         }
 
-        /// Sexes alternate, so that every deme has both.
-        static void label(const Engine& e, std::vector<Individual>& inds) {
+        /// Sexes alternate, so that every deme has both; unless they are inherited.
+        static void label(const Engine& e, std::vector<Individual>& inds, bool sexes) {
             const std::size_t D = std::size_t(e.settings_.demes);
             for (std::size_t i = 0; i < inds.size(); ++i) {
-                inds[i].sex = i % 2 ? Sex::Male : Sex::Female;
+                if (sexes) inds[i].sex = i % 2 ? Sex::Male : Sex::Female;
                 inds[i].deme = D > 1 ? static_cast<DemeID>(i * D / inds.size()) : kNoDeme;
             }
+        }
+
+        /// With a young pair of sex chromosomes: who has a Y is male.
+        void read_sexes() {
+            auto& inds = pop.individuals();
+            for (std::size_t i = 0; i < inds.size(); ++i)
+                inds[i].sex = karyotype.is_y(pop.storage(), 2 * i + 1) ? Sex::Male : Sex::Female;
+        }
+
+        /// Figures for the X and the Y copies of a young pair, on the part
+        /// without crossovers in males, or on all of it if there is none:
+        /// diversity, and the number of harmful mutations on a copy.
+        struct Pair { double pi_x = 0, pi_y = 0, load_x = 0, load_y = 0, males = 0; };
+        [[nodiscard]] Pair pair_figures(double arrest) const {
+            const DenseHaplotypes& g = pop.storage();
+            auto [from, to] = arrest > 0 ? karyotype.arrested(arrest) : std::pair{karyotype.pair, karyotype.sites};
+            std::vector<std::size_t> copies[2];            // X, Y
+            for (std::size_t h = 0; h < 2 * pop.size(); ++h) copies[karyotype.is_y(g, h)].push_back(h);
+            Pair out;
+            out.males = double(copies[1].size()) / double(pop.size());
+            double* pi[2] = {&out.pi_x, &out.pi_y};
+            double* load[2] = {&out.load_x, &out.load_y};
+            std::vector<AlleleID> column;
+            std::size_t sites = 0;
+            for (std::size_t s = from; s < to; ++s) {
+                if (s == karyotype.sdr) continue;
+                ++sites;
+                for (const int k : {0, 1}) {
+                    const double n = double(copies[k].size());
+                    if (n < 1) continue;
+                    column.clear();
+                    for (const std::size_t h : copies[k])
+                        if (const AlleleID a = g.hap_ptr(h)[s]; a != kRefAllele) column.push_back(a);
+                    if (column.empty()) continue;
+                    std::sort(column.begin(), column.end());
+                    double same = (n - double(column.size())) * (n - double(column.size()));   // pairs of reference alleles
+                    for (std::size_t i = 0, j; i < column.size(); i = j) {
+                        for (j = i; j < column.size() && column[j] == column[i];) ++j;
+                        same += double(j - i) * double(j - i);
+                        if (table[column[i]].sel_coeff < 0) *load[k] += double(j - i) / n;
+                    }
+                    if (n > 1) *pi[k] += (1 - same / (n * n)) * n / (n - 1);
+                }
+            }
+            if (sites) { out.pi_x /= double(sites); out.pi_y /= double(sites); }
+            return out;
         }
 
         void configure(const Settings& s) {
@@ -1475,6 +1637,7 @@ private:
             pop.recomb_policy().hotspots = std::size_t(s.hotspots);
             pop.recomb_policy().hotspot_share = s.hotspot_share;
             pop.recomb_policy().karyotype = karyotype;
+            pop.recomb_policy().arrest = s.arrest;
             LiveFitness& fitness = pop.fitness_policy();
             fitness.additive = s.fitness == "additive";
             fitness.trait    = s.fitness == "trait" ? LiveFitness::Optimum
@@ -1526,8 +1689,18 @@ private:
             t.copies      = event["copies"].is_null() ? 1 : std::size_t(event["copies"].number("copies"));
             t.site        = event["site"].is_null() ? std::size_t(e.settings_.sites) / 2
                                                     : std::size_t(event["site"].number("site"));
-            t.reintroduce = !event["reintroduce"].is_null() && event["reintroduce"].boolean("reintroduce");
-            t.id = table.new_allele({e.gen_, t.s, t.h, "tracked"});
+            if (!event["near_sex"].is_null())       // 0: next to the site that decides the sex, 1: at the end of its chromosome
+                t.site = karyotype.sdr + 1 + std::size_t(std::round(event["near_sex"].number("near_sex") *
+                                                                    double(karyotype.sites - karyotype.sdr - 2)));
+            if (t.site == karyotype.sdr) ++t.site;
+            t.reintroduce  = !event["reintroduce"].is_null() && event["reintroduce"].boolean("reintroduce");
+            t.antagonistic = !event["antagonistic"].is_null() && event["antagonistic"].boolean("antagonistic");
+            if (t.antagonistic) {
+                t.id = table.new_allele({e.gen_, 0.0, t.h, "tracked"});
+                pop.fitness_policy().antagonistic.push_back({t.site, t.id, t.s, t.h});
+            } else {
+                t.id = table.new_allele({e.gen_, t.s, t.h, "tracked"});
+            }
             if (t.s != 0) pop.fitness_policy().neutral = false;
             tracked = t;
             introduce_again(e);
@@ -1557,6 +1730,7 @@ private:
                 extinct = true;
                 return;
             }
+            if (karyotype.young()) read_sexes();
             if (pop.fitness_policy().env_sd > 0) weather();
             if (!tracked || tracked->fixed || tracked->lost) return;
             Tracked& t = *tracked;
@@ -1696,11 +1870,11 @@ private:
     // Theory assumes one random-mating population, or selfing via Ne.
     [[nodiscard]] bool standard_ancestry() const {
         return settings_.demes == 1 && settings_.mating != "clonal" && settings_.mating != "selfing" &&
-               settings_.selection == "proportional" && !settings_.sex_chromosomes;
+               settings_.selection == "proportional" && !settings_.sex_chromosomes && !settings_.sex_locus;
     }
     [[nodiscard]] bool has_neutral_theory() const {     // nor for one that was subdivided
         return settings_.demes == 1 && !restructured_ && settings_.mating != "clonal" &&
-               !settings_.sex_chromosomes;
+               !settings_.sex_chromosomes && !settings_.sex_locus;
     }
     [[nodiscard]] double effective_size(double N) const {
         return settings_.mating == "selfing" ? N * (2 - settings_.selfing_rate) / 2 : N;
