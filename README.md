@@ -13,12 +13,14 @@ g++ -O3 -std=c++20 -Iinclude -pthread -o gensim src/main.cpp
 
 Then open <http://localhost:8080>. Everything runs on your own computer, and other computers cannot connect.
 
-- **Choose an example** (drift, selective sweep, bottleneck, a population that splits, islands, selfing, harmful mutations, adaptation of a trait) or set up your own population, and press **Run**.
+- **Start from a question**, such as “How does a beneficial mutation spread?” or “Why do the sex chromosomes vary less?”. The page sets up the simulation, says what to watch, and shows the few settings that matter; all others are a click away. Or set up your own population. Then press **Run**.
 - **Change it while it runs**: population size, mutation, recombination, selection, mating and migration.
-- **Select on a trait** that many mutations influence, and move its optimum to see the population adapt.
+- **Select on a trait** that many mutations influence: towards an optimum that you can move, for ever larger values, or away from a value. Add effects of the environment to see what heritability does to the response.
+- **Choose who breeds**: in proportion to fitness, only the fittest share, or the winners of contests.
+- **More of the genome and of space**: sex chromosomes, recombination hotspots, and migration between any subpopulations or only between neighbours.
 - **Cause events**, now or planned for any generation: introduce a mutation and follow its sweep, start a bottleneck, let the population grow, split it into subpopulations or merge them, and change the migration between them.
 - **See the whole run** in the population history: the size and the subpopulations so far, and what the planned events will make of them. Click a generation to plan an event for it.
-- **Watch** allele frequencies, diversity, fitness, Fst, Fis, the frequency spectrum, and linkage disequilibrium, for up to 50 replicates, with theoretical expectations where they are known.
+- **Watch** allele frequencies, diversity (also by kind of chromosome), fitness, trait values and heritability, Fst, Fis, the frequency spectrum, and linkage disequilibrium by distance and along the genome, for up to 50 replicates, with theoretical expectations where they are known.
 - **Export** results as CSV, genotypes as VCF, PLINK, EIGENSTRAT, ms or tskit files, and charts as images. You can export every replicate and a random sample of the individuals; the page shows how to open the files in other programs. On the command line: `./gensim run gensim-settings.json --genotypes out.vcf --sample 50`.
 - **Compare settings** in one go: `./gensim run gensim-settings.json --set N=100,200,500 --set mating=random,selfing > results.csv` runs every combination and adds the values as columns.
 - **Simulate large populations**: an option raises the limit to 100 million individuals × sites × replicates and uses several processor cores.
