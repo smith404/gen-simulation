@@ -19,6 +19,7 @@
 // ── Core types & concepts ───────────────────────────────────────────────────
 #include "types.hpp"
 #include "concepts.hpp"
+#include "parallel.hpp"
 
 // ── Allele registry ─────────────────────────────────────────────────────────
 #include "allele_table.hpp"

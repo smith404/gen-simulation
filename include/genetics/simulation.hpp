@@ -141,15 +141,7 @@ public:
         rng_ = rng;
     }
 
-    // ── Per-thread RNG example ──────────────────────────────────────────────
-    // For parallel offspring production, create per-thread engines:
-    //
-    //   std::vector<std::mt19937_64> thread_rngs;
-    //   for (int t = 0; t < num_threads; ++t)
-    //       thread_rngs.emplace_back(base_seed + t);
-    //
-    // Then partition individuals across threads and use thread_rngs[t] in each.
-    // Remember to merge AlleleTable mutations if each thread has a local table.
+    // For several processor cores, see AdvancedSimulation::set_threads().
 
 private:
     PopType&          pop_;
@@ -314,6 +306,29 @@ public:
         return *this;
     }
 
+    /// Use several processor cores for one simulation: fitness is computed and
+    /// offspring are produced on `threads` threads (see hardware_threads()).
+    /// 0, as at the start, means the single sequence of random numbers that
+    /// every earlier version used.
+    ///
+    /// With 1 or more, offspring are produced in blocks of kOffspringBlock,
+    /// each with random numbers of its own.  The results then differ from those
+    /// with 0, but they are the same for every number of threads, 1 included.
+    ///
+    /// The fitness and recombination policies are called from several threads
+    /// at once, for different individuals.  The built-in ones allow that; your
+    /// own must not change anything the threads share.  Parents are chosen,
+    /// inherit() is called and mutations are made on one thread, as always.
+    AdvancedSimulation& set_threads(std::size_t threads) {
+        threads_ = threads;
+        return *this;
+    }
+    [[nodiscard]] std::size_t threads() const noexcept { return threads_; }
+
+    /// Offspring that share a sequence of random numbers when set_threads() is
+    /// used.  Part of what the results depend on.
+    static constexpr std::size_t kOffspringBlock = 128;
+
     // ── Run ─────────────────────────────────────────────────────────────────
 
     /// Run for `num_generations` generations, or until should_stop says so or
@@ -345,7 +360,7 @@ public:
             events_.on_generation_start(g, pop_);
 
         // ── 1. Fitness evaluation ───────────────────────────────────────────
-        pop_.compute_fitness();
+        pop_.compute_fitness(threads_);
         if (trait_selection_) trait_selection_(pop_, g, rng_);
 
         if (events_.on_post_fitness)
@@ -396,7 +411,8 @@ public:
         std::vector<InheritedSegment> segments[2];
         if (trees_) trees_->begin(pop_, g);
 
-        for (std::size_t i = 0; i < N; ++i) {
+        if (threads_ > 0) produce_in_blocks(N, next_parents);
+        else for (std::size_t i = 0; i < N; ++i) {
             ParentPair pair = next_parents(i);
             std::size_t p0 = pair.parent0;
             std::size_t p1 = pair.parent1;
@@ -537,6 +553,42 @@ private:
         }
     }
 
+    // Offspring made by several threads: see set_threads().
+    void produce_in_blocks(std::size_t N, std::function<ParentPair(std::size_t)>& next_parents) {
+        std::vector<ParentPair> parents(N);
+        for (std::size_t i = 0; i < N; ++i) parents[i] = next_parents(i);
+        const std::uint64_t seed = rng_();
+        std::vector<std::vector<InheritedSegment>> segments(trees_ ? 2 * N : 0);
+
+        pop_.begin_parallel_offspring();
+        detail::for_each_block(N, kOffspringBlock, threads_,
+                               [&](std::size_t block, std::size_t begin, std::size_t end) {
+            std::mt19937_64 rng(detail::block_seed(seed, block));
+            for (std::size_t i = begin; i < end; ++i) {
+                const ParentPair& pair = parents[i];
+                if (pair.clonal) {
+                    pop_.clone(pair.parent0, i);
+                    if (trees_)
+                        for (std::size_t k = 0; k < 2; ++k)
+                            segments[2 * i + k] = {{0, pop_.storage().num_sites(), 2 * pair.parent0 + k}};
+                } else {
+                    for (std::size_t k = 0; k < 2; ++k)
+                        pop_.recombine(k ? pair.parent1 : pair.parent0, 2 * i + k, rng,
+                                       trees_ ? &segments[2 * i + k] : nullptr);
+                }
+            }
+        });
+        pop_.end_parallel_offspring();
+
+        for (std::size_t i = 0; i < N; ++i) {
+            const ParentPair& pair = parents[i];
+            pop_.inherit(i, pair.parent0, pair.clonal ? pair.parent0 : pair.parent1, rng_);
+            if (trees_)
+                for (std::size_t k = 0; k < 2; ++k) trees_->add(pop_, 2 * i + k, segments[2 * i + k]);
+            if (tracker_) tracker_->record_birth(i, pair.parent0, pair.parent1);
+        }
+    }
+
     // The number of offspring that follows from fitness, for the population or
     // for every deme, with records taken from the individuals there.
     void regulate(const std::vector<Individual>& inds, const std::vector<Fitness>& fit) {
@@ -670,6 +722,7 @@ private:
     std::optional<TreeSequenceRecorder<std::remove_cvref_t<
         decltype(std::declval<PopType&>().storage())>>> trees_;
     Generation                     gc_interval_ = 0;
+    std::size_t                    threads_ = 0;       // 0: one sequence of random numbers
     double                         fitness_offset_ = 0.0;
     std::size_t                    total_lost_ = 0;
     std::vector<Substitution>      total_substitutions_;
