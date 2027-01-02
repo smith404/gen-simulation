@@ -185,13 +185,23 @@ struct GenomeSpec {
 }
 
 // ── ChromosomeRecombination ─────────────────────────────────────────────────
+struct MendelianRules {};
+
 /// Recombination policy for several chromosomes, including sex chromosomes and
 /// mitochondrial DNA.  Population passes it the sexes, which for an offspring
 /// is that of its record in Population::offspring_individuals(): slots keep
 /// their sex from one generation to the next.
-class ChromosomeRecombination {
+///
+/// `Rules` may have the optional members transmission() and inherit() of a
+/// recombination policy (recombination_model.hpp), to bias which copy of a
+/// chromosome a gamete gets and to pass on what is not in the genome.
+/// ChromosomeRecombination, with MendelianRules, has neither.
+template <typename Rules = MendelianRules>
+class BasicChromosomeRecombination {
 public:
-    explicit ChromosomeRecombination(GenomeSpec genome) : genome_{std::move(genome)} {
+    explicit BasicChromosomeRecombination(GenomeSpec genome, Rules rules = {})
+        : genome_{std::move(genome)}, rules_{std::move(rules)}
+    {
         for (const ChromosomeSpec& c : genome_.chromosomes) {
             const RecombinationMap map = c.effective_map();
             if (map.endpoints.size() != map.rates.size() + 1 || map.endpoints.front() != 0 ||
@@ -209,6 +219,15 @@ public:
 
     [[nodiscard]] const GenomeSpec& genome() const noexcept { return genome_; }
     [[nodiscard]] bool has_sex_chromosomes() const noexcept { return has_sex_chromosomes_; }
+    [[nodiscard]] const Rules& rules() const noexcept { return rules_; }
+    [[nodiscard]]       Rules& rules()       noexcept { return rules_; }
+
+    void inherit(Individual& child, const Individual& mother, const Individual& father,
+                 std::mt19937_64& rng) const
+        requires requires(const Rules& r) { r.inherit(child, mother, father, rng); }
+    {
+        rules_.inherit(child, mother, father, rng);
+    }
 
     /// Sorted crossovers in chromosome `c`, as site indices in the genome.
     [[nodiscard]] std::vector<SiteIndex> breakpoints(std::size_t c, std::mt19937_64& rng) const {
@@ -229,7 +248,7 @@ public:
 
     /// Write one offspring haplotype: 2i from the mother or 2i+1 from the father
     /// of offspring i.  For every chromosome, the parent's copies are recombined
-    /// starting with either.  A mother passes on a recombined X; a father passes
+    /// starting with either, or as the rules' transmission() has it.  A mother passes on a recombined X; a father passes
     /// his X to daughters and his Y to sons.  Mitochondria come from the mother.
     ///
     /// `segments`, if given, receives where each part was copied from.
@@ -260,8 +279,18 @@ public:
                 clear(storage, offspring_hap, p);
             } else if (p.type == ChromosomeType::Autosome ||
                        (p.type == ChromosomeType::X && is_maternal)) {
-                const bool flip = std::bernoulli_distribution(0.5)(rng);
-                detail::for_each_segment(breakpoints(c, rng), p.begin, p.end,
+                bool flip;             // start with the parent's second copy
+                SiteIndex site = p.begin;
+                if constexpr (requires { rules_.transmission(std::as_const(storage), parent, c); }) {
+                    Transmission t = rules_.transmission(std::as_const(storage), parent, c);
+                    flip = detail::second_at_site(t, p.begin, p.end, rng);
+                    site = t.site;
+                } else {
+                    flip = std::bernoulli_distribution(0.5)(rng);
+                }
+                const std::vector<SiteIndex> bps = breakpoints(c, rng);
+                flip = detail::starts_with_second(flip, site, bps);
+                detail::for_each_segment(bps, p.begin, p.end,
                                          flip ? paternal : maternal,
                                          flip ? maternal : paternal, copy);
             } else {                       // the parent's only copy
@@ -313,10 +342,13 @@ private:
     }
 
     GenomeSpec        genome_;
+    Rules             rules_;
     std::vector<Part> parts_;
     std::size_t       total_ = 0;
     bool              has_sex_chromosomes_ = false;
 };
+
+using ChromosomeRecombination = BasicChromosomeRecombination<>;
 
 // ── ChromosomeFitness ───────────────────────────────────────────────────────
 /// MultiplicativeFitness or AdditiveFitness for several chromosomes.  The only

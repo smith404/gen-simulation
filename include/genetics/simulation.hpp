@@ -109,6 +109,7 @@ public:
             // Parent for haplotype 1 of offspring i:
             std::size_t p1 = parent_dist(rng_);
             pop_.recombine(p1, 2 * i + 1, rng_);
+            pop_.inherit(i, p0, p1, rng_);
         }
 
         // ── 4. Mutation ─────────────────────────────────────────────────────
@@ -329,7 +330,7 @@ public:
         const auto& inds = pop_.individuals();
 
         if (tracker_) tracker_->begin_generation(g);
-        std::vector<InheritedSegment> segments;
+        std::vector<InheritedSegment> segments[2];
 
         // Throws ExtinctionError if nobody can reproduce.
         // The mating system combines the selection policy with biological
@@ -353,14 +354,17 @@ public:
                 pop_.clone(p0, i);
                 if (trees_)
                     for (std::size_t k = 0; k < 2; ++k)
-                        trees_->add(pop_, 2 * i + k, {{0, pop_.storage().num_sites(), 2 * p0 + k}});
+                        segments[k] = {{0, pop_.storage().num_sites(), 2 * p0 + k}};
             } else {
                 for (std::size_t k = 0; k < 2; ++k) {
-                    segments.clear();
-                    pop_.recombine(k ? p1 : p0, 2 * i + k, rng_, trees_ ? &segments : nullptr);
-                    if (trees_) trees_->add(pop_, 2 * i + k, segments);
+                    segments[k].clear();
+                    pop_.recombine(k ? p1 : p0, 2 * i + k, rng_, trees_ ? &segments[k] : nullptr);
                 }
             }
+            // What is passed on outside the genome, if the policy does that.
+            pop_.inherit(i, p0, pair.clonal ? p0 : p1, rng_);
+            if (trees_)
+                for (std::size_t k = 0; k < 2; ++k) trees_->add(pop_, 2 * i + k, segments[k]);
 
             // Record ancestry if tracking is enabled.
             if (tracker_) {

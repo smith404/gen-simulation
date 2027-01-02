@@ -13,6 +13,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -243,7 +245,235 @@ static void test_selfing_halves_heterozygosity() {
     }
 }
 
+// ── Biased transmission ─────────────────────────────────────────────────────
+// A driver allele at `site` that heterozygotes pass on with chance k.
+struct Drive {
+    AlleleID  driver = 0;
+    SiteIndex site   = 0;
+    double    k      = 0.5;
+    std::size_t chromosome = 0;
+
+    template <typename Storage>
+    [[nodiscard]] Transmission transmission(const Storage& g, std::size_t parent, std::size_t c) const {
+        if (c != chromosome) return {};
+        const bool first = g.get(2 * parent, site) == driver, second = g.get(2 * parent + 1, site) == driver;
+        return {first == second ? 0.5 : first ? k : 1 - k, site};
+    }
+};
+struct DrivenCrossovers : MultiBreakpoint, Drive {};
+struct FairCrossovers : MultiBreakpoint {
+    template <typename Storage>
+    [[nodiscard]] Transmission transmission(const Storage&, std::size_t, std::size_t) const { return {}; }
+};
+struct NoBreakpoints {                          // copies the first haplotype
+    Transmission bias;
+    template <typename Storage>
+    void operator()(const Storage&, Storage& offspring, std::size_t h0, std::size_t, std::size_t ohap,
+                    std::mt19937_64&) const { offspring.copy_segment(h0, ohap, 0, offspring.num_sites()); }
+    template <typename Storage>
+    [[nodiscard]] Transmission transmission(const Storage&, std::size_t, std::size_t) const { return bias; }
+};
+
+template <typename Storage>
+static void test_drive(const std::string& backend) {
+    const std::size_t L = 40, site = 17;
+    const int trials = 20000;
+    AlleleTable table;
+    const AlleleID a = table.new_allele({}), b = table.new_allele({});
+
+    // The share of gametes with allele b, per site, from a parent with a on its
+    // first haplotype and b on its second.
+    auto share = [&](auto rec, bool with_segments, bool& consistent) {
+        Population<Storage, NoMutation, decltype(rec), NeutralFitness> pop(1, L, {}, rec, {}, table);
+        for (std::size_t s = 0; s < L; ++s) {
+            put(pop.storage(), 0, s, a);
+            put(pop.storage(), 1, s, b);
+        }
+        std::mt19937_64 rng(7);
+        std::vector<double> with_b(L, 0);
+        std::vector<InheritedSegment> segments;
+        consistent = true;
+        for (int t = 0; t < trials; ++t) {
+            pop.prepare_offspring_buffer();
+            segments.clear();
+            pop.recombine(0, 0, rng, with_segments ? &segments : nullptr);
+            for (std::size_t s = 0; s < L; ++s) with_b[s] += pop.storage().offspring_get(0, s) == b;
+            for (const InheritedSegment& seg : segments)
+                for (SiteIndex s = seg.begin; s < seg.end; ++s)
+                    consistent = consistent && (pop.storage().offspring_get(0, s) == b) == (seg.parent_hap == 1);
+        }
+        for (double& x : with_b) x /= trials;
+        return with_b;
+    };
+
+    bool ok = true;
+    for (const bool with_segments : {false, true}) {
+        const std::string name = backend + (with_segments ? ", with segments" : "");
+        const auto second = share(DrivenCrossovers{{2.0}, {b, site, 0.9, 0}}, with_segments, ok);
+        check_near(second[site], 0.9, 0.01, name + ": a driver on the second haplotype is passed on");
+        check(ok, name + ": segments match the gamete");
+        const auto first = share(DrivenCrossovers{{2.0}, {a, site, 0.9, 0}}, with_segments, ok);
+        check_near(first[site], 0.1, 0.01, name + ": a driver on the first haplotype is passed on");
+        // Other sites follow unless an odd number of crossovers separates them
+        // from the driver: two per gamete, in 39 gaps.
+        for (const std::size_t s : {std::size_t{0}, site + 1, L - 1}) {
+            const double gaps = s < site ? double(site - s) : double(s - site);
+            check_near(second[s], 0.5 + 0.4 * std::exp(-2 * 2.0 * gaps / 39), 0.015,
+                       name + ": linked site " + std::to_string(s) + " follows the driver");
+        }
+        const auto start = share(DrivenCrossovers{{2.0}, {b, 0, 1.0, 0}}, with_segments, ok);
+        check(start[0] == 1.0 && start[L - 1] < 0.9, name + ": certain transmission at the first site");
+    }
+
+    // Fair transmission is what a policy without the member gets, draw for draw.
+    const auto plain = share(MultiBreakpoint{2.0}, false, ok), fair = share(FairCrossovers{{2.0}}, false, ok);
+    check(plain == fair, backend + ": a chance of 1/2 changes nothing");
+    check_near(plain[site], 0.5, 0.02, backend + ": no drive without the member");
+
+    auto throws = [&](Transmission bias, bool logic) {
+        Population<Storage, NoMutation, NoBreakpoints, NeutralFitness> pop(1, L, {}, {bias}, {}, table);
+        std::mt19937_64 rng(1);
+        pop.prepare_offspring_buffer();
+        try { pop.recombine(0, 0, rng); }
+        catch (const std::logic_error& e) { return logic == (dynamic_cast<const std::invalid_argument*>(&e) == nullptr); }
+        return false;
+    };
+    check(throws({0.9, 5}, true), backend + ": a site needs breakpoints()");
+    check(throws({1.5, 0}, false) && throws({-0.1, 0}, false) && throws({0.9, L}, false),
+          backend + ": invalid transmission is refused");
+    check(!throws({0.9, 0}, true) && !throws({0.5, L + 5}, false), backend + ": bias at site 0 works without breakpoints()");
+
+    // Several chromosomes: the driver is on the second.
+    GenomeSpec genome = GenomeSpec::uniform_autosomes(2, 20);
+    for (auto& c : genome.chromosomes) c.recomb_map = RecombinationMap::uniform(20, 0.05);
+    const auto chromosomes = share(BasicChromosomeRecombination<Drive>{genome, {b, 25, 0.8, 1}}, true, ok);
+    check_near(chromosomes[25], 0.8, 0.01, backend + ": driver on the second chromosome");
+    check_near(chromosomes[5], 0.5, 0.015, backend + ": the other chromosome is passed on fairly");
+    check(ok, backend + ": segments match the gamete, chromosomes");
+
+    // In a population the driver spreads without any advantage.
+    using Pop = Population<Storage, NoMutation, DrivenCrossovers, NeutralFitness>;
+    for (const double k : {0.5, 0.9}) {
+        const std::size_t N = 500;
+        Pop pop(N, L, {}, DrivenCrossovers{{1.0}, {b, site, k, 0}}, {}, table);
+        for (std::size_t h = 0; h < N / 5; ++h) put(pop.storage(), h, site, b);      // frequency 0.1
+        AdvancedSimulation<Pop> sim(pop, 3);
+        sim.run(25);
+        double n = 0;
+        for (std::size_t h = 0; h < 2 * N; ++h) n += pop.storage().get(h, site) == b;
+        if (k == 0.5) check(n / double(2 * N) < 0.3, backend + ": no spread with fair transmission");
+        else          check(n / double(2 * N) > 0.95, backend + ": the driver spreads");
+    }
+}
+
+// ── What is passed on outside the genome ────────────────────────────────────
+// Offspring record who their parents were, and live where their mother did.
+struct Upbringing {
+    void inherit(Individual& child, const Individual& mother, const Individual& father, std::mt19937_64&) const {
+        child.info_fields = {mother.info_fields[2], father.info_fields[2], child.info_fields[2], mother.info_fields[3]};
+        child.deme = mother.deme;
+    }
+};
+struct RaisedCrossovers : MultiBreakpoint, Upbringing {};
+
+template <typename Pop, typename Mating>
+static void check_upbringing(const std::string& name, Pop& pop, const AlleleTable& table, Generation generations,
+                             std::size_t new_N, bool clonal, Mating mating) {
+    // Every founder has an allele of its own at site 0, with its number in
+    // `origin_gen`; info field 2 is the number of the slot, 3 the maternal line.
+    const std::size_t N = pop.size();
+    for (std::size_t i = 0; i < N; ++i) {
+        pop.individuals()[i].info_fields = {-1, -1, double(i), double(i)};
+        pop.individuals()[i].deme = static_cast<DemeID>(i % 7);
+    }
+    std::vector<Individual> parents = pop.individuals();
+    AdvancedSimulation<Pop, FitnessProportionate, Mating> sim(pop, 11, {}, mating);
+    if (new_N != N) {
+        DemographicSchedule sizes;
+        sizes.add_size_change(0, new_N);
+        sim.set_demographics(sizes);
+    }
+    bool parents_right = true, demes_right = true, slots_kept = true;
+    for (Generation g = 0; g < generations; ++g) {
+        sim.run(1);
+        for (std::size_t i = 0; i < pop.size(); ++i) {
+            const Individual& child = pop.individuals()[i];
+            const auto mother = std::size_t(child.info_fields[0]), father = std::size_t(child.info_fields[1]);
+            // The haplotypes say who the parents were, in the first generation.
+            if (g == 0) {
+                const auto from = [&](std::size_t h) { return std::size_t(table[pop.storage().get(h, 0)].origin_gen); };
+                parents_right = parents_right && from(2 * i) == mother && from(2 * i + 1) == father;
+            }
+            parents_right = parents_right && mother < parents.size() && father < parents.size() &&
+                            (!clonal || mother == father) && child.info_fields[3] == parents[mother].info_fields[3];
+            demes_right = demes_right && child.deme == parents[mother].deme;
+            slots_kept = slots_kept && child.index == i && child.info_fields[2] < double(parents.size());
+        }
+        parents = pop.individuals();
+        for (std::size_t i = 0; i < pop.size(); ++i) pop.individuals()[i].info_fields[2] = double(i);
+        parents = pop.individuals();
+    }
+    check(pop.size() == new_N, name + ": population size");
+    check(parents_right, name + ": offspring know their parents");
+    check(demes_right, name + ": offspring live where their mothers did");
+    check(slots_kept, name + ": records start as those of their slots");
+    std::set<double> lines;
+    for (const Individual& x : pop.individuals()) lines.insert(x.info_fields[3]);
+    check(generations < 20 || lines.size() < N / 4, name + ": maternal lines die out");
+}
+
+template <typename Storage>
+static void test_inherit(const std::string& backend) {
+    using Pop = Population<Storage, NoMutation, RaisedCrossovers, NeutralFitness>;
+    static_assert(Pop::kInherits);
+    static_assert(!(Population<Storage, NoMutation, MultiBreakpoint, NeutralFitness>::kInherits));
+    static_assert(!(Population<Storage, NoMutation, ChromosomeRecombination, NeutralFitness>::kInherits));
+    static_assert(Population<Storage, NoMutation, BasicChromosomeRecombination<Upbringing>, NeutralFitness>::kInherits);
+
+    const std::size_t N = 120, L = 6;
+    AlleleTable table;
+    std::vector<AlleleID> own(N);
+    for (std::size_t i = 0; i < N; ++i) own[i] = table.new_allele({Generation(i), 0.0, 0.5, {}});
+    auto founders = [&](auto& pop) {
+        for (std::size_t i = 0; i < N; ++i)
+            for (std::size_t h : {2 * i, 2 * i + 1}) put(pop.storage(), h, 0, own[i]);
+    };
+    struct Case { const char* name; std::size_t new_N; Generation generations; };
+    for (const Case& c : {Case{"same size", N, 1}, Case{"shrinking", 50, 1}, Case{"growing", 300, 1}, Case{"many generations", N, 40}}) {
+        Pop pop(N, L, {}, RaisedCrossovers{{1.0}, {}}, {}, table);
+        founders(pop);
+        check_upbringing(backend + ", " + c.name, pop, table, c.generations, c.new_N, false, RandomMating{});
+    }
+    {
+        Pop pop(N, L, {}, RaisedCrossovers{{1.0}, {}}, {}, table);
+        founders(pop);
+        check_upbringing(backend + ", clones", pop, table, 1, N, true, ClonalMating{});
+    }
+    {
+        using Chromosomes = Population<Storage, NoMutation, BasicChromosomeRecombination<Upbringing>, NeutralFitness>;
+        Chromosomes pop(N, L, {}, BasicChromosomeRecombination<Upbringing>{GenomeSpec::uniform_autosomes(2, 3)}, {}, table);
+        founders(pop);
+        check_upbringing(backend + ", chromosomes", pop, table, 1, N, false, RandomMating{});
+    }
+
+    // The basic driver does it too.
+    Pop pop(N, L, {}, RaisedCrossovers{{1.0}, {}}, {}, table);
+    founders(pop);
+    for (std::size_t i = 0; i < N; ++i) pop.individuals()[i].info_fields = {-1, -1, double(i), double(i)};
+    Simulation<Pop> sim(pop, 5);
+    sim.run(1);
+    bool right = true;
+    for (std::size_t i = 0; i < N; ++i)
+        for (std::size_t k = 0; k < 2; ++k)
+            right = right && double(table[pop.storage().get(2 * i + k, 0)].origin_gen) == pop.individuals()[i].info_fields[k];
+    check(right, backend + ", basic driver: offspring know their parents");
+}
+
 int main() {
+    test_drive<DenseHaplotypes>("Dense drive");
+    test_drive<SparseVariants>("Sparse drive");
+    test_inherit<DenseHaplotypes>("Dense inherit");
+    test_inherit<SparseVariants>("Sparse inherit");
     test_transmission_all<DenseHaplotypes>("Dense");
     test_transmission_all<SparseVariants>("Sparse");
     test_neutral_diversity();

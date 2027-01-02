@@ -21,9 +21,18 @@
 // with the sorted sites in [1, num_sites) where copying switches to the other
 // haplotype.  Population needs it to report inherited segments.
 //
-// Policies copy from parent_hap0 up to the first crossover.  The caller must
-// randomise which parental haplotype is passed first (Population::recombine()
-// and MultiChromGenome::meiosis() do), or transmission is not Mendelian.
+// Policies copy from parent_hap0 up to the first crossover.  The caller decides
+// which parental haplotype is passed first: Population::recombine() and
+// ChromosomeRecombination take either with probability ½, which makes
+// transmission Mendelian.  A policy changes that chance by offering
+//   Transmission transmission(const Storage& parents, size_t parent,
+//                             size_t chromosome) const;
+// as meiotic drive and gene drives need.  See Transmission below.
+//
+// A policy may also offer
+//   void inherit(Individual& child, const Individual& mother,
+//                const Individual& father, RNG& rng) const;
+// to pass on what is not in the genome.  See Population::inherit().
 // =============================================================================
 #pragma once
 
@@ -37,10 +46,28 @@
 #include <cstring>
 #include <numeric>
 #include <random>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
 namespace gensim {
+
+// =============================================================================
+// Transmission — how a parent's two copies of a chromosome compete for a gamete.
+//
+// Returned by the optional policy member transmission(parents, parent,
+// chromosome), which is asked once for every chromosome of every gamete and may
+// look at the parent's genotype.  Without the member, or with the values below,
+// both haplotypes are passed on equally often everywhere.
+//
+// The chance applies at `site`.  Other sites follow as far as they are linked
+// to it: crossovers are placed as always.  With a chance of ½ the site does not
+// matter and need not be given.
+// =============================================================================
+struct Transmission {
+    double    first = 0.5;   // chance that the gamete carries haplotype 2 * parent at `site`
+    SiteIndex site  = 0;     // site in the genome, on the chromosome asked about
+};
 
 // =============================================================================
 // RecombinationMap — piecewise-constant recombination rate along the genome.
@@ -177,6 +204,31 @@ void copy_alternating(const Storage& parents, Storage& offspring,
         else
             offspring.copy_segment(phap, ohap, begin, end);
     });
+}
+
+/// Decide whether a gamete gets the parent's second haplotype at t.site, on the
+/// chromosome with sites [begin, end).  One random number, as for a fair coin.
+inline bool second_at_site(Transmission& t, SiteIndex begin, SiteIndex end,
+                           std::mt19937_64& rng)
+{
+    if (!(t.first >= 0.0 && t.first <= 1.0))
+        throw std::invalid_argument("Transmission: the chance must be from 0 to 1");
+    if (t.site < begin || t.site >= end) {
+        if (t.first != 0.5)
+            throw std::invalid_argument("Transmission: the site is not on the chromosome");
+        t.site = begin;                    // fair at every site
+    }
+    return std::bernoulli_distribution(1.0 - t.first)(rng);
+}
+
+/// Must copying start with the second haplotype, for it to be the one at `site`
+/// (or not to be, if !second) after switching at the sorted `breakpoints`?
+inline bool starts_with_second(bool second, SiteIndex site,
+                               const std::vector<SiteIndex>& breakpoints)
+{
+    const auto switches = std::upper_bound(breakpoints.begin(), breakpoints.end(), site) -
+                          breakpoints.begin();
+    return second != (switches % 2 == 1);
 }
 
 /// Sorted and without duplicates.
