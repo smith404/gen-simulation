@@ -119,7 +119,7 @@ done
 
 | Program | Checks |
 |---------|--------|
-| `test_inheritance` | Mendelian and biased transmission, meiotic drive and gene drives against their expectations, inversions, inheritance outside the genome, neutral diversity against theory, selection policies with every mating system, cloning versus selfing |
+| `test_inheritance` | Mendelian and biased transmission, meiotic drive and gene drives against their expectations, inversions, inheritance outside the genome, cultural transmission, neutral diversity against theory, selection policies with every mating system, cloning versus selfing |
 | `test_chromosome` | X, Y and mitochondrial DNA along lines of descent and in simulations, drift, fitness, exports |
 | `test_demographics` | Population-size schedules; genotypes, mutation, sexes and drift while the size changes; size that follows from fitness, mutational meltdown |
 | `test_migration` | Where parents come from, for every mating system; Fst against theory; empty demes, checkpoints |
@@ -638,6 +638,43 @@ struct Upbringing : MultiBreakpoint {
 ```
 
 The sex and deme of a slot are used before `inherit()` is called: for the sex chromosomes a gamete carries, and for the deme its parents are drawn from.
+
+### Learning: cultural transmission
+
+A policy may also have
+
+```cpp
+template <typename Storage>
+void learn(Individual& child, const Individual& mother, const Individual& father,
+           const std::vector<Individual>& elders, const Storage& genotypes, mt19937_64& rng) const;
+```
+
+which is called after `inherit()`, with the whole parental generation in `elders`. The child's own haplotypes, before mutation, are `genotypes.offspring_get(2 * child.index + k, site)`. A policy can have both members, from two rules: `WithRules<WithRules<MultiBreakpoint, A>, B>`.
+
+`Learning` in `culture.hpp` is such a rule. The learned trait is the info field `field`:
+
+| Member | Meaning |
+|---|---|
+| `from_parent` | Chance to learn from a parent (vertical); otherwise from another adult (oblique) |
+| `from_mother` | If from a parent, the chance that it is the mother |
+| `radius`, `same_deme` | Which other adults: within a distance of the mother, of her deme, or both. If there are none, the mother |
+| `error_sd` | Standard deviation of a normal error added in copying |
+| `success`, `naive` | Chance to learn at all, and the trait of those who do not |
+| `predisposition` | A site, an allele and the chance to learn for those who carry it |
+
+```cpp
+Learning learning;
+learning.from_parent = 0.5;                                      // half learn from an adult nearby
+learning.radius = 2.0;
+WithRules<MultiBreakpoint, Learning> rec{{1.0}, learning};       // or BasicChromosomeRecombination<Learning>{genome, learning}
+teach(pop.individuals(), 0, [](std::size_t i) { return i < 100 ? 1.0 : 0.0; });
+```
+
+- **Fitness.** A fitness policy may take the record as a fourth argument, `fitness(storage, i, table, individual)`. `CulturalFitness<Base>` multiplies the fitness of `Base` by 1 + `benefit` × trait, and for carriers of the allele in `gene` by 1 + `gene->benefit` × trait as well.
+- **Genes and culture together.** Either an allele that helps to learn (`predisposition`) a trait that is useful, or an allele that pays only with the trait (`gene`). In both, the allele spreads only where the trait is.
+- **Expectation.** `learned_share_after(share, benefit, success)` is the share with a trait of 0 or 1 a generation later, when all learn from a parent. A useful trait that some fail to learn settles where `success × (1 + benefit) / (1 + benefit × share)` is 1.
+- **Cost.** Learning from a nearby adult is one pass over the parental generation for every birth. Learning happens on one thread, so results do not depend on `set_threads()`.
+- Nobody learns from their own generation: what is learned is fixed at birth.
 
 ### Example: recombination hotspot
 
@@ -2214,6 +2251,7 @@ Small populations gain nothing: starting the threads costs more than they save.
 | `mutation_model.hpp` | `BernoulliInfiniteAlleles`, `BernoulliFiniteAlleles`, `DFEMutation` |
 | `recombination_model.hpp` | `RecombinationMap`, `SingleCrossover`, `MultiBreakpoint`, `MappedCrossover`, `InheritedSegment`, `Transmission`, `Inversions`, `WithRules` |
 | `selfish.hpp` | `MeioticDrive`, `GeneDrive`, `Driven`, `driver_frequency_after`, `driver_equilibrium`, `gene_drive_after` |
+| `culture.hpp` | `Learning`, `CulturalFitness`, `teach`, `mean_learned`, `learned_share_after` |
 | `fitness_model.hpp` | `NeutralFitness`, `AdditiveFitness`, `MultiplicativeFitness`, `StabilizingSelectionFitness` |
 | `selection.hpp` | `FitnessProportionate`, `TournamentSelection`, `TruncationSelection`, `RankSelection`, `BoltzmannSelection` |
 | `mating_system.hpp` | 7 mating policies, `ParentPair`, `MatingSystemConcept` |

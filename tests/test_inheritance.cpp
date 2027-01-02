@@ -816,6 +816,212 @@ static void test_inherit(const std::string& backend) {
     check(right, backend + ", basic driver: offspring know their parents");
 }
 
+// ── Cultural transmission ───────────────────────────────────────────────────
+template <typename Storage>
+static void test_culture(const std::string& backend) {
+    using Rec = WithRules<MultiBreakpoint, Learning>;
+    using Pop = Population<Storage, NoMutation, Rec, NeutralFitness>;
+    const std::size_t N = 400, L = 10;
+
+    // Founder i has an allele of its own, whose `origin_gen` is i, and the trait i.
+    auto founders = [&](Pop& pop, AlleleTable& table) {
+        for (std::size_t i = 0; i < N; ++i) {
+            const AlleleID a = table.new_allele({Generation(i), 0.0, 0.5, ""});
+            put(pop.storage(), 2 * i, 0, a);
+            put(pop.storage(), 2 * i + 1, 0, a);
+            pop.individuals()[i].position = {double(i), 0.0};
+            pop.individuals()[i].deme = static_cast<DemeID>(i % 4);
+        }
+        teach(pop.individuals(), 1, [](std::size_t i) { return double(i); });
+    };
+    auto one_generation = [&](Learning how, auto&& each) {
+        AlleleTable table;
+        Pop pop(N, L, {}, Rec{{1.0}, how}, {}, table);
+        founders(pop, table);
+        AdvancedSimulation<Pop> sim(pop, 5);
+        sim.run(1);
+        for (std::size_t i = 0; i < N; ++i) {
+            const auto mother = std::size_t(table[pop.storage().get(2 * i, 0)].origin_gen);
+            const auto father = std::size_t(table[pop.storage().get(2 * i + 1, 0)].origin_gen);
+            each(pop.individuals()[i], mother, father);
+        }
+    };
+
+    Learning how;
+    how.field = 1;
+    {
+        std::size_t from_mother = 0, from_father = 0, other = 0;
+        one_generation(how, [&](const Individual& c, std::size_t m, std::size_t f) {
+            const double v = c.info_fields.at(1);
+            if (v == double(m)) ++from_mother; else if (v == double(f)) ++from_father; else ++other;
+        });
+        check(other == 0, backend + ": the trait is learned from a parent");
+        check_near(double(from_mother) / N, 0.5, 0.1, backend + ": from either parent");
+        (void)from_father;
+    }
+    {
+        Learning maternal = how;
+        maternal.from_mother = 1.0;
+        bool ok = true;
+        one_generation(maternal, [&](const Individual& c, std::size_t m, std::size_t) { ok = ok && c.info_fields[1] == double(m); });
+        check(ok, backend + ": from the mother only");
+        maternal.from_mother = 0.0;
+        ok = true;
+        one_generation(maternal, [&](const Individual& c, std::size_t, std::size_t f) { ok = ok && c.info_fields[1] == double(f); });
+        check(ok, backend + ": from the father only");
+    }
+    {
+        Learning oblique = how;
+        oblique.from_parent = 0.0;
+        std::size_t parents = 0;
+        bool ok = true;
+        std::set<double> models;
+        one_generation(oblique, [&](const Individual& c, std::size_t m, std::size_t f) {
+            const double v = c.info_fields[1];
+            ok = ok && v >= 0 && v < double(N) && v == std::floor(v);
+            parents += v == double(m) || v == double(f);
+            models.insert(v);
+        });
+        check(ok && parents < 10 && models.size() > N / 2, backend + ": from any adult");
+
+        oblique.radius = 3.0;
+        ok = true;
+        models.clear();
+        one_generation(oblique, [&](const Individual& c, std::size_t m, std::size_t) {
+            ok = ok && std::abs(c.info_fields[1] - double(m)) <= 3.0;
+            models.insert(c.info_fields[1] - double(m));
+        });
+        check(ok && models.size() == 7, backend + ": from an adult near the mother");
+
+        oblique.same_deme = true;             // every fourth individual: none but herself within the radius
+        ok = true;
+        one_generation(oblique, [&](const Individual& c, std::size_t m, std::size_t) { ok = ok && c.info_fields[1] == double(m); });
+        check(ok, backend + ": from the mother if nobody else is near");
+        oblique.radius = 0.0;
+        ok = true;
+        models.clear();
+        one_generation(oblique, [&](const Individual& c, std::size_t m, std::size_t) {
+            ok = ok && std::size_t(c.info_fields[1]) % 4 == m % 4;
+            models.insert(c.info_fields[1]);
+        });
+        check(ok && models.size() > N / 2, backend + ": from an adult of the mother's deme");
+
+        Learning half = how;
+        half.from_parent = 0.5;
+        parents = 0;
+        one_generation(half, [&](const Individual& c, std::size_t m, std::size_t f) {
+            parents += c.info_fields[1] == double(m) || c.info_fields[1] == double(f);
+        });
+        check_near(double(parents) / N, 0.5, 0.1, backend + ": from a parent half of the time");
+    }
+    {
+        Learning noisy = how;
+        noisy.from_mother = 1.0;
+        noisy.error_sd = 2.0;
+        double sum = 0, squares = 0;
+        one_generation(noisy, [&](const Individual& c, std::size_t m, std::size_t) {
+            const double d = c.info_fields[1] - double(m);
+            sum += d; squares += d * d;
+        });
+        check_near(sum / N, 0.0, 0.4, backend + ": copying errors have no direction");
+        check_near(std::sqrt(squares / N), 2.0, 0.3, backend + ": size of copying errors");
+    }
+
+    // A trait that some fail to learn, and one that is good to have
+    auto share_after = [&](double success, double benefit, Generation generations, std::size_t n, double start) {
+        using Fit = CulturalFitness<>;
+        using P = Population<Storage, NoMutation, Rec, Fit>;
+        Learning l;
+        l.success = success;
+        AlleleTable table;
+        Fit fit;
+        fit.benefit = benefit;
+        P pop(n, L, {}, Rec{{1.0}, l}, fit, table);
+        teach(pop.individuals(), 0, [&](std::size_t i) { return double(i) < start * double(n) ? 1.0 : 0.0; });
+        AdvancedSimulation<P> sim(pop, 8);
+        sim.run(generations);
+        bool binary = true;
+        for (const Individual& ind : pop.individuals()) binary = binary && (ind.info_fields[0] == 0.0 || ind.info_fields[0] == 1.0);
+        check(binary, backend + ": a trait of 0 or 1 stays so");
+        return mean_learned(pop.individuals(), 0);
+    };
+    check_near(share_after(0.8, 0.0, 1, 5000, 1.0), 0.8, 0.03, backend + ": some fail to learn");
+    check_near(share_after(0.8, 0.0, 5, 5000, 1.0), std::pow(0.8, 5), 0.04, backend + ": and the trait is lost");
+    check_near(share_after(1.0, 0.5, 1, 20000, 0.3), learned_share_after(0.3, 0.5), 0.015, backend + ": a useful trait spreads as expected");
+    check_near(learned_share_after(0.3, 0.5), 0.45 / 1.15, 1e-12, backend + ": expectation");
+    {
+        double p = 0.3;
+        for (int g = 0; g < 6; ++g) p = learned_share_after(p, 0.5, 0.95);
+        check_near(share_after(0.95, 0.5, 6, 20000, 0.3), p, 0.03, backend + ": also if some fail to learn");
+    }
+
+    // Genes and culture together
+    auto coevolve = [&](double benefit, double carrier_success, double gene_benefit, double taught, std::uint64_t seed) {
+        using Fit = CulturalFitness<>;
+        using P = Population<Storage, NoMutation, Rec, Fit>;
+        const std::size_t n = 8000;
+        AlleleTable table;
+        const AlleleID apt = table.new_allele({});
+        Learning l;
+        l.success = 0.7;
+        if (carrier_success >= 0) l.predisposition = Learning::Predisposition{4, apt, carrier_success};
+        Fit fit;
+        fit.benefit = benefit;
+        if (gene_benefit != 0) fit.gene = Fit::Gene{4, apt, gene_benefit};
+        P pop(n, L, {}, Rec{{1.0}, l}, fit, table);
+        for (std::size_t h = 0; h < 2 * n; h += 5) put(pop.storage(), h, 4, apt);          // 20%
+        teach(pop.individuals(), 0, [&](std::size_t i) { return double(i) < taught * double(n) ? 1.0 : 0.0; });
+        AdvancedSimulation<P> sim(pop, seed);
+        sim.run(40);
+        std::size_t copies = 0;
+        for (std::size_t h = 0; h < 2 * n; ++h) copies += pop.storage().get(h, 4) == apt;
+        return std::array<double, 2>{double(copies) / double(2 * n), mean_learned(pop.individuals(), 0)};
+    };
+    {
+        // Carriers always learn; others fail three times in ten.
+        const auto useful = coevolve(0.5, 1.0, 0.0, 1.0, 3), useless = coevolve(0.0, 1.0, 0.0, 1.0, 3), nobody = coevolve(0.5, -1, 0.0, 1.0, 3);
+        check(useful[0] > 0.6, backend + ": an allele that helps to learn a useful trait spreads: " + std::to_string(useful[0]));
+        check_near(useless[0], 0.2, 0.05, backend + ": but not if the trait is of no use");
+        // Without the allele the trait settles where 0.7 × 1.5 / (1 + 0.5 p) = 1.
+        check(useful[1] > 0.8, backend + ": and the trait is kept with the allele: " + std::to_string(useful[1]));
+        check_near(nobody[1], 0.1, 0.04, backend + ": while without it few have the trait");
+    }
+    {
+        // An allele that pays only for those with the trait, which all learn.
+        Learning sure;
+        const auto with = coevolve(0.0, 1.0, 0.2, 1.0, 4), without = coevolve(0.0, 1.0, 0.2, 0.0, 4);
+        check(with[0] > 0.65, backend + ": an allele that pays with the trait spreads where the trait is: " + std::to_string(with[0]));
+        check_near(without[0], 0.2, 0.05, backend + ": and not where it is not");
+        (void)sure;
+    }
+
+    // With several chromosomes, and repeatable on several threads
+    {
+        const GenomeSpec genome = GenomeSpec::uniform_autosomes(2, 5);
+        using CRec = BasicChromosomeRecombination<Learning>;
+        using P = Population<Storage, NoMutation, CRec, CulturalFitness<>>;
+        auto run = [&](std::size_t threads) {
+            AlleleTable table;
+            Learning l;
+            l.from_parent = 0.5;
+            l.error_sd = 0.1;
+            CulturalFitness<> fit;
+            fit.benefit = 0.1;
+            P pop(200, genome.total_sites(), {}, CRec{genome, l}, fit, table);
+            teach(pop.individuals(), 0, [](std::size_t i) { return double(i % 3); });
+            AdvancedSimulation<P> sim(pop, 6);
+            if (threads) sim.set_threads(threads);
+            sim.run(10);
+            std::vector<double> traits;
+            for (const Individual& ind : pop.individuals()) traits.push_back(ind.info_fields.at(0));
+            return traits;
+        };
+        const auto once = run(0);
+        check(once == run(0) && detail::variance_of(once) > 0, backend + ": learning with several chromosomes, repeatable");
+        check(run(3) == run(3), backend + ": repeatable on several threads");
+    }
+}
+
 int main() {
     test_drive<DenseHaplotypes>("Dense drive");
     test_drive<SparseVariants>("Sparse drive");
@@ -827,6 +1033,8 @@ int main() {
     test_inversions<SparseVariants>("Sparse inversions");
     test_inherit<DenseHaplotypes>("Dense inherit");
     test_inherit<SparseVariants>("Sparse inherit");
+    test_culture<DenseHaplotypes>("Dense culture");
+    test_culture<SparseVariants>("Sparse culture");
     test_transmission_all<DenseHaplotypes>("Dense");
     test_transmission_all<SparseVariants>("Sparse");
     test_neutral_diversity();

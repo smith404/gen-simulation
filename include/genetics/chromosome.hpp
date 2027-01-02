@@ -231,6 +231,15 @@ public:
     }
 
     template <typename Storage>
+    void learn(Individual& child, const Individual& mother, const Individual& father,
+               const std::vector<Individual>& elders, const Storage& genotypes,
+               std::mt19937_64& rng) const
+        requires requires(const Rules& r) { r.learn(child, mother, father, elders, genotypes, rng); }
+    {
+        rules_.learn(child, mother, father, elders, genotypes, rng);
+    }
+
+    template <typename Storage>
     void convert(Storage& storage, std::size_t parent, std::size_t offspring_hap,
                  std::mt19937_64& rng) const
         requires requires(const Rules& r) { r.convert(storage, parent, offspring_hap, rng); }
