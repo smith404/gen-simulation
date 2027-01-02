@@ -1,7 +1,8 @@
 // =============================================================================
 // models.hpp — Ready-made models for the gensim app, beyond what the settings
-// of Engine can express: selfish genes, learning, space, environments that the
-// population changes, marks, gene networks, and a second species.
+// of Engine can express: selfish genes, interactions between genes, learning,
+// space, environments that the population changes, marks, gene networks, and
+// a second species.
 //
 // Each model is a small simulation built from the library, with a handful of
 // parameters, the numbers it reports in every sampled generation (its columns),
@@ -214,6 +215,50 @@ struct GeneDriveRep {
             : now{v.at("start"), 0.0}, cleavage(v.at("cleavage")), resistance(v.at("resistance")), cost(v.at("cost")) {}
         void step() { now = gene_drive_after(now, cleavage, resistance, {-cost, 0.5}); }
         [[nodiscard]] std::vector<double> values() const { return {now.drive, now.resistant, kNone}; }
+    };
+};
+
+// ── Two alleles that only pay together ──────────────────────────────────────
+struct EpistasisRep {
+    static constexpr SiteIndex kA = 25, kB = 75;
+    using Pop = Population<DenseHaplotypes, BernoulliInfiniteAlleles, MultiBreakpoint, EpistaticFitness<>>;
+    AlleleTable table;
+    AlleleID a, b;
+    Pop pop;
+    AdvancedSimulation<Pop> sim;
+
+    /// Crossovers per chromosome that make the two sites, half of it apart,
+    /// recombine with probability r.
+    static double crossovers(double r) { return r >= 0.499 ? 40.0 : -std::log(1 - 2 * r); }
+    static EpistaticFitness<> fitness(AlleleID a, AlleleID b, double effect) {
+        EpistaticFitness<> f;
+        f.add(kA, a, kB, b, effect);
+        return f;
+    }
+    EpistasisRep(const Values& v, std::uint64_t seed)
+        : a(table.new_allele({0, -v.at("cost"), 0.5, "first"}))
+        , b(table.new_allele({0, -v.at("cost"), 0.5, "second"}))
+        , pop(std::size_t(v.at("N")), kSites, BernoulliInfiniteAlleles{0.0}, MultiBreakpoint{crossovers(v.at("recombination"))},
+              fitness(a, b, v.at("effect")), table)
+        , sim(pop, seed) {
+        std::mt19937_64 rng(seed + 7);
+        seed_allele(pop.storage(), kA, a, v.at("start"), rng);
+        seed_allele(pop.storage(), kB, b, v.at("start"), rng);
+    }
+    void step() { sim.run(1); }
+    [[nodiscard]] std::vector<double> measure(Generation) const {
+        const TwoLocus x = two_locus_frequencies(pop.storage(), kA, a, kB, b);
+        return {x.frequency_a(), x.frequency_b(), x.both, mean_fitness(pop)};
+    }
+    struct Theory {
+        TwoLocus now;
+        TwoLocusFitness w;
+        double r;
+        explicit Theory(const Values& v)
+            : now(TwoLocus::independent(v.at("start"), v.at("start")))
+            , w(two_locus_fitness(-v.at("cost"), 0.5, -v.at("cost"), 0.5, v.at("effect"))), r(v.at("recombination")) {}
+        void step() { now = two_locus_after(now, w, r); }
+        [[nodiscard]] std::vector<double> values() const { return {now.frequency_a(), now.frequency_b(), now.both, kNone}; }
     };
 };
 
@@ -660,6 +705,24 @@ inline const std::vector<ModelEntry>& models() {
                 {"Inverted chromosomes", "Share of all chromosomes that carry the inversion.", {"inverted"}, 0, 1}},
                "One chromosome of 300 sites. Inverted copies carry a marker variant in the middle of the inverted stretch."},
               std::type_identity<InversionRep>{}),
+        entry({"epistasis", "Selection", "Can two mutations spread that only pay together?",
+               "Each of two alleles costs fitness alone, and carriers of both are twice as fit. While the alleles are rare, "
+               "hardly anybody carries both, so selection removes them: the dashed line. Chance can still take a replicate "
+               "across. Start them at 0.15 and both spread; let them recombine less and they stay together more easily.",
+               150,
+               {{"cost", "Fitness lost with two copies of one alone (0–1)", 0.3, 0, 1},
+                {"effect", "Advantage of carrying both", 1, -1, 10},
+                {"start", "Starting frequency of each (0–1)", 0.05, 0, 1},
+                {"recombination", "Chance that the two recombine (0–0.5)", 0.5, 0, 0.5}},
+               {{"first", "First allele", "Frequency of the first allele"},
+                {"second", "Second allele", "Frequency of the second allele"},
+                {"together", "Chromosomes with both", "Share of the chromosomes that carry both alleles"},
+                {"mean_fitness", "Mean fitness", "Mean fitness of the individuals, relative to those with neither allele"}},
+               {{"The two alleles", "Share of all copies. Dashed: what to expect in a large population.", {"first", "second"}, 0, 1},
+                {"Chromosomes with both", "Share of the chromosomes that carry the two together.", {"together"}, 0, 1},
+                {"Mean fitness", "Relative to individuals with neither allele.", {"mean_fitness"}, none, none}},
+               "One chromosome of 100 sites; the two alleles are the variants at sites 26 and 76."},
+              std::type_identity<EpistasisRep>{}),
         entry({"culture", "Beyond the genes", "Can a learned habit change which genes spread?",
                "Everybody starts with a useful habit, which children learn from a parent. Three in ten fail to learn it, "
                "unless they carry an allele that makes learning certain. The allele does nothing else, but it spreads "

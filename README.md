@@ -14,7 +14,7 @@ g++ -O3 -std=c++20 -Iinclude -pthread -o gensim src/main.cpp
 Then open <http://localhost:8080>. Everything runs on your own computer, and other computers cannot connect.
 
 - **Start from a question**, such as “How does a beneficial mutation spread?” or “Why do the sex chromosomes vary less?”. The page sets up the simulation, says what to watch, and shows the few settings that matter; all others are a click away. Or set up your own population. Then press **Run**.
-- **Go beyond the standard simulation** with nine ready-made models, each behind a question of its own: a gene that cheats in meiosis, a gene drive and the resistance that stops it, an inversion, a learned habit and an allele that helps to learn it, marks that are inherited for a few generations, an allele that uses up its resource, a landscape without barriers, gene networks that become robust, and a host with its parasite. Each shows its few settings, its own charts and, where one is known, the course to expect in a large population. `./gensim models` lists them with their settings.
+- **Go beyond the standard simulation** with ten ready-made models, each behind a question of its own: two mutations that only pay together, a gene that cheats in meiosis, a gene drive and the resistance that stops it, an inversion, a learned habit and an allele that helps to learn it, marks that are inherited for a few generations, an allele that uses up its resource, a landscape without barriers, gene networks that become robust, and a host with its parasite. Each shows its few settings, its own charts and, where one is known, the course to expect in a large population. `./gensim models` lists them with their settings.
 - **Change it while it runs**: population size, mutation, recombination, selection, mating and migration.
 - **Select on a trait** that many mutations influence: towards an optimum that you can move, for ever larger values, or away from a value. Add effects of the environment to see what heritability does to the response.
 - **Choose who breeds**: in proportion to fitness, only the fittest share, or the winners of contests.
@@ -63,6 +63,7 @@ include/genetics/
   culture.hpp              Learned traits, passed on outside the genome
   space.hpp                Continuous space: dispersal, mating with neighbours
   niche.hpp                An environment that the individuals change
+  epistasis.hpp            Fitness that depends on pairs of alleles
   coevolution.hpp          Host and parasite: two populations that select each other
   fitness_model.hpp        Neutral, additive, multiplicative, stabilizing selection
   selection.hpp            Pluggable parent selection (roulette, tournament, rank, …)
@@ -106,6 +107,7 @@ tests/
   test_migration.cpp       Tests for demes and migration
   test_space.cpp           Tests for continuous space
   test_niche.cpp           Tests for niche construction
+  test_epistasis.cpp       Tests for interactions between sites
   test_coevolution.cpp     Tests for hosts and parasites
   test_regulatory.cpp      Tests for gene regulatory networks
   test_epigenetics.cpp     Tests for epigenetic marks
@@ -528,6 +530,44 @@ int main() {
 }
 ```
 
+### Interactions between sites (`epistasis.hpp`)
+
+`EpistaticFitness<Base>` multiplies the fitness of `Base` for individuals that carry both alleles of a pair. Here each of two alleles is costly alone and carriers of both are twice as fit: rare, both are lost; common enough, both spread.
+
+```cpp
+#include "genetics/gensim.hpp"
+#include <iostream>
+using namespace gensim;
+
+int main() {
+    for (const double start : {0.05, 0.2}) {
+        AlleleTable table;
+        const AlleleID a = table.new_allele({0, -0.3, 0.5, "a"}), b = table.new_allele({0, -0.3, 0.5, "b"});
+        EpistaticFitness<> fitness;                 // on MultiplicativeFitness
+        fitness.add(25, a, 75, b, 1.0);             // sites and alleles; carriers of both have twice the fitness
+
+        using Pop = Population<DenseHaplotypes, BernoulliInfiniteAlleles, MultiBreakpoint, EpistaticFitness<>>;
+        Pop pop(5000, 100, BernoulliInfiniteAlleles{0.0}, MultiBreakpoint{40.0}, fitness, table);
+        std::mt19937_64 rng(1);
+        for (std::size_t h = 0; h < 10000; ++h) {
+            if (std::bernoulli_distribution(start)(rng)) pop.storage().hap_ptr(h)[25] = a;
+            if (std::bernoulli_distribution(start)(rng)) pop.storage().hap_ptr(h)[75] = b;
+        }
+        TwoLocus expected = two_locus_frequencies(pop.storage(), 25, a, 75, b);
+
+        AdvancedSimulation<Pop> sim(pop, 42);
+        sim.run(100);
+        const TwoLocusFitness w = two_locus_fitness(-0.3, 0.5, -0.3, 0.5, 1.0);
+        for (int g = 0; g < 100; ++g) expected = two_locus_after(expected, w, 0.5);     // 0.5: they recombine freely
+
+        std::cout << "From " << start << ": " << two_locus_frequencies(pop.storage(), 25, a, 75, b).frequency_a()
+                  << ", expected " << expected.frequency_a() << "\n";
+    }
+}
+```
+
+An allele counts as carried on either copy. Several pairs multiply, and a negative effect makes an incompatibility.
+
 ### Host and parasite (`coevolution.hpp`)
 
 `Coevolution` advances two simulations together. A parasite infects a host whose alleles it matches, so the commonest host is the worst off, the parasites follow, and the frequencies in both go round in cycles:
@@ -749,7 +789,7 @@ Export simulation data in standard formats for downstream analysis.
 - **Custom storage backend**: implement any type satisfying `HaplotypeStorage` (and optionally `ElementAccessStorage` / `PointerAccessStorage`). Generic statistics, GC, LD, and Fst will work automatically.
 - **Compressed haplotype blocks**: a run-length or PBWT-based backend satisfying the same concepts. There is none yet; `DenseHaplotypes` and `SparseVariants` are the two that exist.
 - **Custom selection**: write any callable `(const vector<Fitness>&, RNG&) → size_t` and pass it to `AdvancedSimulation`.
-- **Epistasis**: a fitness policy is any callable `(storage, individual, table) → fitness`, so it can look at several sites at once. The ones that come with the library multiply or add the effects of single sites; interactions exist only within a gene regulatory network (`regulatory.hpp`).
+- **Epistasis beyond pairs**: `EpistaticFitness` (`epistasis.hpp`) covers interactions between two alleles, and a gene regulatory network those within it. A fitness policy is any callable `(storage, individual, table) → fitness`, so one of your own can look at any number of sites.
 - **Non-Wright–Fisher models**: generations do not overlap, and every individual is replaced in each. Overlapping generations, ages and survival need a simulation loop of their own.
 - **Environmental fluctuation**: `MovingOptimumFitness` and `Environment` (`niche.hpp`) cover an optimum that moves and an environment that the population changes. For anything else, change selection coefficients or the parameters of the fitness model in `on_pre_selection_mut`.
 - **Other file formats**: VCF, ms, PLINK, EIGENSTRAT and tskit are written by `output_formats.hpp` and `tree_sequence.hpp`; add exporters there. Nothing reads genotypes back in except checkpoints (`serialization.hpp`).

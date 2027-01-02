@@ -1044,7 +1044,7 @@ static double column(const Json& sample, const std::string& key) { return mean(s
 static void test_ready_models() {
     // What gensim says about them is complete: the page and `gensim models` rely on it.
     const Json all = describe_models();
-    check(all.array("models").size() == 9 && models().size() == 9, "nine models");
+    check(all.array("models").size() == 10 && models().size() == 10, "ten models");
     for (const Json& m : all.array("models")) {
         const std::string id = m["id"].string("id");
         std::vector<std::string> keys;
@@ -1120,6 +1120,17 @@ static void test_ready_models() {
         near(column(end, "inverted"), 0.5, 0.08, "an inversion with an advantage in one copy is kept");
         check(column(end, "differences_inside") > 1.3 * column(end, "differences_outside") && column(end, "differences_outside") > 0,
               "the arrangements differ more within the inversion");
+    }
+    {
+        const auto [s1, lost] = run(R"({"model":"epistasis","N":5000})", 150);
+        const auto [s2, kept] = run(R"({"model":"epistasis","N":5000,"start":0.25})", 150);
+        check(column(lost, "first") < 0.01 && lost["expected"]["first"].number("first") < 0.01, "two alleles that pay only together are lost while rare");
+        check(column(kept, "first") > 0.5 && column(kept, "second") > 0.5, "and spread once common");
+        near(column(kept, "together"), kept["expected"]["together"].number("together"), 0.05, "as expected");
+        Engine linked(Json::parse(R"({"settings":{"model":"epistasis","N":5000,"start":0.25,"recombination":0.1,"cost":0.1}})"));
+        (void)linked.advance(15, 0);
+        const Json then = linked.sample();
+        near(column(then, "together"), then["expected"]["together"].number("together"), 0.03, "also when they recombine rarely");
     }
     {
         const auto [start, end] = run(R"({"model":"culture"})", 60);
@@ -1219,7 +1230,7 @@ static void test_ready_models() {
         std::string id;
         {
             Api api(folder);
-            check(ask(api, "models", "{}")["models"].array("models").size() == 9, "the server lists the models");
+            check(ask(api, "models", "{}")["models"].array("models").size() == 10, "the server lists the models");
             ask(api, "create", R"({"settings":{"model":"gene_drive","cost":7}})", 400);
             id = quoted(ask(api, "create", setup)["id"]);
             ask(api, "run", "{\"id\":" + id + ",\"until\":40}");
