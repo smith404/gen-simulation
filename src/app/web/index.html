@@ -47,17 +47,24 @@ aside { padding: 12px 4px 24px 16px; }
 main { padding: 12px 16px 24px; }
 @media (max-width: 860px) { .layout { grid-template-columns: minmax(0, 1fr); } aside { padding-right: 16px; } header { position: static; } }
 
-fieldset, .card, .tile { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
+fieldset, .group, .card, .tile { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
 fieldset { margin: 0 0 12px; padding: 4px 12px 12px; min-width: 0; }
 legend { font-weight: 600; padding: 0 4px; margin-left: -4px; }
+.group { margin: 0 0 12px; padding: 0 12px; }
+.group[open] { padding-bottom: 12px; }
+.group > summary { font-weight: 600; padding: 9px 0; cursor: pointer; }
+.group[open] > summary { padding-bottom: 2px; }
+#focus { border-color: var(--s1); }
+#focus h2 { font-size: 15px; margin: 2px 0 6px; }
+#focus p { margin: 0 0 6px; }
+#q-fields:not(:empty) { border-top: 1px solid var(--grid); margin-top: 10px; padding-top: 4px; }
 .field { display: grid; grid-template-columns: minmax(0, 1fr) 92px; gap: 8px; align-items: center; margin-top: 6px; }
 .field input, .field select { width: 100%; padding: 4px 6px; }
 .field.wide { grid-template-columns: minmax(0, 1fr) 138px; }
 .field input.bad { border-color: var(--critical); }
 .check { display: flex; gap: 8px; margin-top: 8px; align-items: flex-start; }
 .note { color: var(--ink-2); font-size: 12px; margin: 8px 0 0; }
-fieldset > button { margin-top: 10px; width: 100%; }
-fieldset hr { border: 0; border-top: 1px solid var(--grid); margin: 12px 0 4px; }
+fieldset > button, .group > button { margin-top: 10px; width: 100%; }
 #log, #planned { margin: 8px 0 0; padding: 0; list-style: none; font-size: 12px; color: var(--ink-2); max-height: 160px; overflow: auto; }
 #planned { color: var(--ink); }
 #planned li { display: flex; gap: 6px; align-items: baseline; justify-content: space-between; }
@@ -95,6 +102,12 @@ dialog h2 { margin: 0 0 12px; font-size: 18px; }
 #x-error { color: var(--critical); margin: 10px 0 0; }
 #x-error:empty, #x-code:empty { display: none; }
 .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+#guide { width: min(820px, calc(100vw - 24px)); }
+#guide > form > p { color: var(--ink-2); margin: -6px 0 14px; }
+.themes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 4px 24px; }
+.themes h3 { font-size: 12px; font-weight: 600; color: var(--ink-2); margin: 10px 0 6px; text-transform: uppercase; letter-spacing: .04em; }
+.themes button { display: block; width: 100%; text-align: left; margin-bottom: 6px; padding: 7px 10px; }
+.themes button[aria-current] { border-color: var(--s1); box-shadow: inset 3px 0 0 var(--s1); }
 </style>
 </head>
 <body>
@@ -112,7 +125,7 @@ dialog h2 { margin: 0 0 12px; font-size: 18px; }
     </select></label>
   <label>Stop at <input type="number" id="stop" min="1" max="1000000" value="2000"></label>
   <span class="spacer"></span>
-  <label>Example <select id="preset"></select></label>
+  <button id="ask">Questions</button>
   <button id="export">Export</button>
   <button id="save-settings">Save settings</button>
   <button id="load-settings">Load settings</button>
@@ -122,7 +135,13 @@ dialog h2 { margin: 0 0 12px; font-size: 18px; }
 
 <div class="layout">
 <aside>
-  <fieldset><legend>Population</legend>
+  <fieldset id="focus" hidden><legend>Your question</legend>
+    <h2 id="q-title"></h2>
+    <p id="q-watch"></p>
+    <div id="q-fields"></div>
+    <p class="note">Change these and watch what happens. All other settings are below.</p>
+  </fieldset>
+  <details class="group" id="g-population"><summary>Population</summary>
     <div class="field"><label for="N">Individuals</label><input type="number" id="N"></div>
     <div class="field wide"><label for="mating">Mating</label><select id="mating">
       <option value="random">Random</option><option value="sexual">Two sexes</option>
@@ -130,33 +149,46 @@ dialog h2 { margin: 0 0 12px; font-size: 18px; }
       <option value="clonal">Clonal</option></select></div>
     <div class="field" data-if="mating=selfing"><label for="selfing_rate">Selfing rate</label><input type="number" id="selfing_rate"></div>
     <div class="field" data-if="structured>0"><label for="migration">Migration rate</label><input type="number" id="migration"></div>
-  </fieldset>
-  <fieldset><legend>Mutation and selection</legend>
+    <div class="field wide" data-if="structured>0"><label for="migration_pattern">Migrants come from</label><select id="migration_pattern">
+      <option value="island">Any subpopulation</option><option value="stepping">Neighbours in a row</option></select></div>
+  </details>
+  <details class="group" id="g-mutation"><summary>Mutation and recombination</summary>
     <div class="field"><label for="mu">Mutation rate per site</label><input type="number" id="mu"></div>
     <div class="field"><label for="crossovers">Crossovers per genome</label><input type="number" id="crossovers"></div>
+    <div class="field" data-if="hotspots>0"><label for="hotspot_share">Share in hotspots (0–1)</label><input type="number" id="hotspot_share"></div>
+  </details>
+  <details class="group" id="g-selection"><summary>Selection</summary>
     <div class="field wide"><label for="fitness">Fitness</label><select id="fitness">
       <option value="multiplicative">Multiplicative</option><option value="additive">Additive</option>
-      <option value="trait">Trait optimum</option></select></div>
-    <div class="field" data-if="fitness=trait"><label for="optimum">Best trait value</label><input type="number" id="optimum"></div>
-    <div class="field" data-if="fitness=trait"><label for="width">Width of the optimum</label><input type="number" id="width"></div>
-    <div class="field" data-if="fitness=trait"><label for="effect_sd">Spread of effects (SD)</label><input type="number" id="effect_sd"></div>
-    <div class="field" data-if="fitness!trait"><label for="frac_deleterious">Share harmful (0–1)</label><input type="number" id="frac_deleterious"></div>
-    <div class="field" data-if="frac_deleterious>0&fitness!trait"><label for="mean_deleterious">Mean harm, |s|</label><input type="number" id="mean_deleterious"></div>
-    <div class="field" data-if="fitness!trait"><label for="frac_beneficial">Share beneficial (0–1)</label><input type="number" id="frac_beneficial"></div>
-    <div class="field" data-if="frac_beneficial>0&fitness!trait"><label for="mean_beneficial">Mean benefit, s</label><input type="number" id="mean_beneficial"></div>
-    <div class="field" data-if="fitness!trait"><label for="dominance">Dominance, h</label><input type="number" id="dominance"></div>
-    <p class="note" data-if="fitness=trait">The trait is the sum of the effects of all mutations an individual carries. Fitness is highest at the best value and falls to 61% at the given width from it.</p>
-    <p class="note">Everything above can be changed while the simulation runs, except to or from a trait optimum.</p>
-  </fieldset>
-  <fieldset><legend>Events</legend>
+      <option value="trait">Trait: best at an optimum</option><option value="trait_directional">Trait: the larger the better</option>
+      <option value="trait_disruptive">Trait: best away from a value</option></select></div>
+    <div class="field" data-if="trait>0&fitness!trait_directional"><label for="optimum">Best trait value</label><input type="number" id="optimum"></div>
+    <div class="field" data-if="trait>0"><label for="width">Width of the optimum</label><input type="number" id="width"></div>
+    <div class="field" data-if="trait>0"><label for="effect_sd">Spread of effects (SD)</label><input type="number" id="effect_sd"></div>
+    <div class="field" data-if="trait>0"><label for="env_sd">Effect of the environment (SD)</label><input type="number" id="env_sd"></div>
+    <div class="field" data-if="trait=0"><label for="frac_deleterious">Share harmful (0–1)</label><input type="number" id="frac_deleterious"></div>
+    <div class="field" data-if="frac_deleterious>0&trait=0"><label for="mean_deleterious">Mean harm, |s|</label><input type="number" id="mean_deleterious"></div>
+    <div class="field" data-if="trait=0"><label for="frac_beneficial">Share beneficial (0–1)</label><input type="number" id="frac_beneficial"></div>
+    <div class="field" data-if="frac_beneficial>0&trait=0"><label for="mean_beneficial">Mean benefit, s</label><input type="number" id="mean_beneficial"></div>
+    <div class="field" data-if="trait=0"><label for="dominance">Dominance, h</label><input type="number" id="dominance"></div>
+    <div class="field wide"><label for="selection">Who breeds</label><select id="selection">
+      <option value="proportional">In proportion to fitness</option><option value="truncation">Only the fittest</option>
+      <option value="tournament">Winners of contests</option></select></div>
+    <div class="field" data-if="selection=truncation"><label for="breeding_share">Share that breeds (0–1)</label><input type="number" id="breeding_share"></div>
+    <div class="field" data-if="selection=tournament"><label for="tournament_size">Individuals per contest</label><input type="number" id="tournament_size"></div>
+    <p class="note" id="trait-note" data-if="trait>0"></p>
+    <p class="note">Everything above can be changed while the simulation runs, except to or from a trait.</p>
+  </details>
+  <details class="group" id="g-events"><summary>Events</summary>
     <div class="field wide"><label for="event">Event</label><select id="event">
       <option value="sweep">New mutation</option><option value="bottleneck">Bottleneck</option>
       <option value="growth">Growth</option><option value="split">Split or merge</option>
       <option value="migration">Migration rate</option></select></div>
     <div class="field" data-if="event=sweep"><label for="sweep-s">Selection coefficient, s</label><input type="number" id="sweep-s" min="-1" max="1" step="any" value="0.1"></div>
-    <div class="field" data-if="event=sweep&fitness!trait"><label for="sweep-h">Dominance, h</label><input type="number" id="sweep-h" min="0" max="1" step="any" value="0.5"></div>
+    <div class="field" data-if="event=sweep&trait=0"><label for="sweep-h">Dominance, h</label><input type="number" id="sweep-h" min="-10" max="10" step="any" value="0.5"></div>
     <div class="field" data-if="event=sweep"><label for="sweep-copies">Starting copies</label><input type="number" id="sweep-copies" min="1" max="20000" value="1"></div>
     <label class="check" data-if="event=sweep"><input type="checkbox" id="sweep-again" checked> Introduce it again whenever it is lost</label>
+    <p class="note" data-if="event=sweep&trait=0">Fitness is 1 + hs with one copy and 1 + s with two. With h above 1, carriers of one copy are the fittest.</p>
     <div class="field" data-if="event=bottleneck"><label for="bn-size">Reduced size</label><input type="number" id="bn-size" min="2" max="10000" value="10"></div>
     <div class="field" data-if="event=bottleneck"><label for="bn-duration">Generations</label><input type="number" id="bn-duration" min="1" max="1000000" value="20"></div>
     <div class="field" data-if="event=growth"><label for="gr-rate">Growth rate</label><input type="number" id="gr-rate" min="0.0001" max="1" step="any" value="0.02"></div>
@@ -168,19 +200,21 @@ dialog h2 { margin: 0 0 12px; font-size: 18px; }
     <button id="ev-add">Do it now</button>
     <ul id="planned" aria-label="Planned events"></ul>
     <ul id="log" aria-label="Past events"></ul>
-  </fieldset>
-  <fieldset><legend>Starting conditions</legend>
+  </details>
+  <details class="group" id="g-start"><summary>Starting conditions</summary>
     <div class="field"><label for="sites">Sites in the genome</label><input type="number" id="sites"></div>
     <div class="field"><label for="chromosomes">Chromosomes</label><input type="number" id="chromosomes"></div>
+    <label class="check" data-label="Sex chromosomes"><input type="checkbox" id="sex_chromosomes"> Sex chromosomes: the last two chromosomes are an X and a Y</label>
+    <div class="field"><label for="hotspots">Recombination hotspots</label><input type="number" id="hotspots"></div>
     <div class="field"><label for="demes">Subpopulations</label><input type="number" id="demes"></div>
     <div class="field"><label for="init_sites">Sites variable at start</label><input type="number" id="init_sites"></div>
     <div class="field" data-if="init_sites>0"><label for="init_freq">Starting frequency</label><input type="number" id="init_freq"></div>
     <div class="field"><label for="replicates">Replicates</label><input type="number" id="replicates"></div>
-    <label class="check"><input type="checkbox" id="large"> Large populations: up to 100 million individuals × sites × replicates, on several processor cores</label>
+    <label class="check" data-label="Large populations"><input type="checkbox" id="large"> Large populations: up to 100 million individuals × sites × replicates, on several processor cores</label>
     <div class="field"><label for="seed">Random seed</label><input type="number" id="seed"></div>
     <button id="new-seed">Restart with a new seed</button>
     <p class="note">Changes here take effect on restart. Large populations need up to 1.6 GB of memory, and give other random results than the same settings without.</p>
-  </fieldset>
+  </details>
 </aside>
 <main>
   <div class="tiles" id="tiles"></div>
@@ -188,6 +222,15 @@ dialog h2 { margin: 0 0 12px; font-size: 18px; }
 </main>
 </div>
 <div id="tip" hidden></div>
+
+<dialog id="guide" aria-labelledby="guide-title">
+  <form method="dialog">
+    <h2 id="guide-title">What would you like to find out?</h2>
+    <p>Each question sets up a simulation and shows the few settings that matter for it.</p>
+    <div class="themes" id="themes"></div>
+    <div class="actions"><button value="own" id="own">Set up everything myself</button><button value="close">Close</button></div>
+  </form>
+</dialog>
 
 <dialog id="export-panel" aria-labelledby="export-title">
   <form method="dialog">
@@ -222,34 +265,81 @@ const $ = id => document.getElementById(id);
 
 // ── Settings shown in the form ──────────────────────────────────────────────
 const DEFAULTS = { sites: 1000, chromosomes: 1, replicates: 5, demes: 1, seed: 1, init_sites: 0, init_freq: 0.5, large: 0,
+  sex_chromosomes: 0, hotspots: 0,
   N: 200, mu: 1e-5, crossovers: 1, frac_deleterious: 0, mean_deleterious: 0.02, frac_beneficial: 0,
   mean_beneficial: 0.02, dominance: 0.5, selfing_rate: 0.5, migration: 0.01,
-  effect_sd: 0.5, optimum: 0, width: 5,
-  mating: 'random', fitness: 'multiplicative' };
+  effect_sd: 0.5, optimum: 0, width: 5, env_sd: 0, hotspot_share: 0.9, breeding_share: 0.2, tournament_size: 3,
+  mating: 'random', fitness: 'multiplicative', selection: 'proportional', migration_pattern: 'island' };
 const RANGE = { sites: [1, 20000], chromosomes: [1, 50], replicates: [1, 50], demes: [1, 10], seed: [0, 1e9], init_sites: [0, 20000], N: [2, 10000],
-  mu: [0, 0.01], crossovers: [0, 50], effect_sd: [0, 10], optimum: [-1000, 1000], width: [0.01, 1000] };                       // others: 0 to 1
-const WHOLE = ['sites', 'chromosomes', 'replicates', 'demes', 'seed', 'init_sites', 'N'];
-const ON_RESTART = ['sites', 'chromosomes', 'replicates', 'demes', 'seed', 'init_sites', 'init_freq', 'large'];
+  mu: [0, 0.01], crossovers: [0, 50], effect_sd: [0, 10], optimum: [-1000, 1000], width: [0.01, 1000], hotspots: [0, 50],
+  env_sd: [0, 100], breeding_share: [0.01, 1], tournament_size: [2, 50] };                                                     // others: 0 to 1
+const WHOLE = ['sites', 'chromosomes', 'replicates', 'demes', 'seed', 'init_sites', 'N', 'hotspots', 'tournament_size'];
+const ON_RESTART = ['sites', 'chromosomes', 'replicates', 'demes', 'seed', 'init_sites', 'init_freq', 'large', 'sex_chromosomes', 'hotspots'];
 
-const PRESETS = [
-  { name: 'Mutation and drift', stop: 2000, settings: { mu: 2e-5, replicates: 10 } },
-  { name: 'Drift only', stop: 400, settings: { N: 50, sites: 200, init_sites: 40, mu: 0, crossovers: 5, replicates: 10 } },
-  { name: 'Selective sweep', stop: 400, settings: { N: 500, init_sites: 150, init_freq: 0.3, mu: 1e-5, crossovers: 0.5, replicates: 6 },
-    events: [{ gen: 50, type: 'sweep', s: 0.1, h: 0.5, copies: 1, reintroduce: true }] },
-  { name: 'Bottleneck', stop: 800, settings: { N: 500, init_sites: 150, init_freq: 0.3, mu: 2e-5, replicates: 5 },
-    events: [{ gen: 200, type: 'bottleneck', size: 10, duration: 20 }] },
-  { name: 'A population splits', stop: 1000, settings: { N: 400, init_sites: 100, init_freq: 0.3, mu: 2e-5, migration: 0, replicates: 6 },
-    events: [{ gen: 200, type: 'split', demes: 2 }, { gen: 600, type: 'set', values: { migration: 0.05 } }] },
-  { name: 'Islands with migration', stop: 1000, settings: { N: 400, demes: 4, migration: 0.005, init_sites: 50, mu: 2e-5, replicates: 10 } },
-  { name: 'Inbreeding by selfing', stop: 1000, settings: { N: 300, mating: 'selfing', selfing_rate: 0.8, init_sites: 50, mu: 2e-5 } },
-  { name: 'Harmful mutations', stop: 1000, settings: { N: 200, mu: 1e-4, frac_deleterious: 0.9, mean_deleterious: 0.05, dominance: 0.3, crossovers: 3 } },
-  { name: 'Adapting to a new optimum', stop: 400, settings: { N: 500, fitness: 'trait', init_sites: 60, effect_sd: 0.5, width: 5, mu: 1e-5, crossovers: 10, replicates: 6 },
-    events: [{ gen: 50, type: 'set', values: { optimum: 8 } }] },
+// What to ask.  Each: the question, what to watch, the setup, and the settings
+// (`keys`) and groups (`open`) to have at hand.
+const QUESTIONS = [
+  ['Chance', [
+    { q: 'How does chance change a small population?', stop: 400, keys: ['N', 'replicates'],
+      watch: 'Nothing favours any variant here. Still their frequencies wander until each is lost or has taken over, and diversity drains away. In a larger population it takes longer.',
+      settings: { N: 50, sites: 200, init_sites: 40, mu: 0, crossovers: 5, replicates: 10 } },
+    { q: 'How much variation do mutation and chance keep up?', stop: 2000, keys: ['N', 'mu'],
+      watch: 'Mutation adds variants and chance removes them. Diversity settles where the two balance: the dashed line, near 4 × individuals × mutation rate.',
+      settings: { mu: 2e-5, replicates: 10 } },
+    { q: 'What does a bottleneck do?', stop: 800, keys: ['N', 'mu'], open: ['events'],
+      watch: 'From generation 200, only 10 individuals breed for 20 generations. See how much diversity is gone afterwards, and how slowly mutation brings it back.',
+      settings: { N: 500, init_sites: 150, init_freq: 0.3, mu: 2e-5, replicates: 5 },
+      events: [{ gen: 200, type: 'bottleneck', size: 10, duration: 20 }] },
+  ]],
+  ['Selection', [
+    { q: 'How does a beneficial mutation spread?', stop: 400, keys: ['N', 'crossovers'], open: ['events'],
+      watch: 'A mutation with a 10% advantage appears in generation 50. Most new mutations are lost by chance, so it is introduced again until it catches on. As it spreads it drags its neighbours along, and diversity dips.',
+      settings: { N: 500, init_sites: 150, init_freq: 0.3, mu: 1e-5, crossovers: 0.5, replicates: 6 },
+      events: [{ gen: 50, type: 'sweep', s: 0.1, h: 0.5, copies: 1, reintroduce: true }] },
+    { q: 'How can selection keep two variants?', stop: 600, keys: ['N'], open: ['events'],
+      watch: 'Carriers of one copy of the new mutation are fitter than carriers of none or two. Selection then holds it at an intermediate frequency, 60% here, instead of letting it take over.',
+      settings: { N: 1000, sites: 200, mu: 0, replicates: 6 },
+      events: [{ gen: 20, type: 'sweep', s: 0.05, h: 3, copies: 20, reintroduce: true }] },
+    { q: 'What do harmful mutations cost?', stop: 1000, keys: ['mu', 'frac_deleterious', 'mean_deleterious', 'dominance'],
+      watch: 'Nine in ten mutations are harmful. Selection removes them, but never all of them: see how far mean fitness stays below 1, and how few harmful variants become common.',
+      settings: { N: 200, mu: 1e-4, frac_deleterious: 0.9, mean_deleterious: 0.05, dominance: 0.3, crossovers: 3 } },
+    { q: 'How does a trait follow a moving optimum?', stop: 400, keys: ['width', 'effect_sd', 'N'], open: ['events'],
+      watch: 'The trait is the sum of many small effects. In generation 50 its best value moves from 0 to 8. The mean follows by shifts in the frequencies of variants that were there already.',
+      settings: { N: 500, fitness: 'trait', init_sites: 60, effect_sd: 0.5, width: 5, mu: 1e-5, crossovers: 10, replicates: 6 },
+      events: [{ gen: 50, type: 'set', values: { optimum: 8 } }] },
+    { q: 'How much of a trait is passed on?', stop: 60, keys: ['env_sd', 'breeding_share', 'N'],
+      watch: 'Only the fifth with the largest trait values breeds, as breeders of animals and plants do. Part of every value is due to the environment and not inherited: the larger that part, the lower the heritability and the slower the response.',
+      settings: { N: 500, fitness: 'trait_directional', selection: 'truncation', breeding_share: 0.2, env_sd: 3, init_sites: 100, effect_sd: 0.3, mu: 1e-5, crossovers: 10, replicates: 6 } },
+  ]],
+  ['Populations in space', [
+    { q: 'What happens when a population splits?', stop: 1000, keys: ['N', 'migration'], open: ['events'],
+      watch: 'In generation 200 the population splits in two that do not exchange migrants. They drift apart (Fst rises) until migration starts in generation 600.',
+      settings: { N: 400, init_sites: 100, init_freq: 0.3, mu: 2e-5, migration: 0, replicates: 6 },
+      events: [{ gen: 200, type: 'split', demes: 2 }, { gen: 600, type: 'set', values: { migration: 0.05 } }] },
+    { q: 'How much migration keeps populations alike?', stop: 1000, keys: ['migration', 'N'],
+      watch: 'Four populations exchange a few migrants. What counts is their number per generation, individuals × migration rate: with more than about one, the populations stay much alike.',
+      settings: { N: 400, demes: 4, migration: 0.005, init_sites: 50, mu: 2e-5, replicates: 10 } },
+    { q: 'Does it matter who the neighbours are?', stop: 1000, keys: ['migration_pattern', 'migration'],
+      watch: 'Eight populations in a row exchange migrants with their neighbours only. They come to differ more than when migrants arrive from anywhere: change “Migrants come from” to compare.',
+      settings: { N: 800, demes: 8, migration: 0.05, migration_pattern: 'stepping', init_sites: 100, mu: 2e-5, replicates: 6 } },
+  ]],
+  ['Mating and the genome', [
+    { q: 'What does inbreeding do?', stop: 1000, keys: ['selfing_rate', 'N'],
+      watch: 'Four in five offspring have a single parent. Individuals then carry two copies of the same variant more often than by chance (Fis), and the population keeps less diversity.',
+      settings: { N: 300, mating: 'selfing', selfing_rate: 0.8, init_sites: 50, mu: 2e-5 } },
+    { q: 'Why do the sex chromosomes vary less?', stop: 3000, keys: ['N', 'mu'],
+      watch: 'For every four copies of an autosome there are three X chromosomes and one Y. Fewer copies drift faster: diversity on the X settles near ¾, and on the Y near ¼, of that on the autosomes.',
+      settings: { N: 200, mating: 'sexual', chromosomes: 3, sex_chromosomes: 1, sites: 1500, mu: 5e-5, replicates: 10 } },
+    { q: 'What do recombination hotspots do?', stop: 400, keys: ['hotspot_share', 'crossovers', 'N'],
+      watch: 'Nine in ten crossovers fall into three hotspots. Between them variants are inherited together, in blocks; across a hotspot the association breaks down. See “Linkage along the genome”.',
+      settings: { N: 300, sites: 1200, init_sites: 400, mu: 1e-5, crossovers: 3, hotspots: 3, hotspot_share: 0.9, replicates: 3 } },
+  ]],
 ];
 
 // ── State ───────────────────────────────────────────────────────────────────
 let sim = null;          // {id, initial, samples, lines, state, ld, gen}
-let plan = [];           // events with their generations: from an example or settings file, or planned here
+let plan = [];           // events with their generations: from a question or settings file, or planned here
+let question = null;     // the one of QUESTIONS that was asked, if any
 let running = 0;         // id of the active loop, 0 when paused
 let runs = 0;
 
@@ -279,9 +369,14 @@ function message(text, error) {
 }
 const LABELS = {};
 document.querySelectorAll('aside label[for]').forEach(l => LABELS[l.htmlFor] = l.textContent);
+document.querySelectorAll('aside label[data-label]').forEach(l => LABELS[l.querySelector('input').id] = l.dataset.label);
 function fail(e) {                                 // server messages start with the setting's name
   const key = e.message.split(' ')[0];
-  if (key in DEFAULTS) $(key).classList.add('bad');
+  if (key in DEFAULTS) {
+    $(key).classList.add('bad');
+    const group = $(key).closest('details');
+    if (group) group.open = true;
+  }
   message(key in DEFAULTS ? e.message.replace(key, '“' + LABELS[key] + '”') : e.message, true);
 }
 
@@ -303,11 +398,19 @@ function writeForm(s) {
 function showFields() {
   document.querySelectorAll('[data-if]').forEach(el => {
     el.hidden = !el.dataset.if.split('&').every(test => {
-      const [, key, op, value] = test.match(/(\w+)([=>!])(.*)/), now = key === 'structured' ? structured() : $(key).value;
+      const [, key, op, value] = test.match(/(\w+)([=>!])(.*)/);
+      const now = String(key === 'structured' ? structured() : key === 'trait' ? Number($('fitness').value.startsWith('trait')) : $(key).value);
       return op === '=' ? now === value : op === '!' ? now !== value : Number(now) > Number(value);
     });
   });
-  document.querySelector('label[for=sweep-s]').textContent = $('fitness').value === 'trait' ? 'Effect on the trait' : 'Selection coefficient, s';
+  const kind = $('fitness').value, label = (key, text) => document.querySelector(`label[for=${key}]`).textContent = LABELS[key] = text;
+  label('sweep-s', kind.startsWith('trait') ? 'Effect on the trait' : 'Selection coefficient, s');
+  label('optimum', kind === 'trait_disruptive' ? 'Worst trait value' : 'Best trait value');
+  label('width', { trait_directional: 'Trait change for 2.7 × the fitness', trait_disruptive: 'Width of the valley' }[kind] || 'Width of the optimum');
+  $('trait-note').textContent = 'The trait is the sum of the effects of all mutations an individual carries, plus that of its environment. ' +
+    ({ trait_directional: 'Fitness rises with it, by a factor of 2.7 for every step of the given size.',
+       trait_disruptive: 'Fitness is lowest at the given value and up to twice as high far from it.' }[kind]
+     || 'Fitness is highest at the best value and falls to 61% at the given width from it.');
 }
 /// Are there several subpopulations at any time, so that migration matters?
 function structured() {
@@ -329,7 +432,7 @@ async function replaceSimulation() {
   try {
     const settings = readForm();
     const r = await call('create', () => ({ settings, events: plan, replaces: sim ? sim.id : null, until: stopAt() }));
-    sim = { id: r.id, initial: settings, samples: [], lines: new Map(), every: 1, ld: [] };
+    sim = { id: r.id, initial: settings, samples: [], lines: new Map(), every: 1, ld: [], along: [] };
     addSamples([r.sample]);
     setState(r.state);
     fetchLD();
@@ -416,7 +519,7 @@ async function fetchLD() {
   const s = sim;
   try {
     const r = await call('ld', () => ({ id: s.id }));
-    if (s === sim) { s.ld = r.ld; render(); }
+    if (s === sim) { s.ld = r.ld; s.along = r.along; render(); }
   } catch (e) { /* the next request reports any problem */ }
 }
 /// Carry out an event now, or plan it for generation `gen`.
@@ -683,8 +786,48 @@ function timeCard({ reference = 'Expected', title, text, expectation, field, exp
   });
 }
 
+/// Several statistics over time: for each, the mean over the replicates.
+/// series: [{ field, label, color, expected: sample → value }]
+function seriesCard({ title, text, expectation, series, floor, shown }) {
+  const mean = (s, field) => stats(s[field])?.mean;
+  return new Card({
+    title, text, expectation, shown,
+    draw(c) {
+      const S = sim.samples, last = S[S.length - 1];
+      const lines = series.map(z => ({ ...z, means: S.map(s => mean(s, z.field)), theory: z.expected && S.map(z.expected) }));
+      let lo = floor ?? Infinity, hi = -Infinity;
+      for (const l of lines) for (const v of [...l.means, ...(l.theory || [])]) if (v !== null && v !== undefined) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+      if (!(hi > lo)) hi = (lo === Infinity ? lo = 0 : lo) + 1e-3;
+      hi += (hi - lo) * 0.06;
+      if (floor === undefined) lo -= (hi - lo) * 0.06;
+      const { x, y } = c.axes(0, Math.max(last.g, 10), lo, hi, 'Generation');
+      c.events(x);
+      const at = (s, v) => v === null || v === undefined ? null : [x(s.g), y(v)];
+      for (const l of lines) {
+        if (l.theory) c.path(S.map((s, i) => at(s, l.theory[i])), { stroke: l.color, ...STYLE.expected });
+        c.path(S.map((s, i) => at(s, l.means[i])), { stroke: l.color });
+      }
+      const stops = S.map(s => x(s.g)), keys = lines.map(l => [l.label, 'mean', l.color]);
+      if (lines.some(l => l.theory)) keys.push(['Expected', 'expected', 'var(--ink-2)']);
+      return {
+        keys, stops, summary: lines.map(l => `${l.label}: ${fmt(l.means[S.length - 1])}`).join(', ') + ` at generation ${last.g}.`,
+        hover(p, layer) {
+          const i = nearest(stops, p.x);
+          add(layer, 'line', { x1: stops[i], x2: stops[i], y1: M.t, y2: H - M.b, stroke: 'var(--ink-2)' });
+          for (const l of lines) if (l.means[i] !== null && l.means[i] !== undefined)
+            add(layer, 'circle', { cx: stops[i], cy: y(l.means[i]), r: 4, fill: l.color, stroke: 'var(--surface)', 'stroke-width': 2 });
+          const rows = ['Generation ' + S[i].g.toLocaleString('en'), ...lines.map(l => [fmt(l.means[i]), l.label]), ...eventRows(x, stops[i])];
+          rows.x = stops[i];
+          return rows;
+        },
+      };
+    },
+    table: () => ({ head: ['Generation', ...series.map(z => z.label)], rows: sim.samples.slice().reverse().map(s => [s.g, ...series.map(z => mean(s, z.field))]) }),
+  });
+}
+
 const KINDS = [['Neutral', 'var(--s1)'], ['Harmful', 'var(--s2)'], ['Beneficial', 'var(--s3)']];
-const onTrait = () => sim.state.settings.fitness === 'trait';
+const onTrait = () => sim.state.settings.fitness.startsWith('trait');
 const kindName = k => onTrait() ? ['No effect', 'Lowers the trait', 'Raises the trait'][k] : KINDS[k][0];
 const kindOf = s => s < 0 ? 1 : s > 0 ? 2 : 0;
 
@@ -785,9 +928,17 @@ const cards = [
   timeCard({ title: 'Introduced mutation', text: 'Its frequency in each replicate.', expectation: 'selection without drift, for the first replicate.',
     field: 'track', expected: 'track_theory', floor: 0, ceiling: 1, shown: () => !!sim.state.sweep && sim.samples.some(s => s.track) }),
   timeCard({ title: 'Genetic diversity (π)', text: 'Chance that two gene copies differ at a site.', expectation: 'if all mutations were neutral.', field: 'pi', expected: 'pi_theory', floor: 0 }),
+  seriesCard({ title: 'Diversity by chromosome', text: 'Chance that two copies differ at a site, among the copies there are of each kind of chromosome.',
+    expectation: '¾ of the autosomes’ diversity for the X and ¼ for the Y, as for the numbers of copies.', floor: 0, shown: () => sim.samples.some(s => s.pi_x),
+    series: [{ field: 'pi_auto', label: 'Autosomes', color: 'var(--s1)' },
+             { field: 'pi_x', label: 'X', color: 'var(--s2)', expected: s => s.pi_auto && 0.75 * stats(s.pi_auto).mean },
+             { field: 'pi_y', label: 'Y', color: 'var(--s3)', expected: s => s.pi_auto && 0.25 * stats(s.pi_auto).mean }] }),
   timeCard({ title: 'Trait mean', text: 'Mean trait value in each replicate.', reference: 'Best value', field: 'trait_mean', expected: 'optimum', shown: () => onTrait() }),
-  timeCard({ title: 'Genetic variance of the trait', text: 'Variance of trait values among individuals.', field: 'trait_var', floor: 0, shown: () => onTrait() }),
-  timeCard({ title: 'Mean fitness', text: 'Compared with an individual without mutations or, for a trait, at the best value.', field: 'w' }),
+  timeCard({ title: 'Genetic variance of the trait', text: 'Variance among individuals of the inherited part of their trait values.', field: 'trait_var', floor: 0, shown: () => onTrait() }),
+  timeCard({ title: 'Heritability', text: 'Share of the variance of the trait that is inherited, the rest being due to the environment.', field: 'h2', floor: 0, ceiling: 1,
+    shown: () => sim.samples.some(s => s.h2) }),
+  timeCard({ title: 'Mean fitness', text: 'Compared with an individual without mutations or, for a trait, at the best value.', field: 'w',
+    shown: () => sim.state.settings.fitness !== 'trait_directional' }),
   timeCard({ title: 'Differentiation (Fst)', text: 'Between subpopulations.', expectation: 'long-term value for neutral mutations.', field: 'fst', constant: 'fst', shown: () => sim.samples.some(s => s.fst) }),
   timeCard({ title: 'Inbreeding (Fis)', text: 'Shortage of heterozygotes compared with random mating.', field: 'fis', constant: 'fis' }),
   new Card({
@@ -836,6 +987,34 @@ const cards = [
       };
     },
     table: () => ({ head: ['Distance up to', 'Mean r²', 'Pairs'], rows: sim.ld }),
+  }),
+  new Card({
+    title: 'Linkage along the genome', text: 'Correlation (r²) between variable sites on either side of each place, in the first replicate. It is low where crossovers are frequent.',
+    shown: () => sim.state.settings.sites >= 20 && (sim.along.length > 0 || sim.state.settings.hotspots > 0),
+    draw(c) {
+      const T = sim.state.settings, L = T.sites, K = T.chromosomes, autosomes = T.sex_chromosomes ? Math.floor((K - 2) * L / K) : L;
+      const P = sim.along, { x, y } = c.axes(0, autosomes, 0, Math.max(...P.map(p => p[1]), 0.05) * 1.06, 'Site');
+      const places = (n, at, attrs) => { for (let k = 0; k < n; ++k) add(c.svg, 'line', { x1: x(at(k)), x2: x(at(k)), y1: M.t, y2: H - M.b, ...attrs }); };
+      places(K - 1 - (T.sex_chromosomes ? 2 : 0), k => Math.floor((k + 1) * L / K), { stroke: 'var(--axis)' });
+      places(T.hotspots, k => Math.min(L - 1, Math.max(1, Math.floor((k + 1) * L / (T.hotspots + 1)))), { stroke: 'var(--s2)', 'stroke-dasharray': '3 3' });
+      if (!P.length) { add(c.svg, 'text', { x: c.width / 2, y: H / 2, 'text-anchor': 'middle' }, 'Too few variable sites'); return {}; }
+      c.path(P.map(p => [x(p[0]), y(p[1])]), { stroke: 'var(--s1)' });
+      const stops = P.map(p => x(p[0])), keys = [];
+      if (T.hotspots > 0) keys.push(['Hotspot', 'expected', 'var(--s2)']);
+      if (K > 1) keys.push(['Between chromosomes', 'one', 'var(--ink-2)']);
+      return {
+        stops, keys,
+        hover(q, layer) {
+          const i = nearest(stops, q.x), p = P[i];
+          add(layer, 'line', { x1: stops[i], x2: stops[i], y1: M.t, y2: H - M.b, stroke: 'var(--ink-2)' });
+          add(layer, 'circle', { cx: stops[i], cy: y(p[1]), r: 4, fill: 'var(--s1)', stroke: 'var(--surface)', 'stroke-width': 2 });
+          const rows = ['Around site ' + p[0], [fmt(p[1]), 'mean r² across it'], [fmt(p[2]), 'pairs of sites']];
+          rows.x = stops[i];
+          return rows;
+        },
+      };
+    },
+    table: () => ({ head: ['Site', 'Mean r² across it', 'Pairs'], rows: sim.along }),
   }),
 ];
 
@@ -891,6 +1070,41 @@ function load(settings, events, stop) {
   if (stop) $('stop').value = stop;
   return create();
 }
+
+// ── Questions ───────────────────────────────────────────────────────────────
+// The settings of a question move into “Your question”, and back to their
+// places (marked by a comment) when another is asked.
+const GROUPS = [...document.querySelectorAll('aside .group')], marks = new Map();
+function ask(q) {
+  question = q;
+  for (const [el, mark] of marks) mark.after(el);
+  $('focus').hidden = !q;
+  for (const g of GROUPS) g.open = !q || (q.open || []).includes(g.id.slice(2));
+  for (const b of $('themes').querySelectorAll('button')) b.toggleAttribute('aria-current', b.textContent === q?.q);
+  if (!q) return;
+  $('q-title').textContent = q.q;
+  $('q-watch').textContent = q.watch;
+  for (const key of q.keys) {
+    const el = $(key).closest('.field, .check');
+    if (!marks.has(el)) { marks.set(el, document.createComment(key)); el.before(marks.get(el)); }
+    $('q-fields').append(el);
+  }
+  pause();
+  return load(q.settings, q.events, q.stop);
+}
+for (const [theme, list] of QUESTIONS) {
+  const box = document.createElement('div'), h = document.createElement('h3');
+  h.textContent = theme;
+  box.append(h, ...list.map(q => {
+    const b = document.createElement('button');
+    b.textContent = b.value = q.q;
+    b.onclick = () => ask(q);
+    return b;
+  }));
+  $('themes').append(box);
+}
+$('ask').onclick = () => $('guide').showModal();
+$('own').onclick = () => ask(null);
 function save(name, type, ...data) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob(data, { type }));
@@ -911,13 +1125,11 @@ for (const key in DEFAULTS) {
     if (!sim || sim.gen === 0) return create();
     if (ON_RESTART.includes(key)) return message('Restart the simulation to use the new starting conditions.');
     const value = el.tagName === 'SELECT' ? el.value : Number(el.value);
-    if (key === 'fitness' && (value === 'trait') !== onTrait()) return message('Restart the simulation to change to or from a trait optimum.');
+    if (key === 'fitness' && value.startsWith('trait') !== onTrait()) return message('Restart the simulation to change to or from a trait.');
     if (el.value === '') return fail(new Error(key + ' must be a number'));
     sendEvent({ type: 'set', values: { [key]: value } });
   });
 }
-PRESETS.forEach((p, i) => $('preset').add(new Option(p.name, i)));
-$('preset').onchange = () => { pause(); const p = PRESETS[$('preset').value]; load(p.settings, p.events, p.stop); };
 $('run').onclick = () => running ? pause() : run();
 $('step').onclick = async () => { pause(); await creating; if (sim) { message(''); advance(1, 1000, 1).catch(fail).then(fetchLD); } };
 $('restart').onclick = create;
@@ -949,8 +1161,8 @@ $('save-settings').onclick = () => {
 };
 // ── Export ──────────────────────────────────────────────────────────────────
 function resultsTable() {
-  const rows = ['generation,replicate,individuals,pi,segregating_sites,mean_fitness,fis,fst,tracked_frequency,trait_mean,trait_variance'];
-  for (const s of sim.samples) s.pi.forEach((_, r) => rows.push([s.g, r + 1, s.n, ...['pi', 'seg', 'w', 'fis', 'fst', 'track', 'trait_mean', 'trait_var'].map(f => s[f]?.[r] ?? '')].join(',')));
+  const rows = ['generation,replicate,individuals,pi,segregating_sites,mean_fitness,fis,fst,tracked_frequency,trait_mean,trait_variance,heritability,pi_autosomes,pi_x,pi_y'];
+  for (const s of sim.samples) s.pi.forEach((_, r) => rows.push([s.g, r + 1, s.n, ...['pi', 'seg', 'w', 'fis', 'fst', 'track', 'trait_mean', 'trait_var', 'h2', 'pi_auto', 'pi_x', 'pi_y'].map(f => s[f]?.[r] ?? '')].join(',')));
   return rows.join('\n') + '\n';
 }
 /// A chart as an SVG file: title and legend included, always in light colours.
@@ -1056,11 +1268,13 @@ $('file').onchange = async () => {
   try {
     const json = JSON.parse(await file.text());
     if (!json || typeof json.settings !== 'object') throw 0;
+    ask(null);
     await load(json.settings, json.events, json.generations);
   } catch (e) { message('This is not a gensim settings file.', true); }
 };
 new ResizeObserver(render).observe($('charts'));
-load(PRESETS[0].settings, PRESETS[0].events, PRESETS[0].stop);
+ask(QUESTIONS[0][1][1]);
+$('guide').showModal();
 </script>
 </body>
 </html>

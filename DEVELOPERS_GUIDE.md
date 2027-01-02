@@ -2059,7 +2059,7 @@ Small populations gain nothing: starting the threads costs more than they save.
 | `zip.hpp` | Several files as one zip file |
 | `web/index.html` | The page: plain HTML, CSS and JavaScript, no build step. Read from disk for every request, so reloading the browser shows an edit |
 
-**How it works.** The library fixes its models at compile time. `Engine` uses one `Population` type whose policies can be adjusted at run time: `DFEMutation` with a `MixtureDFE`, `LiveRecombination`, `LiveFitness` and `LiveMating`. The page drives the simulation: each `/api/advance` request runs some generations within a time budget and returns samples. Nothing runs between requests.
+**How it works.** The library fixes its models at compile time. `Engine` uses one `Population` type whose policies can be adjusted at run time: `DFEMutation` with a `MixtureDFE`, `LiveRecombination`, `LiveFitness`, `LiveSelection` and `LiveMating`. The page drives the simulation: each `/api/advance` request runs some generations within a time budget and returns samples. Nothing runs between requests.
 
 **Repeatable runs.** Results depend only on the settings and on the events with their generations, never on timing, sampling or the number of threads. Keep it that way when adding features: draw random numbers for events from `Replicate::event_rng`, and change a running simulation only through `Engine::apply()`, which logs the event. `test_repeatable` checks this.
 
@@ -2067,13 +2067,23 @@ Small populations gain nothing: starting the threads costs more than they save.
 
 **Subpopulations.** They are consecutive, equal blocks of individuals, so nothing is stored for them. A `split` event changes their number to a multiple or a divisor of what it was: then every block divides into equal blocks, or neighbours join. The page shows the migration rate whenever a run has several subpopulations at some time.
 
-**Traits.** With `fitness` set to `trait`, `sel_coeff` is an effect on a trait and `LiveFitness` applies stabilizing selection. That changes the meaning of every allele, so switching needs a restart.
+**Traits.** With `fitness` set to `trait`, `trait_directional` or `trait_disruptive`, `sel_coeff` is an effect on a trait, and `LiveFitness` selects for an optimum, for larger values or away from a value. That changes the meaning of every allele, so switching to or from a trait needs a restart. With `env_sd` above 0, every individual's trait also has an effect of its environment, which is not inherited. `Replicate::env` holds these effects for the individuals alive, drawn from `env_rng` after each generation, so that `sample()` and the next generation see the same values. Samples then give the heritability `h2`, the genetic share of the variance.
+
+**Who breeds.** `LiveSelection` turns fitness into parents: in proportion to it (`proportional`), the best `breeding_share` only (`truncation`), or the fittest of `tournament_size` random individuals (`tournament`). Individuals with fitness 0 never breed.
+
+**Sex chromosomes.** With `sex_chromosomes`, the last two chromosomes are an X and a Y (`Karyotype`). Individuals keep their sex from their place, as in the library: individual i is male if i is odd, with his X in haplotype 2i and his Y in 2i + 1. Copies that do not exist hold the reference allele: `LiveRecombination::gamete()` writes them so, and `clear_missing_copies()` undoes mutations there. Everything that counts copies must then ask `Karyotype`: `Census` gives diversity by kind of chromosome (`pi_auto`, `pi_x`, `pi_y` in samples) and Fis and Fst for the autosomes; frequencies are among the copies that exist; linkage is for the autosomes. An allele with a single copy has its whole effect (`ChromosomeFitness`).
+
+**Recombination.** `LiveRecombination` draws crossovers over the whole genome and switches copies between chromosomes with probability ½. With `hotspots`, that share (`hotspot_share`) of the crossovers falls into as many evenly spaced places. `Engine::ld_along()` shows the result: the mean r² between variable sites on either side of places along the genome.
+
+**Migration.** An offspring is an immigrant with probability `migration`: from any other subpopulation (`migration_pattern` `island`), or from one of the two next to its own in a row (`stepping`).
 
 **Genotype files.** `Engine::export_genotypes()` returns the files of one replicate, using the library's exporters; `/api/export` sends them to the page, several as a zip file, and `gensim run --genotypes FILE` writes them to disk. Recording the genealogy slows a run down, so the page's simulations do not: for a `.trees` file, `Engine::replay_with_trees()` repeats the run with recording.
 
 **Comparing settings.** `gensim run --set NAME=VALUE,...` runs all combinations one after the other, each with its replicates in parallel, and adds a column per varied setting. All combinations are checked before the first one runs. They use the same random seed unless `seed` is varied too, so compare replicates *within* a combination for the variation by chance.
 
-**Adding a setting.** Add the member and its row in `Settings::fields()`, use it in the engine, then add a form field with the same `id` and an entry in `DEFAULTS` (and `RANGE`) in the page.
+**Adding a setting.** Add the member and its row in `Settings::fields()`, or in `Settings::choices()` if it has a fixed set of values, and use it in the engine. Then add a form field with the same `id` and an entry in `DEFAULTS` (and `RANGE`) in the page. A setting that is off by default must leave the results without it exactly as they were: draw no random numbers for it then.
+
+**Questions.** The page starts from `QUESTIONS`: each has the setup of a simulation (`settings`, `events`, `stop`), a sentence on what to watch, and the settings to have at hand (`keys`). `ask()` loads the setup and moves the fields of those settings into the box “Your question”; the groups of all other settings stay closed. To add a question, add an entry.
 
 **Speed.** Each replicate runs several generations in a row, because together the replicates rarely fit in the processor's cache. For the same reason larger ones use only two threads.
 
