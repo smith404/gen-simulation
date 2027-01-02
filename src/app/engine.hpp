@@ -48,6 +48,7 @@ struct Settings {
     double seed       = 1;
     double init_sites = 0;       // sites that start with two neutral alleles
     double init_freq  = 0.5;
+    double large      = 0;       // 1: ten times the size, on several processor cores
 
     // Adjustable while running
     double N                = 200;    // total individuals, over all demes
@@ -81,6 +82,7 @@ struct Settings {
             {"seed",             &Settings::seed,             0, 1e9,   true,  false},
             {"init_sites",       &Settings::init_sites,       0, 20000, true,  false},
             {"init_freq",        &Settings::init_freq,        0, 1,     false, false},
+            {"large",            &Settings::large,            0, 1,     true,  false},
             {"N",                &Settings::N,                2, 10000, true,  true},
             {"mu",               &Settings::mu,               0, 0.01,  false, true},
             {"crossovers",       &Settings::crossovers,       0, 50,    false, true},
@@ -99,7 +101,8 @@ struct Settings {
     }
 
     // Limits that keep memory use in bounds
-    static constexpr double kMaxCells     = 1e7;    // N × sites × replicates; 16 bytes each
+    static constexpr double kMaxCells      = 1e7;   // N × sites × replicates; 16 bytes each
+    static constexpr double kMaxCellsLarge = 1e8;   // with `large`: 1.6 GB
     static constexpr double kMaxMutations = 20000;  // new ones per generation, all replicates
 
     /// Apply the given values.  `live`: only those adjustable while running.
@@ -152,8 +155,11 @@ struct Settings {
     void check_size(double size) const {
         if (!(size >= 2 * demes))
             throw std::invalid_argument("The population needs at least 2 individuals per deme");
-        if (size * sites * replicates > kMaxCells)
-            throw std::invalid_argument("Too large: individuals × sites × replicates must not exceed 10 million");
+        if (size * sites * replicates > (large ? kMaxCellsLarge : kMaxCells))
+            throw std::invalid_argument(large
+                ? "Too large: individuals × sites × replicates must not exceed 100 million"
+                : "Too large: individuals × sites × replicates must not exceed 10 million, "
+                  "or 100 million with the setting for large populations");
         if (2 * size * sites * replicates * mu > kMaxMutations)
             throw std::invalid_argument("Too many mutations: 2 × individuals × sites × replicates × mu "
                                         "must not exceed 20,000 per generation");
@@ -771,7 +777,7 @@ public:
             if (reps_[k]->extinct) return;
             census[k].emplace(reps_[k]->census(*this));
             auto& pop = reps_[k]->pop;
-            pop.compute_fitness();
+            pop.compute_fitness(threads_inside());
             if (!settings_.on_trait()) return;
             std::mt19937_64 unused;                    // no environmental variation
             pop.compute_traits(AdditiveTraitModel{}, unused);
@@ -926,6 +932,9 @@ private:
             configure(e.settings_);
             label(e, pop.individuals());
             sim.set_gc_interval(20);
+            // Offspring in blocks with their own random numbers: other results
+            // than without, but the same on every computer.
+            if (e.settings_.large) sim.set_threads(e.threads_inside());
             SimulationEvents<Pop> hooks;
             hooks.on_pre_selection_mut = [this, &e](Generation g, Pop& p) {
                 const std::size_t next = e.size_at(g);
@@ -1037,6 +1046,12 @@ private:
             throw std::invalid_argument("Replicate " + std::to_string(replicate + 1) + " has died out");
     }
 
+    /// Threads for the work within a replicate, with `large`.  The replicates
+    /// then take turns.
+    [[nodiscard]] std::size_t threads_inside() const {
+        return settings_.large ? std::min<std::size_t>(hardware_threads(), 8) : 1;
+    }
+
     /// Call f(index) for every replicate, on several threads.
     /// Replicates share nothing that changes meanwhile, and each has its own
     /// random numbers, so the results do not depend on the number of threads.
@@ -1046,7 +1061,7 @@ private:
         // more threads would slow each other down.
         const double bytes = 16 * double(size_at_last()) * settings_.sites;
         const std::size_t n = reps_.size(), cores = std::max(1u, std::thread::hardware_concurrency()),
-                          threads = std::min({n, cores, std::size_t(bytes <= 1e6 ? 4 : 2)});
+                          threads = settings_.large ? 1 : std::min({n, cores, std::size_t(bytes <= 1e6 ? 4 : 2)});
         std::atomic<std::size_t> next{0};
         std::vector<std::exception_ptr> errors(threads);
         auto work = [&](std::size_t t) {

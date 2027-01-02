@@ -81,7 +81,7 @@ Each layer uses only the ones above it, and headers within a layer may use each 
 
 | Layer | Headers |
 |-------|---------|
-| Basics | `types`, `concepts`, `allele_table` |
+| Basics | `types`, `concepts`, `parallel`, `allele_table` |
 | Genotype storage | `dense_haplotypes`, `sparse_variants` |
 | Models | `dfe`, `mutation_model`, `mutation_rate_map`, `recombination_model`, `fitness_model`, `selection`, `mating_system`, `quantitative_trait`, `chromosome` |
 | Population | `population` |
@@ -129,7 +129,8 @@ done
 | `test_tree_sequence` | Recorded genealogies and mutations reproduce the genotypes exactly; coalescence times |
 | `test_output` | The exact contents of every export format |
 | `test_core` | Monogamy, extinction, zero rates, mixture DFEs, checkpoints |
-| `test_app` | The web app (§33): statistics, theory, planned events and splits, exact repetition of saved runs, HTTP server |
+| `test_parallel` | Simulations on several threads: the same results for every number of threads, with every option; Mendelian transmission |
+| `test_app` | The web app (§33): statistics, theory, planned events and splits, large populations, exact repetition of saved runs, HTTP server |
 
 Run `test_app` from the root of the repository. GitHub Actions (`.github/workflows/tests.yml`) builds the demo, the complete programs in the README and all tests with GCC and Clang, with warnings as errors, on every pull request. New files named `tests/test_*.cpp` are included automatically.
 
@@ -1139,6 +1140,7 @@ public:
     auto& enable_ancestry(bool flag = true);
     auto& enable_tree_sequence(bool flag = true, size_t min_edges = 100000);
     auto& set_gc_interval(Generation interval);
+    auto& set_threads(size_t threads);                    // several cores: see section 30
 
     void run(Generation num_generations);
     void step(Generation g);
@@ -1930,33 +1932,53 @@ Without GC, the `AlleleTable` grows monotonically. Enable periodic GC via `sim.s
 
 ## 30. Thread Safety
 
-The library is **single-threaded by default**. Here is a guide for parallelisation:
+**Header:** `parallel.hpp`
 
-| Component | Thread safety | Notes |
-|-----------|--------------|-------|
-| `AlleleTable` | **Not thread-safe** | Use mutex or per-thread tables + merge |
-| `DenseHaplotypes` | Read-only front buffer is safe | Offspring buffer writes must be coordinated |
-| `SparseVariants` | Read-only front buffer is safe | Same as Dense |
-| Fitness evaluation | **Trivially parallel** | Read-only access to front buffer |
-| Offspring production | **Embarrassingly parallel** per individual | Each offspring writes to distinct back-buffer rows. Each thread needs its own RNG. |
-| Mutation | **Per-haplotype independent** | Parallel if AlleleTable is thread-safe |
-| Statistics | **Read-only** | Safe to run in parallel |
+A simulation runs on one thread unless you ask for more:
 
-### Recommended parallelisation strategy
-
+```cpp
+sim.set_threads(hardware_threads());    // AdvancedSimulation
 ```
-// Per-thread RNG
-std::vector<std::mt19937_64> thread_rngs;
-for (int t = 0; t < num_threads; ++t)
-    thread_rngs.emplace_back(base_seed + t);
 
-// Partition individuals across threads
-// Each thread:
-//   1. Select parents (read-only fitness cache)
-//   2. Recombine into back buffer rows [start, end)
-//   3. Mutate back buffer rows [start, end) — need local AlleleTable
-// Merge local AlleleTable mutations into global table
-```
+Fitness is then computed and offspring are produced on that many threads. Parents are chosen, `inherit()` is called and mutations are made on one thread, as always: together they take about 1% of a generation.
+
+### Results do not depend on the number of threads
+
+Offspring are produced in blocks of `AdvancedSimulation::kOffspringBlock` (128). Every block gets random numbers of its own, from a seed drawn once per generation, so what a block does depends only on its number. The results are the same with 1, 2 or 64 threads, on every computer.
+
+They are *not* the results of a simulation without `set_threads()`, or with `set_threads(0)`: that one uses a single sequence of random numbers, as every earlier version did. Choose one or the other for a study, and keep `kOffspringBlock` as it is.
+
+### What your own policies must allow
+
+| Policy | Called from several threads | Requirement |
+|--------|-----------------------------|-------------|
+| Fitness | Yes, for different individuals | Must not change anything shared |
+| Recombination, `transmission()` | Yes, for different offspring | Must not change anything shared |
+| Selection, mating system | No | — |
+| `inherit()` | No | — |
+| Mutation | No | — |
+| Hooks | No | — |
+
+The built-in policies qualify. Storage needs nothing for `DenseHaplotypes`, where every haplotype is a row of its own. `SparseVariants` is laid out by site, so a haplotype that brings a new variant would move the others: between `begin_parallel_offspring()` and `end_parallel_offspring()` its offspring buffer holds every variant of the parents, and the ones nobody inherited are dropped afterwards. A storage backend of your own may offer these two functions; without them its offspring haplotypes must be writable at the same time.
+
+### What to expect
+
+Producing offspring and computing fitness mostly move memory, so the speed-up is limited by how fast memory can be read and written, not by the number of cores. On a laptop with 4 cores (8 threads), per generation:
+
+| Population | Without | 2 threads | 4 threads | 8 threads |
+|------------|---------|-----------|-----------|-----------|
+| Dense, 10,000 individuals × 10,000 sites, with selection | 214 ms | 157 ms | 139 ms | 137 ms |
+| Sparse, 10,000 individuals × 1 million sites | 26 ms | 20 ms | 14 ms | 13 ms |
+
+Small populations gain nothing: starting the threads costs more than they save.
+
+### Other ways to use several cores
+
+- **Separate simulations**, each with its own population and `AlleleTable`, can always run at the same time; the web app does this with replicates. For many small runs this is the better use of the cores.
+- **Statistics** only read, and can run at the same time as each other.
+- `AlleleTable` is not thread-safe: register alleles from one thread.
+
+`detail::for_each_block()` and `detail::block_seed()` are what `set_threads()` uses, if you write a loop of your own.
 
 ---
 
@@ -2055,6 +2077,8 @@ for (int t = 0; t < num_threads; ++t)
 
 **Speed.** Each replicate runs several generations in a row, because together the replicates rarely fit in the processor's cache. For the same reason larger ones use only two threads.
 
+**Large populations.** The setting `large` raises the limit on individuals × sites × replicates from 10 to 100 million (1.6 GB). The replicates then take turns, and each uses the cores with `set_threads()` ([section 30](#30-thread-safety)). That gives other random results than the same settings without `large`, which is why it is a setting and fixed for a run: saved settings repeat exactly, on any computer.
+
 **Access.** The server listens on 127.0.0.1 only. It checks the `Host` and `Origin` headers and accepts only JSON requests, so that other web sites open in the browser cannot use it.
 
 ---
@@ -2065,6 +2089,7 @@ for (int t = 0; t < num_threads; ++t)
 |--------|----------------|
 | `types.hpp` | `AlleleID`, `Sex`, `ChromosomeType`, `Individual`, `Position2D` |
 | `concepts.hpp` | C++20 concepts |
+| `parallel.hpp` | `hardware_threads`, `detail::for_each_block`, `detail::block_seed` |
 | `allele_table.hpp` | `AlleleInfo`, `AlleleState`, `AlleleTable` |
 | `dense_haplotypes.hpp` | `DenseHaplotypes` |
 | `sparse_variants.hpp` | `Variant`, `SparseVariants` |

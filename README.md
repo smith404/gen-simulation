@@ -21,6 +21,7 @@ Then open <http://localhost:8080>. Everything runs on your own computer, and oth
 - **Watch** allele frequencies, diversity, fitness, Fst, Fis, the frequency spectrum, and linkage disequilibrium, for up to 50 replicates, with theoretical expectations where they are known.
 - **Export** results as CSV, genotypes as VCF, PLINK, EIGENSTRAT, ms or tskit files, and charts as images. You can export every replicate and a random sample of the individuals; the page shows how to open the files in other programs. On the command line: `./gensim run gensim-settings.json --genotypes out.vcf --sample 50`.
 - **Compare settings** in one go: `./gensim run gensim-settings.json --set N=100,200,500 --set mating=random,selfing > results.csv` runs every combination and adds the values as columns.
+- **Simulate large populations**: an option raises the limit to 100 million individuals × sites × replicates and uses several processor cores.
 - **Save the settings** and repeat exactly the same run later, in the page or with `./gensim run gensim-settings.json > results.csv`.
 
 `./gensim serve --port 9000` uses another port. The page works on Linux and macOS. Without a command, `./gensim` runs a demo of the library.
@@ -38,6 +39,7 @@ include/genetics/
   gensim.hpp               Single-include convenience header (includes everything)
   types.hpp                Core type aliases, Individual struct
   concepts.hpp             C++20 concepts formalising every pluggable interface
+  parallel.hpp             Work shared among threads, with results that do not depend on their number
   allele_table.hpp         Global allele registry with metadata
   dense_haplotypes.hpp     Contiguous-memory (vector) haplotype storage
   sparse_variants.hpp      Sparse variant-list haplotype storage
@@ -81,6 +83,7 @@ tests/
   check_trees.py           Checks .trees files with tskit and msprime
   test_migration.cpp       Tests for demes and migration
   test_core.cpp            Tests for monogamy, extinction, edge cases and checkpoints
+  test_parallel.cpp        Tests for simulations on several threads
   test_app.cpp             Tests for the web app and its simulation engine
 README.md                  This file
 DEVELOPERS_GUIDE.md        Reference for the whole library and the web app
@@ -434,14 +437,11 @@ Export simulation data in standard formats for downstream analysis.
 
 ---
 
-## Thread safety
+## Several cores
 
-The library is single-threaded. Separate simulations, each with its own population and `AlleleTable`, can run in parallel; the web app does this with replicates. Within one simulation, these steps could be parallelised:
+A simulation runs on one thread unless you ask for more with `sim.set_threads(hardware_threads())`. Fitness is then computed and offspring are produced on several threads, in blocks that each have random numbers of their own: the results are the same for every number of threads. They differ from those without `set_threads()`, which are what earlier versions gave.
 
-- **Fitness evaluation**: read-only, trivially parallel.
-- **Offspring production**: per-individual, needs per-thread RNG.
-- **Mutation**: per-haplotype, independent if `AlleleTable::new_allele()` is made atomic or thread-local.
-- **AlleleTable**: registering alleles modifies it, and GC frees slots for reuse; protect with `std::mutex` or use a lock-free concurrent vector for parallel mutation.
+Expect a gain only for large populations, and a modest one: the work is mostly moving memory. On a 4-core laptop, 10,000 individuals × 10,000 sites take 137 ms per generation instead of 214 ms. Separate simulations, each with its own population and `AlleleTable`, can always run at the same time; the web app does this with replicates.
 
 ---
 
