@@ -8,6 +8,7 @@
 #include "../src/app/cli.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -575,6 +576,144 @@ static void test_models() {
 }
 
 // ── Analyses: Tajima's D, Fst of pairs, principal components, family trees ──
+// ── A young pair of sex chromosomes ─────────────────────────────────────────
+static void test_young_pair() {
+    check(rejects(R"({"settings":{"sex_locus":1}})") &&
+          rejects(R"({"settings":{"sex_locus":1,"mating":"selfing"}})") &&
+          rejects(R"({"settings":{"sex_locus":1,"mating":"sexual","chromosomes":3,"sex_chromosomes":1}})") &&
+          rejects(R"({"settings":{"sex_locus":1,"mating":"sexual","sites":10,"chromosomes":5}})") &&
+          rejects(R"({"settings":{"mating":"sexual"},"events":[{"gen":5,"type":"set","values":{"sex_locus":1}}]})") &&
+          rejects(R"({"settings":{"mating":"sexual"},"events":[{"gen":5,"type":"sweep","s":0.1,"near_sex":0.5}]})") &&
+          rejects(R"({"settings":{},"events":[{"gen":5,"type":"sweep","s":0.1,"antagonistic":true}]})") &&
+          rejects(R"({"settings":{"mating":"sexual","fitness":"trait"},"events":[{"gen":5,"type":"sweep","s":0.1,"antagonistic":true}]})") &&
+          rejects(R"({"settings":{"sex_locus":1,"mating":"sexual","arrest":1.5}})"),
+          "young pair: invalid settings are refused");
+
+    // Sex is inherited: sons are those who got the male allele from their father.
+    {
+        Engine e(Json::parse(R"({"settings":{"N":300,"sites":400,"chromosomes":2,"sex_locus":1,"mating":"sexual","mu":0,"replicates":4,"seed":2}})"));
+        const Json first = e.sample();
+        check(mean(first["males"]) == 0.5 && mean(first["seg"]) == 0 && mean(first["pi"]) == 0, "young pair: half are male at first; the deciding site is no variation");
+        bool valid = true, varies = false;
+        double least = 1, most = 0;
+        for (int g = 0; g < 40; ++g) {
+            e.advance(1, 0);
+            const Json s = e.sample();
+            for (const Json& m : s["males"].array("males")) {
+                least = std::min(least, m.number("m"));
+                most = std::max(most, m.number("m"));
+                varies = varies || m.number("m") != 0.5;
+            }
+            for (std::size_t r = 0; r < 4; ++r) {
+                const DenseHaplotypes& h = e.genotypes(r);
+                std::size_t males = 0;
+                for (std::size_t i = 0; i < 300; ++i) {
+                    valid = valid && h.get(2 * i, 300) == kRefAllele;            // never from the mother
+                    males += h.get(2 * i + 1, 300) != kRefAllele;
+                }
+                valid = valid && double(males) / 300 == s["males"].array("males")[r].number("m");
+            }
+            valid = valid && mean(s["seg"]) == 0;
+        }
+        check(valid, "young pair: the male allele is on the father's haplotype of the males only");
+        check(varies && least > 0.35 && most < 0.65, "young pair: the share of males varies by chance: " + std::to_string(least) + " to " + std::to_string(most));
+    }
+
+    // Without crossovers in males, the Y copies gather harmful mutations and lose diversity; with them, they are as the X.
+    auto ratio = [](double arrest) {
+        Json::Object settings = Json::parse(R"({"N":200,"sites":400,"chromosomes":2,"sex_locus":1,"mating":"sexual","mu":2e-4,"crossovers":2,
+            "frac_deleterious":0.7,"mean_deleterious":0.01,"replicates":8,"seed":4})").object("settings");
+        settings["arrest"] = arrest;
+        Engine e(Json(Json::Object{{"settings", settings}}));
+        e.advance(300, 0);
+        double lx = 0, ly = 0, px = 0, py = 0;
+        for (int k = 0; k < 20; ++k) {
+            e.advance(10, 0);
+            const Json s = e.sample();
+            lx += mean(s["load_x"]); ly += mean(s["load_y"]); px += mean(s["pi_x"]); py += mean(s["pi_y"]);
+        }
+        return std::array<double, 4>{ly / lx, py / px, lx, px};
+    };
+    const auto arrested = ratio(0.8), free = ratio(0);
+    check(arrested[0] > 1.15 && arrested[1] < 0.6, "young pair: the Y degenerates where it does not recombine: " +
+          std::to_string(arrested[0]) + " times the harmful mutations, " + std::to_string(arrested[1]) + " of the diversity");
+    check(std::abs(free[0] - 1) < 0.08 && std::abs(free[1] - 1) < 0.12 && free[2] > 0.1 && free[3] > 0.001,
+          "young pair: with crossovers everywhere the Y is like the X: " + std::to_string(free[0]) + ", " + std::to_string(free[1]));
+
+    // The part without crossovers can grow while the simulation runs, and sizes can change.
+    {
+        Engine e(Json::parse(R"({"settings":{"N":200,"sites":300,"chromosomes":3,"sex_locus":1,"mating":"monogamous","mu":1e-4,"replicates":3,"demes":2},
+            "events":[{"gen":20,"type":"set","values":{"arrest":0.5}},{"gen":30,"type":"bottleneck","size":40,"duration":10},
+                      {"gen":50,"type":"growth","rate":0.1,"max":400}]})"));
+        e.advance(80, 0);
+        const Json s = e.sample(), state = e.state(80);
+        check(state["settings"]["arrest"].number("arrest") == 0.5 && s["n"].number("n") > 200 && !e.extinct() &&
+              mean(s["males"]) > 0.4 && mean(s["males"]) < 0.6 && mean(s["pi_y"]) >= 0, "young pair: events while it runs");
+        const DenseHaplotypes& h = e.genotypes(0);
+        std::size_t males = 0;
+        for (std::size_t i = 0; i < h.num_individuals(); ++i) males += h.get(2 * i + 1, 250) != kRefAllele;
+        check(double(males) / double(h.num_individuals()) == s["males"].array("males")[0].number("m"), "young pair: sexes follow the genotypes after a change of size");
+    }
+
+    // A mutation that is good for males and bad for females
+    {
+        const std::string both = R"("N":200,"sites":100,"mating":"sexual","mu":0,"replicates":1},
+            "events":[{"gen":0,"type":"sweep","s":0.5,"h":0.5,"copies":400)";
+        Engine plain(Json::parse("{\"settings\":{" + both + "}]}")), sa(Json::parse("{\"settings\":{" + both + ",\"antagonistic\":true}]}"));
+        plain.advance(1, 0);                                   // carries out the event, then one generation
+        Engine fresh(Json::parse("{\"settings\":{" + both + ",\"antagonistic\":true}]}"));
+        fresh.apply(Json::parse(R"({"type":"sweep","s":0.5,"h":0.5,"copies":400,"antagonistic":true})"));
+        near(mean(fresh.sample()["w"]), 1.0, 1e-12, "antagonistic: males gain what females lose");
+        Engine usual(Json::parse(R"({"settings":{"N":200,"sites":100,"mating":"sexual","mu":0,"replicates":1}})"));
+        usual.apply(Json::parse(R"({"type":"sweep","s":0.5,"h":0.5,"copies":400})"));
+        near(mean(usual.sample()["w"]), 1.5, 1e-12, "antagonistic: unlike an ordinary mutation");
+        check(fresh.state(10)["sweep"]["antagonistic"].boolean("a") && fresh.sample()["track_theory"].is_null() &&
+              !usual.state(10)["sweep"]["antagonistic"].boolean("a"), "antagonistic: said so in the state, without an expectation");
+        (void)sa;
+    }
+    // Next to the deciding site of a pair that does not recombine in males, it ends on every Y and on no X.
+    {
+        Engine e(Json::parse(R"({"settings":{"N":400,"sites":200,"chromosomes":2,"sex_locus":1,"arrest":1,"mating":"sexual","mu":0,"replicates":6,"seed":3},
+            "events":[{"gen":1,"type":"sweep","s":0.4,"h":0.5,"copies":20,"near_sex":0,"antagonistic":true,"reintroduce":true}]})"));
+        e.advance(150, 0);
+        const Json s = e.sample();
+        std::size_t on_all_y = 0;
+        for (std::size_t r = 0; r < 6; ++r) {
+            const DenseHaplotypes& h = e.genotypes(r);
+            std::size_t y = 0, y_with = 0, x_with = 0;
+            for (std::size_t i = 0; i < 400; ++i) {
+                const bool male = h.get(2 * i + 1, 150) != kRefAllele;
+                y += male;
+                y_with += male && h.get(2 * i + 1, 151) != kRefAllele;
+                x_with += (h.get(2 * i, 151) != kRefAllele) + (!male && h.get(2 * i + 1, 151) != kRefAllele);
+            }
+            on_all_y += y_with == y && x_with < 40;
+        }
+        check(on_all_y >= 5, "antagonistic: next to the deciding site it takes over the Y: in " + std::to_string(on_all_y) + " of 6");
+        near(mean(s["track"]), 0.25, 0.04, "antagonistic: that is a quarter of the copies");
+        check(mean(s["w"]) > 1.05, "antagonistic: and males are fitter for it");
+    }
+
+    // Repeatable, also with the genealogy recorded and on several threads
+    {
+        const std::string setup = R"({"settings":{"N":150,"sites":300,"chromosomes":3,"sex_locus":1,"arrest":0.5,"mating":"sexual","mu":2e-4,
+            "frac_deleterious":0.5,"replicates":3},"events":[{"gen":10,"type":"sweep","s":0.2,"near_sex":0.3,"antagonistic":true,"copies":30}]})";
+        auto run = [&](bool trees, bool large) {
+            Json::Object o = Json::parse(setup).object("setup");
+            Json::Object settings = o["settings"].object("settings");
+            if (large) settings["large"] = 1;
+            o["settings"] = settings;
+            Engine e(Json(o), trees);
+            e.advance(40, 0);
+            if (trees) check(!e.export_genotypes("trees", "t", 0, 0).empty(), "young pair: genealogy");
+            return e.sample().dump();
+        };
+        const std::string once = run(false, false);
+        check(once == run(false, false) && once == run(true, false), "young pair: repeatable, with or without the genealogy");
+        check(run(false, true) == run(false, true), "young pair: repeatable on several threads");
+    }
+}
+
 static void test_analysis() {
     // The same values as the library's own functions give.
     {
@@ -1243,6 +1382,7 @@ int main() {
     test_large();
     test_models();
     test_analysis();
+    test_young_pair();
     test_runs();
     test_sizes();
     test_plan();
