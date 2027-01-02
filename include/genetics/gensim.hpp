@@ -46,6 +46,7 @@
 #include "niche.hpp"
 #include "quantitative_trait.hpp"
 #include "mutation_rate_map.hpp"
+#include "epigenetics.hpp"
 
 // ── Population container ────────────────────────────────────────────────────
 #include "population.hpp"

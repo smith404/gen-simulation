@@ -62,6 +62,7 @@ include/genetics/
   chromosome.hpp           Multi-chromosome genome architecture + sex chromosomes
   quantitative_trait.hpp   Quantitative trait models (additive, dominance, multi-trait)
   mutation_rate_map.hpp    Variable mutation rates & region-specific DFEs
+  epigenetics.hpp          Marks that arise often and do not last
   output_formats.hpp       VCF, MS, PLINK, EIGENSTRAT export
   population.hpp           Population container (templated on backend + policies)
   simulation.hpp           Generation-loop drivers (basic + advanced)
@@ -94,6 +95,7 @@ tests/
   test_migration.cpp       Tests for demes and migration
   test_space.cpp           Tests for continuous space
   test_niche.cpp           Tests for niche construction
+  test_epigenetics.cpp     Tests for epigenetic marks
   test_core.cpp            Tests for monogamy, extinction, edge cases and checkpoints
   test_parallel.cpp        Tests for simulations on several threads
   test_app.cpp             Tests for the web app and its simulation engine
@@ -570,6 +572,47 @@ ts = msprime.sim_ancestry(initial_state=ts, population_size=500, recombination_r
 ```
 
 From the command line: `gensim run settings.json --genotypes out.trees`.
+
+### Epigenetic marks (`epigenetics.hpp`)
+
+`Epimutation<Base>` is a mutation policy that adds marks at chosen sites: they arise far more often than mutations, are inherited, and are removed after some generations or lost by chance. A mark has an effect like a mutation, so a population with them can follow an environment that changes too fast for mutations. Here the optimum of a trait moves and stays; marks bring the trait most of the way in five generations, and mutations take their place later:
+
+```cpp
+#include "genetics/gensim.hpp"
+#include <iostream>
+using namespace gensim;
+
+int main() {
+    AlleleTable table;
+    using Mut = Epimutation<DFEMutation>;
+    using Pop = Population<DenseHaplotypes, Mut, MultiBreakpoint, NeutralFitness>;
+
+    Mut mut;
+    mut.base = DFEMutation{5e-5, FixedDFE{0.5}, 0.5};      // mutations: rare, each adds 0.5 to the trait
+    for (SiteIndex s = 0; s < 10; ++s) mut.sites.push_back(s);
+    mut.rate = 0.01;                                       // marks: 200 times as often, at ten sites,
+    mut.lifetime = 8;                                      // removed after eight generations,
+    mut.effect = 0.5;                                      // with the same effect
+
+    Pop pop(400, 60, mut, MultiBreakpoint{2.0}, NeutralFitness{}, table);
+    AdvancedSimulation<Pop> sim(pop, 43);
+    sim.set_trait_selection(AdditiveTraitModel{}, StabilizingTraitFitness{0, 3.0, 1.0});    // the optimum is 3
+
+    for (const Generation until : {5, 50, 300}) {
+        sim.run(until - sim.generation());
+        double by_marks = 0, by_mutations = 0;
+        for (std::size_t h = 0; h < 800; ++h)
+            for (SiteIndex s = 0; s < 60; ++s) {
+                const AlleleID a = pop.storage().get(h, s);
+                if (a != kRefAllele) (pop.mutation_policy().is_mark(a) ? by_marks : by_mutations) += table[a].sel_coeff;
+            }
+        std::cout << "Generation " << until << ": trait " << by_marks / 400 << " by marks, "
+                  << by_mutations / 400 << " by mutations\n";
+    }
+}
+```
+
+With an optimum that keeps moving (`MovingOptimumFitness`), the trait of a population with marks stays nearer to it than with mutations alone. `mark_share_expected()` gives the share of marked copies where nothing selects.
 
 ### Variable mutation rates (`mutation_rate_map.hpp`)
 
