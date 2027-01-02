@@ -49,7 +49,7 @@ include/genetics/
   dense_haplotypes.hpp     Contiguous-memory (vector) haplotype storage
   sparse_variants.hpp      Sparse variant-list haplotype storage
   mutation_model.hpp       Bernoulli infinite-alleles, finite-alleles, DFE-based
-  recombination_model.hpp  Single-crossover, multi-breakpoint, mapped (hotspots)
+  recombination_model.hpp  Single-crossover, multi-breakpoint, mapped (hotspots), inversions
   selfish.hpp              Meiotic drive, gene drives
   fitness_model.hpp        Neutral, additive, multiplicative, stabilizing selection
   selection.hpp            Pluggable parent selection (roulette, tournament, rank, …)
@@ -330,6 +330,20 @@ auto y = compute_summary(ChromosomeCopies(pop.storage(), genome, 23, pop.individ
 ```
 
 Alleles on a male's only X have their full effect, whatever their dominance. Without sex chromosomes, every mating system works and no sexes are needed.
+
+### Inversions and supergenes (`recombination_model.hpp`)
+
+An inversion is a stretch of sites that does not recombine in individuals who carry one copy of it. Its alleles are then passed on together, and the two arrangements drift apart:
+
+```cpp
+const AlleleID inverted = table.new_allele({});
+Inversions inversions;
+inversions.add(200, 400, 300, inverted);      // sites 200 to 399; the marker allele is at site 300
+WithRules<MultiBreakpoint, Inversions> rec{{2.0}, inversions};
+// Haplotypes with the inverted arrangement carry `inverted` at site 300.
+```
+
+With several chromosomes, use `BasicChromosomeRecombination<Inversions>{genome, inversions}`.
 
 ### Selfish genetic elements (`selfish.hpp`)
 

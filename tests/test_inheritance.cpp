@@ -586,6 +586,133 @@ static void test_gene_drive(const std::string& backend) {
     }
 }
 
+// ── Inversions ──────────────────────────────────────────────────────────────
+template <typename Storage>
+static void test_inversions(const std::string& backend) {
+    const std::size_t L = 40;
+    AlleleTable table;
+    const AlleleID inv = table.new_allele({}), tag = table.new_allele({});
+
+    // Gametes of one parent whose second haplotype carries `tag` everywhere but at the marker.
+    // copies: of the inversion, 0, 1 (on the second haplotype) or 2.
+    struct Seen { int within = 0, before = 0, at_begin = 0, at_end = 0, second = 0, bad_segments = 0; };
+    const int trials = 5000;
+    auto gametes = [&](auto rec, int copies, std::size_t offset, bool with_segments, std::size_t sites = 0, std::size_t also = 0) {
+        Population<Storage, NoMutation, decltype(rec), NeutralFitness> pop(1, sites ? sites : L, {}, rec, {}, table);
+        for (std::size_t s = 0; s < L; ++s) put(pop.storage(), 1, offset + s, tag);
+        if (also) put(pop.storage(), 1, also, inv);
+        if (copies >= 1) put(pop.storage(), 1, offset + 20, inv);
+        if (copies == 2) put(pop.storage(), 0, offset + 20, inv);
+        std::mt19937_64 rng(9);
+        Seen seen;
+        std::vector<InheritedSegment> segments;
+        for (int t = 0; t < trials; ++t) {
+            pop.prepare_offspring_buffer();
+            segments.clear();
+            pop.recombine(0, 0, rng, with_segments ? &segments : nullptr);
+            // From the second haplotype?  At the marker of a parent with two copies one cannot tell: skip it.
+            auto from_second = [&](std::size_t s) { return pop.storage().offspring_get(0, offset + s) == (s == 20 ? inv : tag); };
+            auto switches = [&](std::size_t from, std::size_t to) {        // between the sites from .. to
+                int n = 0;
+                for (std::size_t s = from + 1; s <= to; ++s) {
+                    if (copies == 2 && (s == 20 || s == 21)) continue;
+                    n += from_second(s) != from_second(s - 1);
+                }
+                return n;
+            };
+            seen.within   += switches(10, 29) > 0;
+            seen.before   += switches(0, 9) > 0;
+            seen.at_begin += switches(9, 10) > 0;
+            seen.at_end   += switches(29, 30) > 0;
+            seen.second   += copies == 1 && from_second(20);
+            for (const InheritedSegment& seg : segments) {
+                seen.bad_segments += seg.begin > offset + 10 && seg.begin < offset + 30;
+                for (SiteIndex s = seg.begin; s < seg.end; ++s)
+                    if (s >= offset && s < offset + L && !(copies == 2 && s == offset + 20))
+                        seen.bad_segments += from_second(s - offset) != (seg.parent_hap == 1);
+            }
+        }
+        return seen;
+    };
+    using Rec = WithRules<MultiBreakpoint, Inversions>;
+    const Rec rec{{4.0}, Inversions{}.add(10, 30, 20, inv)};
+    for (const bool with_segments : {false, true}) {
+        const std::string name = backend + (with_segments ? ", with segments" : "");
+        const Seen one = gametes(rec, 1, 0, with_segments);
+        check(one.within == 0, name + ": no crossover within an inversion in a parent with one copy");
+        check(one.before > trials / 2 && one.at_begin > trials / 20 && one.at_end > trials / 20,
+              name + ": but outside and at its ends");
+        check_near(one.second / double(trials), 0.5, 0.03, name + ": either arrangement is passed on half the time");
+        check(one.bad_segments == 0, name + ": segments match the gamete");
+        check(gametes(rec, 2, 0, with_segments).within > trials / 2 && gametes(rec, 0, 0, with_segments).within > trials / 2,
+              name + ": with two copies or none, crossovers fall within");
+    }
+
+    // Several chromosomes: the inversion is on the second.
+    GenomeSpec genome = GenomeSpec::uniform_autosomes(2, L);
+    for (auto& c : genome.chromosomes) c.recomb_map = RecombinationMap::uniform(L, 0.1);
+    const BasicChromosomeRecombination<Inversions> chromosomes{genome, Inversions{}.add(L + 10, L + 30, L + 20, inv, 1)};
+    const Seen second = gametes(chromosomes, 1, L, true, 2 * L), first = gametes(chromosomes, 1, 0, false, 2 * L, L + 20);
+    check(second.within == 0 && second.before > trials / 3 && second.bad_segments == 0, backend + ": an inversion on the second chromosome");
+    check(first.within > trials / 2, backend + ": does not act on the first");
+
+    // Without an inversion to act on, the results are those of the policy alone, draw for draw.
+    auto run = [&](auto rec2) {
+        AlleleTable t2;
+        using Pop = Population<Storage, BernoulliInfiniteAlleles, decltype(rec2), NeutralFitness>;
+        Pop pop(50, L, {0.01}, rec2, {}, t2);
+        AdvancedSimulation<Pop> sim(pop, 4);
+        sim.run(20);
+        std::string out;
+        for (std::size_t h = 0; h < 100; ++h)
+            for (std::size_t s = 0; s < L; ++s) out += std::to_string(pop.storage().get(h, s)) + ' ';
+        return out;
+    };
+    check(run(MultiBreakpoint{2.0}) == run(Rec{{2.0}, Inversions{}.add(10, 30, 20, 1000000)}), backend + ": no inversion, no change");
+
+    // In a population the alleles within the inversion stay with it, those outside do not.
+    auto association = [&](bool inverted) {        // r² of the marker with a site within and one outside
+        const std::size_t N = 1000;
+        AlleleTable t2;
+        const AlleleID i2 = t2.new_allele({}), g2 = t2.new_allele({});
+        Inversions rules;
+        if (inverted) rules.add(10, 30, 20, i2);
+        using Pop = Population<Storage, NoMutation, Rec, NeutralFitness>;
+        Pop pop(N, L, {}, Rec{{3.0}, rules}, {}, t2);
+        for (std::size_t h = 0; h < 2 * N; h += 2)
+            for (const std::size_t s : {std::size_t{12}, std::size_t{20}, std::size_t{38}}) put(pop.storage(), h, s, s == 20 ? i2 : g2);
+        AdvancedSimulation<Pop> sim(pop, 8);
+        sim.run(30);
+        auto r2 = [&](std::size_t s) {
+            double a = 0, b = 0, ab = 0;
+            for (std::size_t h = 0; h < 2 * N; ++h) {
+                const bool x = pop.storage().get(h, 20) == i2, y = pop.storage().get(h, s) == g2;
+                a += x; b += y; ab += x && y;
+            }
+            a /= 2 * N; b /= 2 * N; ab /= 2 * N;
+            return (ab - a * b) * (ab - a * b) / (a * (1 - a) * b * (1 - b));
+        };
+        return std::pair{r2(12), r2(38)};
+    };
+    const auto with = association(true), without = association(false);
+    check(with.first > 1.0 - 1e-9, backend + ": alleles within the inversion stay with it: " + std::to_string(with.first));
+    check(with.second < 0.1 && without.first < 0.1, backend + ": those outside, or without an inversion, do not: " +
+          std::to_string(with.second) + ", " + std::to_string(without.first));
+
+    int refused = 0;
+    try { Inversions{}.add(10, 30, 30, inv); } catch (const std::invalid_argument&) { ++refused; }
+    try { Inversions{}.add(10, 30, 9, inv); } catch (const std::invalid_argument&) { ++refused; }
+    try { Inversions{}.add(10, 30, 20, kRefAllele); } catch (const std::invalid_argument&) { ++refused; }
+    struct Blind : NoBreakpoints, Inversions {};
+    try {
+        Population<Storage, NoMutation, Blind, NeutralFitness> pop(1, L, {}, {}, {}, table);
+        std::mt19937_64 rng(1);
+        pop.prepare_offspring_buffer();
+        pop.recombine(0, 0, rng);
+    } catch (const std::logic_error&) { ++refused; }
+    check(refused == 4, backend + ": invalid inversions and policies without breakpoints() are refused");
+}
+
 // ── What is passed on outside the genome ────────────────────────────────────
 // Offspring record who their parents were, and live where their mother did.
 struct Upbringing {
@@ -696,6 +823,8 @@ int main() {
     test_meiotic_drive<SparseVariants>("Sparse meiotic drive");
     test_gene_drive<DenseHaplotypes>("Dense gene drive");
     test_gene_drive<SparseVariants>("Sparse gene drive");
+    test_inversions<DenseHaplotypes>("Dense inversions");
+    test_inversions<SparseVariants>("Sparse inversions");
     test_inherit<DenseHaplotypes>("Dense inherit");
     test_inherit<SparseVariants>("Sparse inherit");
     test_transmission_all<DenseHaplotypes>("Dense");

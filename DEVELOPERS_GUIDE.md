@@ -119,7 +119,7 @@ done
 
 | Program | Checks |
 |---------|--------|
-| `test_inheritance` | Mendelian and biased transmission, meiotic drive and gene drives against their expectations, inheritance outside the genome, neutral diversity against theory, selection policies with every mating system, cloning versus selfing |
+| `test_inheritance` | Mendelian and biased transmission, meiotic drive and gene drives against their expectations, inversions, inheritance outside the genome, neutral diversity against theory, selection policies with every mating system, cloning versus selfing |
 | `test_chromosome` | X, Y and mitochondrial DNA along lines of descent and in simulations, drift, fitness, exports |
 | `test_demographics` | Population-size schedules; genotypes, mutation, sexes and drift while the size changes; size that follows from fitness, mutational meltdown |
 | `test_migration` | Where parents come from, for every mating system; Fst against theory; empty demes, checkpoints |
@@ -557,6 +557,33 @@ BasicChromosomeRecombination<MeioticDrive> rec2{genome, drive.add(1200, other, 0
 - **Cost.** Give the driver a negative `sel_coeff` in the `AlleleTable`; the fitness policy does the rest. With a cost for two copies only (`dominance_h` 0) that is large enough, −s > 2 (1 − share), the driver stops at the frequency (2 share − 1) / −s.
 - **Expectation.** `driver_frequency_after(p, share, s, h)` is the frequency a generation later in a large population with random mating, and `driver_equilibrium(share, s, h)` where it ends. `test_inheritance` holds simulations against both.
 - **Two drivers in one parent.** At the same site they share the gametes by their odds, share / (1 − share). At different sites of a chromosome only the stronger one acts, since a gamete is decided at one site.
+
+### Suppressed crossovers: inversions
+
+A policy with the member
+
+```cpp
+void suppress(const Storage& parents, size_t parent, size_t chromosome, vector<SiteIndex>& breakpoints) const;
+```
+
+may take away crossovers of a gamete, depending on the genotype of the parent. A breakpoint b separates the sites b − 1 and b. On a single chromosome this needs the policy's `breakpoints()`.
+
+`Inversions` uses it. An inversion is an interval of sites and a marker: an allele at one of its sites, carried by the haplotypes with the inverted arrangement.
+
+```cpp
+Inversions inversions;
+inversions.add(200, 400, 300, inverted);                    // sites [200, 400), marker site, marker allele
+WithRules<MultiBreakpoint, Inversions> rec{{2.0}, inversions};                             // a single chromosome
+BasicChromosomeRecombination<Inversions> rec2{genome, inversions.add(900, 950, 920, other, 1)};   // on chromosome 1
+```
+
+- In a parent with one copy, no crossover falls within the interval; crossovers at its two ends stay. With two copies or none, recombination is as usual.
+- Start an inversion by writing the marker allele into some haplotypes; it is inherited like any allele, so it can be selected, by its own coefficient or through the alleles it holds together.
+- The order of the sites is not changed, and double crossovers within an inversion are left out.
+- A haplotype loses its inversion if a mutation replaces the marker.
+- Without an inversion to act on, the results are those of the policy alone, draw for draw.
+
+`WithRules<Recombination, Rules>` adds any rules to a single-chromosome policy; `Driven` is the same thing under the name that suits drives.
 
 ### Conversion: gene drives
 
@@ -1997,6 +2024,7 @@ They are *not* the results of a simulation without `set_threads()`, or with `set
 |--------|-----------------------------|-------------|
 | Fitness | Yes, for different individuals | Must not change anything shared |
 | Recombination, `transmission()` | Yes, for different offspring | Must not change anything shared |
+| Recombination, `suppress()` | Yes, for different offspring | Must not change anything shared |
 | Recombination, `convert()` | Yes, for different offspring | May write its own offspring haplotype, at sites where the parent has a non-reference allele |
 | Selection, mating system | No | — |
 | `inherit()` | No | — |
@@ -2176,7 +2204,7 @@ Small populations gain nothing: starting the threads costs more than they save.
 | `sparse_variants.hpp` | `Variant`, `SparseVariants` |
 | `dfe.hpp` | 6 DFE types, `DFEVariant`, `MixtureDFE` |
 | `mutation_model.hpp` | `BernoulliInfiniteAlleles`, `BernoulliFiniteAlleles`, `DFEMutation` |
-| `recombination_model.hpp` | `RecombinationMap`, `SingleCrossover`, `MultiBreakpoint`, `MappedCrossover`, `InheritedSegment`, `Transmission` |
+| `recombination_model.hpp` | `RecombinationMap`, `SingleCrossover`, `MultiBreakpoint`, `MappedCrossover`, `InheritedSegment`, `Transmission`, `Inversions`, `WithRules` |
 | `selfish.hpp` | `MeioticDrive`, `GeneDrive`, `Driven`, `driver_frequency_after`, `driver_equilibrium`, `gene_drive_after` |
 | `fitness_model.hpp` | `NeutralFitness`, `AdditiveFitness`, `MultiplicativeFitness`, `StabilizingSelectionFitness` |
 | `selection.hpp` | `FitnessProportionate`, `TournamentSelection`, `TruncationSelection`, `RankSelection`, `BoltzmannSelection` |

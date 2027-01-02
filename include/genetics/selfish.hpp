@@ -88,7 +88,7 @@ struct MeioticDrive {
 /// A recombination policy for a single chromosome, with rules such as
 /// MeioticDrive added: Driven<MultiBreakpoint>{{1.0}, drive}.
 template <typename Recombination, typename Rules = MeioticDrive>
-struct Driven : Recombination, Rules {};
+using Driven = WithRules<Recombination, Rules>;
 
 /// The frequency of a driver in the next generation, in a large population
 /// with random mating: selection on the individuals, then drive in the
